@@ -1526,11 +1526,31 @@ class RoomTracker:
         and written across all aliases of the named gateway.
         """
         _canonical, aliases = self._canonical_proxies()
-        return [
+        pids = [
             pid
             for ref, pid in self._known_proxy_refs().items()
             if aliases.get(ref) == canonical_ref
         ]
+        # ESP32 interface MACs are consecutive: Wi-Fi base, +1, and
+        # BLE scanner at +2, which is Bermuda's rssi_offsets key.
+        expanded = list(pids)
+        for pid in pids:
+            parts = pid.split(":")
+            if len(parts) != 6:
+                continue
+            try:
+                base = int("".join(parts), 16)
+            except ValueError:
+                continue
+            for delta in (1, 2):
+                value = base + delta
+                mac = ":".join(
+                    f"{(value >> shift) & 0xFF:02x}"
+                    for shift in (40, 32, 24, 16, 8, 0)
+                )
+                if mac not in expanded:
+                    expanded.append(mac)
+        return expanded
 
     def _bermuda_offsets(self) -> dict[str, float]:
         """Current Bermuda per-scanner RSSI offsets by scanner MAC."""

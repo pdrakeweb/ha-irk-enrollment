@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.9 — 2026-12-16
+
+- Alias expansion includes ESP32 consecutive interface MACs
+  (Wi-Fi base +1/+2); Bermuda keys `rssi_offsets` by the BLE
+  scanner MAC at base+2, which no distance entity carries.
+
 ## 0.11.8 — 2026-12-16
 
 - Bermuda offset read/write covers every alias scanner id of a
