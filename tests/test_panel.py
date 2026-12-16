@@ -580,6 +580,35 @@ class SetupWizardPanelTest(unittest.TestCase):
         self.assertIn('mode: "room"', js)
         self.assertIn('"intersection" : "room"', js)
 
+    def test_setup_ha_native_step_strip_and_preservation(self):
+        js = _panel_js()
+        for marker in (
+            # HA-native step strip: clickable steps with real
+            # per-step counts, done pill, progress bar, step count.
+            'class="setup-steps"', "data-setup-detail",
+            'id="setup-done-pill"', "of 4 done",
+            'role="progressbar"', "_setupProgressPct",
+            "_setupStepStates", "_setupGoto", 'aria-current", "step"',
+            "pairs confirmed", "placed`", "No map imported",
+            "Step ${s.step} of 4",
+            # Honest status/placement/offset text, never dot-only.
+            "Saved, not discovered", "Status unknown",
+            "Heartbeat unknown", "Partially placed", "Unplaced",
+            "Unmeasured", "Effective offset", "None managed",
+            # Unknown profile is shown and named in validation.
+            "Unknown profile", "no longer exists. Pick a profile or None.",
+            # Adjustment-only saved proxies are kept for round-trip.
+            "profile/override adjustments", "discovered: null",
+            # Keyboard/mobile: focus lands after re-render, labels
+            # associated, tables scroll inside their wrap.
+            "data-setup-title", "data-setup-errors", 'role="alert"',
+            'for="${fieldId("mode")}"', "setup-table-wrap",
+            'id="setup-no-match"', "min-height: 44px",
+            # Save validates geometry ranges too (through step 4).
+            "s.errors = this._setupValidate(4);",
+        ):
+            self.assertIn(marker, js)
+
     def test_empty_selection_warns_hmm_off_not_blocked(self):
         js = _panel_js()
         for marker in (
@@ -605,13 +634,30 @@ class ShadowLocationsPanelTest(unittest.TestCase):
             "confirmed_room", "device_detection", "Device detection by proxy",
             "Proxy Health", "tab-proxy-health", "Bermuda active proxies",
             "Connected proxies", "Last BLE advertisement",
-            "Last tracked device", "Devices heard (5m)",
+            "Last tracked device", "Devices heard${",
             "Calibration windows",
             '"known"', '"between"', '"unknown"',
             "First-run checklist", "Select locating areas",
             "Calibrate 3 spots per room",
         ):
             self.assertIn(marker, js)
+
+    def test_proxy_health_signals_stay_separate(self):
+        js = _panel_js()
+        section = js.split("_proxyHealthHtml() {", 1)[1].split(
+            "_areaName(areaId)", 1)[0]
+        # Connected tile counts registration only, never the
+        # legacy online/BLE fallback.
+        self.assertIn("r.connected === true", section)
+        self.assertNotIn("r.connected || r.online", section)
+        for marker in (
+            "What each column means", "No record", "Not placed",
+            "Tracked heard now", "ble_devices_window_s",
+            'tabindex="0" role="region"', "col-secondary",
+            "proxy-table-wrap",
+        ):
+            self.assertIn(marker, js)
+        self.assertNotIn("Online basis", js)
 
     def test_no_proxy_health_on_device_rows(self):
         js = _panel_js()
@@ -763,11 +809,15 @@ class FindDevicesPanelTest(unittest.TestCase):
             'data-tab="find-devices"', 'id="tab-find-devices"',
             'id="tab-btn-find-devices"', "Find Devices",
             'type: "irk_enrollment/find_devices"',
-            'id="find-search"', "Search person, device, or room",
+            'id="find-search"', "Search person, device, room, or proxy",
             'id="find-results"', 'id="find-status"',
             "this._find.query = event.target.value",
             "_findMatches(device, find.query)",
             "No devices match",
+            # HA-native searchable list, not a table.
+            'class="find-list"', "find-row", "data-find-clear",
+            'id="find-clear"', "aria-controls=\"find-detail-",
+            "_findDeviceItemHtml(device, index",
         ):
             self.assertIn(marker, js)
 
@@ -807,11 +857,13 @@ class FindDevicesPanelTest(unittest.TestCase):
 
     def test_locations_and_find_share_identical_detail(self):
         js = _panel_js()
-        # One shared row + detail renderer for both tabs.
+        # One shared detail renderer for both tabs; Locations keeps
+        # the shared table row, Find Devices uses list items.
         self.assertEqual(js.count("_deviceDetailHtml(raw, index = 0) {"), 1)
-        self.assertGreaterEqual(js.count("_deviceRowHtml(device, index"), 3)
+        self.assertGreaterEqual(js.count("_deviceRowHtml(device, index"), 2)
+        self.assertIn("this._deviceDetailHtml(device, index)", js)
         self.assertIn('"data-loc-toggle"', js)
-        self.assertIn('"data-find-toggle"', js)
+        self.assertIn("data-find-toggle=", js)
         # Locations groups devices under rooms with counts.
         locations = js.split("_locationsHtml() {", 1)[1].split(
             "// ---- map view", 1)[0]
@@ -840,6 +892,44 @@ class FindDevicesPanelTest(unittest.TestCase):
         self.assertIn("results.contains(focused)", update)
         self.assertIn("find.pendingRender = true", update)
         self.assertIn("Showing last loaded data.", update)
+
+
+class LocationsRoomCardsPanelTest(unittest.TestCase):
+    def test_room_cards_empty_selected_bottom(self):
+        js = _panel_js()
+        locations = js.split("_locationsHtml() {", 1)[1].split(
+            "// ---- map view", 1)[0]
+        for marker in (
+            'data-locations-layout="room-cards"',
+            "data-room-section=", "data-room-kind=", "data-room-empty=",
+            "effectiveSelected", "No tracked devices ",
+            'data-selected-rooms="loading"',
+            'data-selected-rooms="unavailable"',
+            "aria-labelledby=", "room-section-heading-",
+        ):
+            self.assertIn(marker, locations)
+        # Empty cards follow the selection in effect, not the
+        # unsaved Setup draft.
+        self.assertNotIn("this._setup.selected", locations)
+        self.assertNotIn("setup.selected", locations)
+        # Shared hybrid detail + toggle wiring survive grouping.
+        self.assertIn("aria-controls=", js)
+        self.assertIn("-device-detail-${index}", js)
+        self.assertIn("min-height: 40px", js)
+
+    def test_behavioral_harness(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        result = subprocess.run(
+            [node, str(Path(__file__).resolve().parent /
+                       "locations_panel_harness.js")],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("locations panel harness ok", result.stdout)
 
 
 class NotificationsPanelTest(unittest.TestCase):
@@ -978,3 +1068,84 @@ class GuidedWizardPanelTest(unittest.TestCase):
             capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("device detail panel harness ok", result.stdout)
+        result = subprocess.run(
+            [node, str(Path(__file__).resolve().parent /
+                       "find_devices_panel_harness.js")],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("find devices panel harness ok", result.stdout)
+
+class EnrollmentWizardHistoryTest(unittest.TestCase):
+    """HA-native wizard/history: kind instructions, honest unknown,
+    keyboard focus, mobile targets."""
+
+    def test_wizard_keyboard_and_blockers(self):
+        js = _panel_js()
+        for marker in (
+            'aria-label="Enrollment progress"',
+            'id="wizard-status" role="status"',
+            'aria-current", "step"',
+            'id="page-1-title" tabindex="-1"',
+            'id="page-2-title" tabindex="-1"',
+            'id="wait-title" tabindex="-1"',
+            'id="verify-title" tabindex="-1"',
+            'aria-describedby="next-hint profile-hint"',
+            'aria-describedby="start-hint"',
+            'aria-describedby="consent-scope"',
+            'id="error" role="alert"',
+            "Still needed:",
+            "Watches do not show HID keyboards. Switch the profile",
+            "min-height: 44px",
+        ):
+            self.assertIn(marker, js)
+
+    def test_checklist_focus_safe_and_kind_preserved(self):
+        js = _panel_js()
+        # Checklist rebuilds only on kind change; checking an item
+        # must not replace the focused checkbox.
+        self.assertIn('this._checklistKind !== (kind || "")', js)
+        self.assertIn('"setup-check-" + kind + "-" + index', js)
+        self.assertIn('label for=', js)
+        self.assertIn("of ${setupItems.length} done", js)
+        # Selected kind, not the label guess, drives wait-page steps.
+        self.assertIn("this._ceremonyKind", js)
+        self.assertIn("waitKind", js)
+        for marker in ("Gear Tracker II by LimeGreenV", "Health Devices",
+                       "Logitech K380", "Native attempt first",
+                       "Do not use Samsung Health"):
+            self.assertIn(marker, js)
+
+    def test_honest_unknown_and_history(self):
+        js = _panel_js()
+        for marker in (
+            "No result yet",
+            "Ceremony not running",
+            "Capture recorded",
+            "Unknown (not recorded)",
+            "_outcomeLabel",
+            "_enrollmentSummary",
+            'id="enrollments-summary"',
+            'class="history-wrap"',
+            "<caption>Enrollment history, newest first</caption>",
+            '<th scope="col">Finished</th>',
+            "Newest first. Unknown means not recorded",
+        ):
+            self.assertIn(marker, js)
+        # No outcome must never read as enrolled.
+        self.assertNotIn(
+            'failed ? "Capture did not complete" : "Device enrolled"', js)
+
+    def test_behavioral_harness(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        result = subprocess.run(
+            [node, str(Path(__file__).resolve().parent
+                       / "enrollment_panel_harness.js")],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("enrollment_panel_harness: all assertions passed",
+                      result.stdout)

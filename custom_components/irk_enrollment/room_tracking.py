@@ -648,6 +648,46 @@ class RoomTracker:
                 merged[ref] = row
         return [merged[k] for k in sorted(merged)]
 
+    def _migrated_proxy_adjustments(self, adjustments=None) -> list[dict]:
+        """Saved adjustments rewritten from alias refs to canonical.
+
+        Locations already migrate; adjustments must too, or a
+        profile/override saved under a stale scanner alias is
+        invisible to the wizard (which lists canonical proxies) and
+        dropped on the next save. On collision an explicit override
+        wins over a profile-only row.
+        """
+        _, aliases = self._canonical_proxies()
+        merged: dict[str, dict] = {}
+        for adj in adjustments if adjustments is not None else self.locating.get(
+            "proxy_adjustments", []
+        ):
+            ref = aliases.get(adj.get("proxy_id"), adj.get("proxy_id"))
+            row = {**adj, "proxy_id": ref}
+            current = merged.get(ref)
+            score = lambda r: (  # noqa: E731
+                r.get("rssi_offset_override_db") is not None,
+                bool(r.get("profile_id")),
+            )
+            if current is None or score(row) > score(current):
+                merged[ref] = row
+        return [merged[k] for k in sorted(merged)]
+
+    def _known_proxy_refs_with_saved(self) -> set[str]:
+        """Live proxy refs plus refs already saved in the config.
+
+        A proxy whose entities disappeared stays editable in the
+        wizard; saving must preserve its saved location/adjustment
+        instead of rejecting the whole config as an unknown proxy.
+        Brand-new unknown refs are still rejected.
+        """
+        refs = set(self._known_proxy_refs())
+        for key in ("proxy_locations", "proxy_adjustments"):
+            for row in self.locating.get(key, []):
+                if row.get("proxy_id"):
+                    refs.add(row["proxy_id"])
+        return refs
+
     # -- ingestion -----------------------------------------------------
 
     def _rediscover(self) -> None:
@@ -1500,16 +1540,57 @@ class RoomTracker:
                 proxy_ids,
                 key=lambda pid: self._proxy_heartbeat.get(pid, 0.0),
             )
-            accepted = rejected = censored = tracked_heard = 0
-            for bank in self._banks.values():
-                debouncer = bank.get(canonical)
-                if debouncer is None:
-                    continue
-                accepted += debouncer.accepted
-                rejected += debouncer.rejected
-                censored += debouncer.censored_far
-                if debouncer.value(now_mono) is not None:
-                    tracked_heard += 1
+            # Debounce counts come from one alias only (summing
+            # aliases could double-count one reading), but pick the
+            # alias that actually has debouncers: the freshest
+            # heartbeat alias may have none. Tracked-heard counts
+            # each device once if any alias currently hears it.
+            debouncers_by_pid = {
+                pid: [
+                    debouncer
+                    for bank in self._banks.values()
+                    if (debouncer := bank.get(pid)) is not None
+                ]
+                for pid in proxy_ids
+            }
+            counts_pid = max(
+                proxy_ids,
+                key=lambda pid: (
+                    bool(debouncers_by_pid[pid]),
+                    max(
+                        (
+                            d.last_accepted_ts or 0.0
+                            for d in debouncers_by_pid[pid]
+                        ),
+                        default=0.0,
+                    ),
+                    self._proxy_heartbeat.get(pid, 0.0),
+                ),
+            )
+            count_debouncers = debouncers_by_pid[counts_pid]
+            # No debouncer = no tracked readings ever reached the
+            # debouncer for this proxy; that is unknown, not 0/0/0.
+            accepted = (
+                sum(d.accepted for d in count_debouncers)
+                if count_debouncers else None
+            )
+            rejected = (
+                sum(d.rejected for d in count_debouncers)
+                if count_debouncers else None
+            )
+            censored = (
+                sum(d.censored_far for d in count_debouncers)
+                if count_debouncers else None
+            )
+            tracked_heard = sum(
+                1
+                for bank in self._banks.values()
+                if any(
+                    (debouncer := bank.get(pid)) is not None
+                    and debouncer.value(now_mono) is not None
+                    for pid in proxy_ids
+                )
+            )
             tracked_stamp = max(
                 (self._proxy_heartbeat.get(pid, 0.0) for pid in proxy_ids),
                 default=0.0,
@@ -1561,9 +1642,30 @@ class RoomTracker:
             tracked_age = (
                 round(now_mono - tracked_stamp, 1) if tracked_stamp else None
             )
-            online = bool(connected) or (
-                connected is None and ble_age is not None and ble_age <= window_s
+            # Compatibility "online" never upgrades unknown
+            # connection to a confident verdict: recent BLE only
+            # proves scanning when connection state is unavailable,
+            # and no recent BLE with unknown connection stays
+            # unknown (None), not offline.
+            if connected is not None:
+                online = connected
+                online_basis = "scanner_connection"
+            elif ble_age is not None and ble_age <= window_s:
+                online = True
+                online_basis = "recent_ble_advertisement"
+            else:
+                online = None
+                online_basis = "unknown"
+            # Devices-heard is only a real count when an observation
+            # channel exists for this proxy: a matching registered
+            # scanner, a recorded advertisement, or the passive BLE
+            # callback running. Otherwise unknown, not zero.
+            ble_known = bool(
+                matching_scanners
+                or ble_stamp is not None
+                or self._ble_callback_unsub is not None
             )
+            ble_devices_heard = len(ble_devices) if ble_known else None
             location = next(
                 (
                     loc for pid in proxy_ids
@@ -1577,7 +1679,7 @@ class RoomTracker:
                     "proxy": name,
                     "connected": connected,
                     "online": online,
-                    "online_basis": "scanner_connection_and_ble_advertisements",
+                    "online_basis": online_basis,
                     "heartbeat_state": (
                         "connected" if connected
                         else "not_connected" if connected is False
@@ -1587,11 +1689,11 @@ class RoomTracker:
                     "last_tracked_device_age_s": tracked_age,
                     # Compatibility alias: tracked-device age only.
                     "heartbeat_age_s": tracked_age,
-                    "ble_devices_heard": len(ble_devices),
+                    "ble_devices_heard": ble_devices_heard,
                     "ble_devices_window_s": window_s,
                     "tracked_devices_heard": tracked_heard,
                     "heard_by_devices": tracked_heard,
-                    "devices_heard": len(ble_devices),
+                    "devices_heard": ble_devices_heard,
                     "scanner_registered": connected,
                     "accepted": accepted,
                     "rejected": rejected,
@@ -1599,7 +1701,8 @@ class RoomTracker:
                     "location": location,
                     "sighting_state": (
                         "hearing_ble_devices" if ble_devices
-                        else "no_recent_ble_advertisement"
+                        else "no_recent_ble_advertisement" if ble_known
+                        else "unknown"
                     ),
                 }
             )
@@ -1655,14 +1758,17 @@ class RoomTracker:
         canonical, _aliases = self._canonical_proxies()
         bermuda_offsets = self._bermuda_offsets()
         migrated_locations = self._migrated_proxy_locations()
+        migrated_adjustments = self._migrated_proxy_adjustments()
+        effective_config = {
+            **self.locating,
+            "proxy_locations": migrated_locations,
+            "proxy_adjustments": migrated_adjustments,
+        }
         location_by_ref = {
             loc["proxy_id"]: loc for loc in migrated_locations
         }
         return {
-            "config": {
-                **self.locating,
-                "proxy_locations": migrated_locations,
-            },
+            "config": effective_config,
             "effective_selected_area_ids": list(config["selected_area_ids"]),
             "selection_source": selection_source,
             "areas": [
@@ -1679,14 +1785,16 @@ class RoomTracker:
                 {
                     "proxy_id": ref,
                     "proxy": self._proxy_names[pid],
-                    "online": health.get(ref, {}).get("online", False),
+                    "online": health.get(ref, {}).get("online"),
                     "heartbeat_age_s": health.get(ref, {}).get(
                         "heartbeat_age_s"
                     ),
                     "location": location_by_ref.get(ref),
-                    "adjustment": proxy_adjustment_for(self.locating, ref),
+                    "adjustment": proxy_adjustment_for(
+                        effective_config, ref
+                    ),
                     "effective_offset_db": effective_proxy_offset_db(
-                        self.locating, ref
+                        effective_config, ref
                     ),
                     "bermuda_offset_db": next(
                         (
@@ -1798,10 +1906,13 @@ class RoomTracker:
         config = validate_locating_config(
             data,
             known_area_ids=set(self._areas()),
-            known_proxy_ids=set(self._known_proxy_refs()),
+            known_proxy_ids=self._known_proxy_refs_with_saved(),
         )
         config["proxy_locations"] = self._migrated_proxy_locations(
             config["proxy_locations"]
+        )
+        config["proxy_adjustments"] = self._migrated_proxy_adjustments(
+            config["proxy_adjustments"]
         )
         config["updated_at"] = _now_iso()
         self.locating = config
@@ -1945,7 +2056,7 @@ class RoomTracker:
         self.locating = validate_locating_config(
             config,
             known_area_ids=set(self._areas()),
-            known_proxy_ids=set(self._known_proxy_refs()),
+            known_proxy_ids=self._known_proxy_refs_with_saved(),
         )
         self.locating["updated_at"] = config["updated_at"]
         await self._async_save_locating()
@@ -1979,6 +2090,8 @@ class RoomTracker:
         duration: int,
         device_index: int | None = None,
         metadata: dict | None = None,
+        device_keys: list[str] | None = None,
+        device_indexes: list[int] | None = None,
     ) -> None:
         if self._capture is not None:
             raise ValueError("a calibration capture is already running")
@@ -1986,8 +2099,9 @@ class RoomTracker:
             raise ValueError(
                 "a guided wizard run is active; pause or abandon it before manual calibration"
             )
+        keys = list(dict.fromkeys(device_keys or [device_key]))
         known = {d["device_key"] for d in self.tracked_devices()}
-        if device_key not in known:
+        if not keys or any(key not in known for key in keys):
             raise ValueError("tracked device not found")
         # Room may arrive as an area_id (service) or a name (panel);
         # sessions store the area name, the classifier's room key.
@@ -1995,8 +2109,10 @@ class RoomTracker:
         room_label = (areas.get(room) or {}).get("name") or room
         now_mono = time.monotonic()
         self._capture = {
-            "device_key": device_key,
+            "device_key": keys[0],
+            "device_keys": keys,
             "device_index": device_index,
+            "device_indexes": device_indexes or ([device_index] if device_index is not None else []),
             "room": room_label,
             "spot": spot,
             "duration": duration,
@@ -2004,6 +2120,7 @@ class RoomTracker:
             "started_at": _now_iso(),
             "next_sample_mono": now_mono,
             "windows": [],
+            "windows_by_device": {key: [] for key in keys},
             "metadata": dict(metadata or {}),
         }
         self.last_capture_error = None
@@ -2024,7 +2141,10 @@ class RoomTracker:
         self._capture = None
         if not finish:
             return False
-        if len(capture["windows"]) < 3:
+        window_counts = [
+            len(rows) for rows in (capture.get("windows_by_device") or {}).values()
+        ] or [len(capture["windows"])]
+        if min(window_counts) < 3:
             raise ValueError(
                 "capture has fewer than 3 windows; not saved"
             )
@@ -2033,61 +2153,81 @@ class RoomTracker:
 
     async def _async_save_capture(self, capture: dict) -> dict | None:
         # All-absent windows are kept: they are detection-rate
-        # denominator data, not failed samples.
-        windows = capture["windows"]
-        if not windows:
+        # denominator data, not failed samples. One simultaneous
+        # capture saves one session per selected device.
+        by_device = capture.get("windows_by_device") or {
+            capture["device_key"]: capture["windows"]
+        }
+        if not by_device or any(not windows for windows in by_device.values()):
             self.last_capture_error = "Capture recorded no windows."
             return None
-        session = new_session(
-            capture["device_key"],
-            capture["room"],
-            capture["spot"],
-            windows,
-            capture["started_at"],
-            metadata=capture.get("metadata") or None,
-        )
-        self.calibration["sessions"].append(session)
+        sessions = []
+        for device_key, windows in by_device.items():
+            session = new_session(
+                device_key,
+                capture["room"],
+                capture["spot"],
+                windows,
+                capture["started_at"],
+                metadata=capture.get("metadata") or None,
+            )
+            sessions.append(session)
+            self.calibration["sessions"].append(session)
         self.calibration = validate_store(self.calibration)
         await self._async_save_calibration()
-        self._refit(capture["device_key"])
-        heard = sum(1 for w in windows if w["distances"])
+        for device_key in by_device:
+            self._refit(device_key)
+        heard_by_device = {
+            key: sum(1 for w in windows if w["distances"])
+            for key, windows in by_device.items()
+        }
+        windows = next(iter(by_device.values()))
+        heard = heard_by_device[capture["device_key"]]
         _LOGGER.info(
-            "Calibration session saved: %s / %s, %d windows (%d heard)",
-            capture["room"],
-            capture["spot"],
-            len(windows),
-            heard,
+            "Calibration sessions saved: %s / %s, %d device(s), %d windows",
+            capture["room"], capture["spot"], len(sessions), len(windows),
         )
         self._last_completed_capture = {
-            "session_id": session["id"],
+            "session_id": sessions[0]["id"],
+            "session_ids": [session["id"] for session in sessions],
             "device_key": capture["device_key"],
+            "device_keys": list(by_device),
             "room": capture["room"],
             "spot": capture["spot"],
             "windows": len(windows),
             "heard_windows": heard,
+            "heard_windows_by_device": heard_by_device,
             "proxies_heard": len({
-                proxy for window in windows for proxy in window["distances"]
+                proxy
+                for rows in by_device.values()
+                for window in rows
+                for proxy in window["distances"]
             }),
             "metadata": dict(capture.get("metadata") or {}),
             "finished_at": _now_iso(),
         }
-        return session
+        return sessions[0]
 
     async def _async_capture_tick(self, now_mono: float) -> None:
         capture = self._capture
         if capture is None:
             return
         if now_mono >= capture["next_sample_mono"]:
-            bank = self._banks.setdefault(capture["device_key"], DebounceBank())
-            capture["windows"].append(
-                {
-                    "ts": time.time(),
+            ts = time.time()
+            for device_key in capture.get("device_keys") or [capture["device_key"]]:
+                bank = self._banks.setdefault(device_key, DebounceBank())
+                window = {
+                    "ts": ts,
                     "distances": {
                         proxy: round(feet, 2)
                         for proxy, feet in bank.snapshot(now_mono).items()
                     },
                 }
-            )
+                capture.setdefault("windows_by_device", {}).setdefault(
+                    device_key, []
+                ).append(window)
+                if device_key == capture["device_key"]:
+                    capture["windows"].append(window)
             capture["next_sample_mono"] = now_mono + CALIBRATION_SAMPLE_SECONDS
         if now_mono - capture["started_mono"] >= capture["duration"]:
             self._capture = None
@@ -2123,6 +2263,10 @@ class RoomTracker:
             elapsed = time.monotonic() - capture["started_mono"]
             active = {
                 "device_index": capture["device_index"],
+                "device_indexes": list(capture.get("device_indexes") or []),
+                "device_count": len(
+                    capture.get("device_keys") or [capture["device_key"]]
+                ),
                 "room": capture["room"],
                 "spot": capture["spot"],
                 "duration_seconds": capture["duration"],
@@ -2199,12 +2343,26 @@ class RoomTracker:
         devices = self.manager._private_ble_devices()
         keys = [d["_entry_id"] for d in devices]
         clean = {
-            key: value for key, value in run.items() if key != "device_key"
+            key: value for key, value in run.items()
+            if key not in ("device_key", "devices")
         }
         clean = json.loads(json.dumps(clean))
         clean["device_index"] = (
             keys.index(run["device_key"]) if run["device_key"] in keys else None
         )
+        run_devices = run.get("devices") or [{
+            "device_key": run["device_key"],
+            "person_label": run.get("person_label", ""),
+            "device_label": run.get("device_label", ""),
+        }]
+        clean["devices"] = [{
+            "index": keys.index(row["device_key"]) if row["device_key"] in keys else None,
+            "person_label": row.get("person_label", ""),
+            "device_label": row.get("device_label", ""),
+        } for row in run_devices]
+        clean["device_indexes"] = [
+            row["index"] for row in clean["devices"] if row["index"] is not None
+        ]
         deadline = run.get("phase_deadline_epoch")
         clean["seconds_remaining"] = (
             max(0, round(deadline - time.time())) if deadline else None
@@ -2259,7 +2417,10 @@ class RoomTracker:
                     ],
                     runs=[
                         r for r in self.guided.get("runs", [])
-                        if r.get("device_key") == device["_entry_id"]
+                        if device["_entry_id"] in (
+                            [row.get("device_key") for row in r.get("devices") or []]
+                            or [r.get("device_key")]
+                        )
                     ],
                     selected_area_ids=selected,
                     area_names=area_names,
@@ -2329,14 +2490,25 @@ class RoomTracker:
         if self._active_guided_run() is not None:
             raise ValueError("a guided wizard run is already active or paused")
         devices = self.manager._private_ble_devices()
-        index = data.get("device_index", 0)
-        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(devices):
-            raise ValueError("device_index out of range")
-        device = {
+        indexes_in = data.get("device_indexes")
+        if indexes_in is None:
+            indexes_in = [data.get("device_index", 0)]
+        if not isinstance(indexes_in, list) or not indexes_in:
+            raise ValueError("choose at least one device")
+        indexes = []
+        for index in indexes_in:
+            if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(devices):
+                raise ValueError("device_index out of range")
+            if index not in indexes:
+                indexes.append(index)
+        if data.get("run_type") == "transition" and len(indexes) > 1:
+            raise ValueError("transition calibration uses one device")
+        selected_devices = [{
             "device_key": devices[index]["_entry_id"],
             "person_label": devices[index].get("person_label", ""),
             "device_label": devices[index].get("device_label", ""),
-        }
+        } for index in indexes]
+        device = selected_devices[0]
         config, _ = self._effective_config()
         areas = self._areas()
         selected = [
@@ -2346,7 +2518,7 @@ class RoomTracker:
         run_type = data.get("run_type")
         if run_type == "calibration":
             run_config = validate_calibration_request(data, selected)
-            run = new_calibration_run(device, run_config, area_names)
+            run = new_calibration_run(selected_devices, run_config, area_names)
         elif run_type == "transition":
             run_config = validate_transition_request(data, selected)
             run = new_transition_run(
@@ -2358,10 +2530,12 @@ class RoomTracker:
                 )
         else:
             raise ValueError("run_type must be calibration or transition")
-        shadow = self._shadow.get(device["device_key"], {})
         warnings = []
-        if not shadow.get("proxies_heard"):
-            warnings.append("Device is not currently heard by any proxy.")
+        for row in selected_devices:
+            shadow = self._shadow.get(row["device_key"], {})
+            if not shadow.get("proxies_heard"):
+                label = " / ".join(filter(None, [row["person_label"], row["device_label"]])) or "Device"
+                warnings.append(f"{label} is not currently heard by any proxy.")
         health = self.proxy_health_payload()["proxies"]
         offline = [row["proxy"] for row in health if not row.get("online")]
         if offline:
@@ -2527,9 +2701,11 @@ class RoomTracker:
                 metadata = self._capture.get("metadata") or {}
                 if metadata.get("guided_run_id") == run["id"]:
                     self.cancel_capture()
-            if item.get("session_id"):
+            for session_id in item.get("session_ids") or (
+                [item["session_id"]] if item.get("session_id") else []
+            ):
                 try:
-                    await self.async_delete_session(item["session_id"])
+                    await self.async_delete_session(session_id)
                 except ValueError:
                     pass
             run["samples"] = [
@@ -2539,6 +2715,8 @@ class RoomTracker:
             item.update({
                 "status": "current",
                 "session_id": None,
+                "session_ids": [],
+                "devices_result": [],
                 "windows": 0,
                 "heard_windows": 0,
                 "proxies_heard": 0,
@@ -2639,6 +2817,9 @@ class RoomTracker:
                 try:
                     devices = self.manager._private_ble_devices()
                     keys = [d["_entry_id"] for d in devices]
+                    run_keys = [
+                        row["device_key"] for row in run.get("devices") or []
+                    ] or [run["device_key"]]
                     await self.async_start_capture_for(
                         run["device_key"],
                         item["area_id"],
@@ -2649,6 +2830,10 @@ class RoomTracker:
                             if run["device_key"] in keys else None
                         ),
                         metadata=metadata,
+                        device_keys=run_keys,
+                        device_indexes=[
+                            keys.index(key) for key in run_keys if key in keys
+                        ],
                     )
                     run["phase"] = "capture"
                     run["phase_deadline_epoch"] = (
@@ -2675,13 +2860,40 @@ class RoomTracker:
                 ):
                     item["status"] = "done"
                     item["session_id"] = completed.get("session_id")
+                    item["session_ids"] = completed.get("session_ids") or (
+                        [item["session_id"]] if item["session_id"] else []
+                    )
                     item["windows"] = completed.get("windows", 0)
                     item["heard_windows"] = completed.get("heard_windows", 0)
+                    # Per-device heard counts, labels/index only: device
+                    # keys never leave the backend (panel contract).
+                    heard_by_key = (
+                        completed.get("heard_windows_by_device") or {}
+                    )
+                    devices_now = self.manager._private_ble_devices()
+                    keys_now = [d["_entry_id"] for d in devices_now]
+                    item["devices_result"] = [{
+                        "index": (
+                            keys_now.index(row["device_key"])
+                            if row["device_key"] in keys_now else None
+                        ),
+                        "person_label": row.get("person_label", ""),
+                        "device_label": row.get("device_label", ""),
+                        "heard_windows": heard_by_key.get(
+                            row["device_key"], 0
+                        ),
+                        "windows": item["windows"],
+                    } for row in (run.get("devices") or [{
+                        "device_key": run["device_key"],
+                        "person_label": run.get("person_label", ""),
+                        "device_label": run.get("device_label", ""),
+                    }])]
                     item["proxies_heard"] = completed.get("proxies_heard", 0)
                     item["finished_at"] = _now_iso()
                     run["last_result"] = {
                         "item_id": item["id"],
                         "ok": True,
+                        "devices_result": item["devices_result"],
                         "windows": item["windows"],
                         "heard_windows": item["heard_windows"],
                         "proxies_heard": item["proxies_heard"],

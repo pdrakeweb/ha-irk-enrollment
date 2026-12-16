@@ -469,6 +469,7 @@ async def ws_guided(hass, connection, msg) -> None:
         vol.Required("type"): WS_GUIDED_START,
         vol.Required("run_type"): str,
         vol.Optional("device_index", default=0): int,
+        vol.Optional("device_indexes"): list,
         vol.Optional("area_ids"): list,
         vol.Optional("spots"): list,
         vol.Optional("duration_seconds"): int,

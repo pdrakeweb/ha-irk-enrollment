@@ -136,8 +136,8 @@ def _clean_item(raw: Any) -> dict:
     if not isinstance(raw, Mapping):
         raise ValueError("guided item must be a mapping")
     allowed = {
-        "id", "kind", "status", "area_id", "room", "spot", "session_id",
-        "windows", "heard_windows", "proxies_heard", "error",
+        "id", "kind", "status", "area_id", "room", "spot", "session_id", "session_ids",
+        "windows", "heard_windows", "proxies_heard", "error", "devices_result",
         "from_area_id", "to_area_id", "from_room", "to_room", "edge",
         "repeat", "threshold_at", "arrival_at", "latency_seconds",
         "arrival_latency_seconds", "started_at", "finished_at",
@@ -148,6 +148,35 @@ def _clean_item(raw: Any) -> dict:
     if item["kind"] not in ("spot", "leg", "relocate"):
         raise ValueError("guided item kind invalid")
     item["status"] = _text(item.get("status"), "item status", max_len=30)
+    session_ids = item.get("session_ids") or []
+    if not isinstance(session_ids, list) or len(session_ids) > 50:
+        raise ValueError("guided item session ids invalid")
+    item["session_ids"] = [_text(v, "session id") for v in session_ids]
+    devices_result_in = item.get("devices_result") or []
+    if not isinstance(devices_result_in, list) or len(devices_result_in) > 50:
+        raise ValueError("guided item devices result invalid")
+    devices_result = []
+    for row in devices_result_in:
+        if not isinstance(row, Mapping):
+            raise ValueError("guided item devices result invalid")
+        index = row.get("index")
+        devices_result.append({
+            "index": (
+                _int(index, "device index", 0, 1000)
+                if index is not None else None
+            ),
+            "person_label": _text(
+                row.get("person_label"), "person label", required=False
+            ),
+            "device_label": _text(
+                row.get("device_label"), "device label", required=False
+            ),
+            "heard_windows": _int(
+                row.get("heard_windows", 0), "heard windows", 0, 100000
+            ),
+            "windows": _int(row.get("windows", 0), "windows", 0, 100000),
+        })
+    item["devices_result"] = devices_result
     if item["status"] not in ("pending", "current", "done", "skipped", "error"):
         raise ValueError("guided item status invalid")
     return item
@@ -184,14 +213,33 @@ def _clean_run(raw: Any) -> dict:
             "item_id": _text(event.get("item_id"), "event item", required=False) or None,
             "detail": _text(event.get("detail"), "event detail", max_len=240, required=False),
         })
+    devices_in = raw.get("devices") or []
+    if not isinstance(devices_in, list) or len(devices_in) > 50:
+        raise ValueError("guided devices invalid")
+    devices = []
+    for row in devices_in:
+        if not isinstance(row, Mapping):
+            raise ValueError("guided device invalid")
+        devices.append({
+            "device_key": _text(row.get("device_key"), "device key", max_len=256),
+            "person_label": _text(row.get("person_label"), "person label", required=False),
+            "device_label": _text(row.get("device_label"), "device label", required=False),
+        })
+    if not devices and raw.get("device_key"):
+        devices = [{
+            "device_key": _text(raw.get("device_key"), "device key", max_len=256),
+            "person_label": _text(raw.get("person_label"), "person label", required=False),
+            "device_label": _text(raw.get("device_label"), "device label", required=False),
+        }]
     return {
         "id": _text(raw.get("id"), "run id"),
         "type": run_type,
         "status": status,
         "phase": _text(raw.get("phase"), "run phase", max_len=40),
-        "device_key": _text(raw.get("device_key"), "device key", max_len=256),
-        "person_label": _text(raw.get("person_label"), "person label", required=False),
-        "device_label": _text(raw.get("device_label"), "device label", required=False),
+        "device_key": devices[0]["device_key"] if devices else _text(raw.get("device_key"), "device key", max_len=256),
+        "devices": devices,
+        "person_label": devices[0]["person_label"] if devices else _text(raw.get("person_label"), "person label", required=False),
+        "device_label": devices[0]["device_label"] if devices else _text(raw.get("device_label"), "device label", required=False),
         "created_at": _text(raw.get("created_at"), "created at", required=False),
         "updated_at": _text(raw.get("updated_at"), "updated at", required=False),
         "current_index": _int(raw.get("current_index", 0), "current index", 0, MAX_ITEMS),
@@ -299,6 +347,8 @@ def new_calibration_run(device: Mapping, config: Mapping, area_names: Mapping[st
                 "room": area_names.get(area_id, area_id),
                 "spot": spot,
                 "session_id": None,
+                "session_ids": [],
+                "devices_result": [],
                 "windows": 0,
                 "heard_windows": 0,
                 "proxies_heard": 0,
@@ -307,7 +357,9 @@ def new_calibration_run(device: Mapping, config: Mapping, area_names: Mapping[st
     return _new_run("calibration", device, config, items, "move")
 
 
-def _new_run(run_type: str, device: Mapping, config: Mapping, items: list[dict], phase: str) -> dict:
+def _new_run(run_type: str, device: Mapping | list[Mapping], config: Mapping, items: list[dict], phase: str) -> dict:
+    devices = list(device) if isinstance(device, list) else [device]
+    device = devices[0]
     now = _now_iso()
     if items:
         items[0]["status"] = "current"
@@ -317,6 +369,11 @@ def _new_run(run_type: str, device: Mapping, config: Mapping, items: list[dict],
         "status": "active",
         "phase": phase,
         "device_key": device["device_key"],
+        "devices": [{
+            "device_key": row["device_key"],
+            "person_label": row.get("person_label", ""),
+            "device_label": row.get("device_label", ""),
+        } for row in devices],
         "person_label": device.get("person_label", ""),
         "device_label": device.get("device_label", ""),
         "created_at": now,

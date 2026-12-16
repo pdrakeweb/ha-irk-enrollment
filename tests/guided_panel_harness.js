@@ -20,6 +20,7 @@ global.customElements = {
   define: (_name, cls) => { PanelClass = cls; },
 };
 global.window = { confirm: () => true };
+global.CSS = { escape: (v) => String(v) };
 
 const panelPath = path.join(
   __dirname, "..", "custom_components", "irk_enrollment", "www",
@@ -33,7 +34,10 @@ panel._shellRendered = true;
 panel._guided.payload = {
   devices: [{
     index: 0, person_label: "Peter", device_label: "Pixel 10 Pro",
-    proxies_heard: 3,
+    proxies_heard: 3, calibration_counts: { Kitchen: 12 },
+  }, {
+    index: 1, person_label: "Peter", device_label: "Galaxy Watch Ultra",
+    proxies_heard: 0, calibration_counts: { Kitchen: 4 },
   }],
   areas: [
     { area_id: "kitchen", name: "Kitchen", floor_name: "First Floor" },
@@ -44,7 +48,10 @@ panel._guided.payload = {
     a: "kitchen", b: "living_room",
     a_room: "Kitchen", b_room: "Living Room",
   }],
-  unknown_pairs: [],
+  unknown_pairs: [{
+    a: "kitchen", b: "living_room",
+    a_room: "Kitchen", b_room: "Living Room",
+  }],
   prechecks: {
     selected_areas: 2, confirmed_edges: 1, unknown_pairs: 0,
     proxies_online: 3, proxies_total: 4, manual_capture_running: false,
@@ -113,6 +120,51 @@ assert(html.includes('data-guided-spot="far corner"'));
 assert(html.includes("Carry position"));
 assert(html.includes("Door state"));
 
+// Room/connection diagram: real counts, honest unknown, pressed state.
+// Kitchen windows = 12 (Pixel) + 0 (watch not selected yet) = 12.
+assert(html.includes('data-cal-room="kitchen"'));
+assert(html.includes('aria-label="Calibrate Kitchen only"'));
+assert(html.includes("12 windows (1 selected device)"));
+assert(html.includes("1 confirmed · 1 unknown connections"));
+assert(html.includes('class="cal-edge unknown"'));
+assert(html.includes("Kitchen - Living Room · unknown"));
+assert(html.includes('data-guided-device="0"'));
+assert(html.includes('data-guided-device="1"'));
+assert(html.includes("not heard now"));
+assert(html.includes("Start guided calibration (2 rooms · 1 device)"));
+
+// Check the watch too: both devices capture together, counts add up.
+panel._shellRendered = false;
+panel.shadowRoot = { querySelector: () => null };
+panel._guidedFormChange({ target: {
+  dataset: { guidedDevice: "1" }, checked: true,
+} });
+assert.deepStrictEqual(panel._guidedSelectedDeviceIndexes(), [0, 1]);
+html = panel._guidedSetupHtml();
+assert(html.includes("16 windows (2 selected devices)"));
+assert(html.includes("Start guided calibration (2 rooms · 2 devices)"));
+assert(html.includes("Galaxy Watch Ultra is not currently heard"));
+
+// Click Kitchen: calibration targets that room only, wizard preserved.
+panel._calRoomClick("kitchen");
+assert.deepStrictEqual(panel._guided.form.rooms, ["kitchen"]);
+html = panel._guidedSetupHtml();
+assert(html.includes('data-cal-room="kitchen" aria-pressed="true"'));
+assert(html.includes('data-cal-room="living_room" aria-pressed="false"'));
+assert(html.includes("Start guided calibration (Kitchen · 2 devices)"));
+assert(html.includes('data-guided-room="living_room"'));
+
+// Start payload carries both device indexes and the clicked room.
+let startPayload = null;
+panel._guidedCall = async (payload) => { startPayload = payload; };
+panel._guidedStart("calibration");
+assert.deepStrictEqual(startPayload.device_indexes, [0, 1]);
+assert.strictEqual(startPayload.device_index, 0);
+assert.deepStrictEqual(startPayload.area_ids, ["kitchen"]);
+panel._guided.form.rooms = null;
+panel._guided.form.deviceIndexes = null;
+panel._shellRendered = true;
+
 // Transition setup: confirmed edge only, unknown blocked, reverse option.
 panel._guided.view = "transition";
 html = panel._guidedSetupHtml();
@@ -147,6 +199,31 @@ assert(html.includes('data-guided-action="arrived"'));
 assert(html.includes('data-guided-action="pause"'));
 assert(html.includes('data-guided-action="redo"'));
 assert(html.includes('data-guided-action="skip"'));
+
+// Multi-device active/result: together line, per-device heard table,
+// no ambiguous primary-device heard tile.
+panel._guided.payload.active_run.devices = [
+  { index: 0, person_label: "Peter", device_label: "Pixel 10 Pro" },
+  { index: 1, person_label: "Peter", device_label: "Galaxy Watch Ultra" },
+];
+panel._guided.payload.active_run.phase = "result";
+panel._guided.payload.active_run.last_result = {
+  ok: true, windows: 12, heard_windows: 11, all_absent_windows: 1,
+  proxies_heard: 3,
+  devices_result: [
+    { index: 0, person_label: "Peter", device_label: "Pixel 10 Pro",
+      heard_windows: 11, windows: 12 },
+    { index: 1, person_label: "Peter", device_label: "Galaxy Watch Ultra",
+      heard_windows: 5, windows: 12 },
+  ],
+};
+html = panel._guidedActiveHtml(panel._guided.payload.active_run);
+assert(html.includes("Capturing together: Peter / Pixel 10 Pro, " +
+  "Peter / Galaxy Watch Ultra"));
+assert(html.includes("Windows (each device)"));
+assert(html.includes("<td>11</td>"));
+assert(html.includes("<td>5</td>"));
+assert(!html.includes("All-absent windows"));
 
 // Transition walk: threshold action first, then arrival action.
 panel._guided.payload.active_run = {

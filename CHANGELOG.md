@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.0 — 2026-12-16
+
+- Selected page designs: Locations room cards with devices nested
+  and empty selected rooms at bottom; Find Devices HA-native
+  searchable list; Proxy Health HA-native with connected, last BLE
+  advertisement, last tracked device, and devices heard separate;
+  Enrollment HA-native wizard/history; Setup HA-native step wizard.
+- Calibration room/connection diagram beside the guided wizard.
+  Clicking a room targets it; one or more devices can calibrate
+  simultaneously at each spot, saving one session per device.
+- Notifications rule-flow cards with large Off/On state; enabled
+  rules without a target read On unarmed and never send.
+
 ## 0.13.0 — 2026-12-16
 
 - Shared Locations/Find Devices detail card: large location title,

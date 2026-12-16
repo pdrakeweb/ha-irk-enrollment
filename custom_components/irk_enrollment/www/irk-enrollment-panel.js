@@ -37,6 +37,9 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._profileTouched = false;
     this._kindTouched = false;
     this._setupChecked = {};
+    this._checklistKind = null;
+    this._ceremonyKind = null;
+    this._renderedStep = 1;
     // Setup Wizard draft. Polls never touch this: unsaved edits must
     // survive the 3 s refresh, and re-rendering would drop focus.
     this._setup = {
@@ -86,7 +89,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       message: null, view: "calibration", signature: "",
       pendingRender: false,
       form: {
-        deviceIndex: 0, rooms: null,
+        deviceIndex: 0, deviceIndexes: null, rooms: null,
         spots: ["center", "far corner", "occupied"], customSpot: "",
         duration: 60, settle: 10, carry: "pocket", door: "as_found",
         passLabel: "Pass A", startArea: "", dwell: 30,
@@ -281,6 +284,55 @@ class IrkEnrollmentPanel extends HTMLElement {
     return kind === "android-phone" ? "Keyboard" : "Heart Sensor";
   }
 
+  // Plain-words history outcome. Unknown outcomes keep their raw
+  // backend value; a missing outcome is unknown, never a success.
+  _outcomeLabel(outcome) {
+    const raw = String(outcome || "");
+    if (!raw) return "Unknown (not recorded)";
+    const known = {
+      enrolled: "Enrolled",
+      captured: "Captured (Private BLE not created)",
+      private_ble_abort_already_configured: "Already enrolled",
+      advertising_timeout: "Advertising timeout",
+      station_unavailable: "Station unavailable",
+      stopped: "Stopped",
+      mismatch_recapture: "Mismatch - recapture needed",
+    };
+    if (known[raw]) return known[raw];
+    if (raw.startsWith("private_ble_validation_failed"))
+      return "Private BLE validation failed";
+    if (raw.startsWith("private_ble_abort_"))
+      return "Private BLE setup stopped";
+    return raw;
+  }
+
+  _historyDate(value) {
+    if (!value) return "Unknown";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "Unknown";
+    return date.toLocaleString(undefined, {
+      year: "numeric", month: "short", day: "numeric",
+      hour: "numeric", minute: "2-digit",
+    });
+  }
+
+  // Counts from the real history rows only. Verified + not verified
+  // always equals records; enrolled is a subset of records.
+  _enrollmentSummary(rows) {
+    const list = Array.isArray(rows) ? rows : [];
+    const verified = list.filter((r) =>
+      ["verified", "verified_by_tracking"].includes(r.verification)
+    ).length;
+    return {
+      records: list.length,
+      enrolled: list.filter((r) =>
+        ["enrolled", "private_ble_abort_already_configured"]
+          .includes(r.outcome)).length,
+      verified,
+      notVerified: list.length - verified,
+    };
+  }
+
   // Setup checklist per kind. Native attempt first where evidence
   // supports it; installs are fallback, never the first step.
   _setupChecklist(kind) {
@@ -386,6 +438,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         profile: root.getElementById("profile").value,
         consent_confirmed: root.getElementById("consent").checked,
       });
+      this._ceremonyKind =
+        root.getElementById("device-kind").value || null;
       this._step = 3;
     } catch (err) {
       this._error = (err && err.message) || "Start failed";
@@ -693,7 +747,11 @@ class IrkEnrollmentPanel extends HTMLElement {
           stroke-width: 0.02; }
         .card.wide { max-width: 1100px; }
         .table-wrap { overflow-x: auto; }
+        .table-wrap:focus-visible { outline: 2px solid var(--primary-color);
+          outline-offset: 1px; }
         .table-wrap table { min-width: 900px; }
+        .table-wrap table.proxy-table { min-width: 820px;
+          font-variant-numeric: tabular-nums; }
         .table-wrap table.find-table { min-width: 0; width: 100%; }
         .find-detail td { background: var(--secondary-background-color); }
         .device-detail { padding: 4px 2px 8px; }
@@ -762,6 +820,11 @@ class IrkEnrollmentPanel extends HTMLElement {
         .instrument-gauge .gv { font-size: 30px; font-weight: 750;
           font-variant-numeric: tabular-nums; }
         @media (max-width: 620px) {
+          /* Proxy Health: primary separate signals fit the phone;
+             diagnostics columns return on wider screens. */
+          .table-wrap table.proxy-table { min-width: 0; font-size: 12px; }
+          .proxy-table th, .proxy-table td { padding: 6px 4px; }
+          .proxy-table .col-secondary { display: none; }
           .signal-row, .signal-axis { grid-template-columns: minmax(82px, 1fr) 1.5fr minmax(76px, auto); gap: 6px; }
           .instrument-grid { grid-template-columns: 1fr; }
           .device-detail-tabs button { padding: 9px 12px; }
@@ -775,6 +838,41 @@ class IrkEnrollmentPanel extends HTMLElement {
         .sub { display: block; color: var(--secondary-text-color);
           font-size: 12px; }
         .search-row { max-width: 480px; }
+        .search-field { display: flex; gap: 6px; align-items: stretch; }
+        .search-field input[type="search"] { flex: 1 1 auto;
+          min-width: 0; min-height: 44px; font-size: 16px; }
+        .search-clear { margin: 0; flex: 0 0 auto; min-width: 44px;
+          min-height: 44px; padding: 0 12px; }
+        .find-list { list-style: none; margin: 4px 0 0; padding: 0; }
+        .find-item { border-bottom: 1px solid var(--divider-color); }
+        .find-item:first-child { border-top: 1px solid var(--divider-color); }
+        .find-row { display: grid; width: 100%; box-sizing: border-box;
+          grid-template-columns: auto minmax(0, 1fr) auto auto;
+          gap: 4px 12px; align-items: center; margin: 0;
+          min-height: 56px; padding: 8px 4px; text-align: left;
+          background: transparent; color: var(--primary-text-color);
+          border-radius: 0; font-size: 14px; }
+        .find-row:hover { background: var(--secondary-background-color); }
+        .find-row:focus-visible { outline: 2px solid var(--primary-color);
+          outline-offset: -2px; }
+        .find-primary { font-weight: 600; overflow-wrap: anywhere; }
+        .find-secondary { display: block; margin-top: 2px;
+          color: var(--secondary-text-color); font-size: 12px;
+          overflow-wrap: anywhere; }
+        .find-signal { text-align: right; font-variant-numeric: tabular-nums;
+          overflow-wrap: anywhere; }
+        .find-signal .sub { text-align: right; }
+        .find-chevron { color: var(--secondary-text-color); font-size: 16px; }
+        .find-row .dot { margin-right: 0; }
+        .dot.stale { background: var(--warning-color, #f59e0b); }
+        .find-detail { background: var(--secondary-background-color);
+          padding: 4px 12px 12px; }
+        .find-ring { margin: 8px 0 0; min-height: 44px; }
+        @media (max-width: 620px) {
+          .search-row { max-width: none; }
+          .find-row { padding: 8px 2px; }
+          .find-detail { padding: 4px 6px 10px; }
+        }
         .toggle-cell { white-space: nowrap; }
         .toggle-cell input { width: 18px; height: 18px;
           vertical-align: middle; }
@@ -785,6 +883,75 @@ class IrkEnrollmentPanel extends HTMLElement {
           color: var(--secondary-text-color); }
         .status-line.is-error { color: var(--error-color, #db4437); }
         [hidden] { display: none !important; }
+        .room-sections { display: grid; gap: 12px; }
+        .room-section { border: 1px solid var(--divider-color);
+          border-radius: 12px; padding: 12px;
+          background: var(--card-background-color); }
+        .room-section.empty { opacity: 0.72; border-style: dashed; }
+        .room-section-head { display: flex; justify-content: space-between;
+          gap: 10px; align-items: baseline; margin-bottom: 8px;
+          flex-wrap: wrap; }
+        .room-section-head h3 { font-size: 20px; margin: 0;
+          min-width: 0; overflow-wrap: anywhere; }
+        .room-section-head .badge { flex: none; }
+        .room-empty { color: var(--secondary-text-color); margin: 4px 0; }
+        .room-section .find-table > tbody > tr:not(.find-detail)
+          > td:first-child { white-space: nowrap; }
+        .room-section button[data-loc-toggle] { min-width: 40px;
+          min-height: 40px; }
+        @media (max-width: 620px) {
+          .room-section { padding: 10px; }
+          .room-section-head h3 { font-size: 18px; }
+        }
+        .rule-flow { display: grid; gap: 12px; }
+        .rule-card { border: 1px solid var(--divider-color);
+          border-radius: 12px; padding: 12px;
+          background: var(--card-background-color); }
+        .rule-flow-line { display: flex; align-items: stretch; gap: 8px;
+          overflow-x: auto; padding: 4px 0 10px; }
+        .rule-node { flex: 1 1 130px; min-width: 118px;
+          border: 1px solid var(--divider-color); border-radius: 10px;
+          padding: 10px; background: var(--secondary-background-color); }
+        .rule-node .k { font-size: 11px; text-transform: uppercase;
+          color: var(--secondary-text-color); }
+        .rule-node .v { font-size: 16px; font-weight: 650;
+          overflow-wrap: anywhere; }
+        .rule-arrow { align-self: center; font-size: 22px;
+          color: var(--secondary-text-color); }
+        .rule-state { font-size: clamp(34px, 7vw, 56px); line-height: 1;
+          font-weight: 800; letter-spacing: -0.03em; }
+        .rule-state.off { color: var(--secondary-text-color); }
+        .rule-state.on { color: var(--success-color, #43a047); }
+        .rule-card-head { display: flex; justify-content: space-between;
+          gap: 12px; align-items: start; flex-wrap: wrap; }
+        /* Grid/flex min-content must not blow the card past a
+           phone viewport; the flow line scrolls inside instead. */
+        .rule-flow > * { min-width: 0; }
+        .rule-state-wrap { margin-left: auto; text-align: right; }
+        .cal-diagram { border: 1px solid var(--divider-color);
+          border-radius: 12px; padding: 12px; margin: 10px 0;
+          background: var(--card-background-color); }
+        .cal-room-grid { display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+          gap: 10px; }
+        @media (max-width: 620px) {
+          .cal-room-grid { grid-template-columns: 1fr 1fr; }
+          .cal-room { min-height: 104px; padding: 10px; }
+        }
+        .cal-room { text-align: left; min-height: 92px; margin: 0;
+          border: 1px solid var(--divider-color); border-radius: 12px;
+          padding: 12px; background: var(--secondary-background-color);
+          color: var(--primary-text-color); }
+        .cal-room[aria-pressed="true"] { border: 2px solid var(--primary-color); }
+        .cal-room .room-name { display: block; font-size: 18px;
+          font-weight: 700; }
+        .cal-room .room-meta { display: block; margin-top: 6px;
+          color: var(--secondary-text-color); font-size: 12px; }
+        .cal-edges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .cal-edge { border: 1px solid var(--divider-color);
+          border-radius: 999px; padding: 4px 9px; font-size: 12px; }
+        .cal-edge.unknown { border-style: dashed;
+          color: var(--secondary-text-color); }
         .guided-instruction { font-size: 22px; font-weight: 650;
           line-height: 1.3; margin: 12px 0; }
         .guided-countdown { font-size: 34px; font-weight: 700;
@@ -800,9 +967,92 @@ class IrkEnrollmentPanel extends HTMLElement {
           padding: 10px 12px; margin: 0; color: var(--primary-text-color);
           font-size: 14px; }
         .guided-checks input { width: 20px; height: 20px; }
+        /* Setup Wizard (HA-native): step strip with real per-step
+           counts, progress bar, list rows, footer nav. */
+        .setup-steps { display: grid; grid-template-columns: repeat(4, 1fr);
+          gap: 6px; margin: 0 0 8px; }
+        .setup-steps button { margin: 0; padding: 10px; min-height: 64px;
+          text-align: left; border-radius: 10px;
+          background: var(--secondary-background-color);
+          color: var(--secondary-text-color);
+          border: 1px solid var(--divider-color); }
+        .setup-steps button.current { background: var(--card-background-color);
+          color: var(--primary-text-color);
+          border: 2px solid var(--primary-color); }
+        .setup-steps button.done { color: var(--primary-text-color); }
+        .setup-step-num { display: inline-flex; align-items: center;
+          justify-content: center; width: 22px; height: 22px;
+          border-radius: 50%; margin-right: 6px; font-size: 12px;
+          font-weight: 700; background: var(--divider-color);
+          color: var(--primary-text-color); }
+        .setup-steps button.current .setup-step-num {
+          background: var(--primary-color);
+          color: var(--text-primary-color, #fff); }
+        .setup-steps button.done .setup-step-num {
+          background: var(--success-color, #43a047);
+          color: var(--text-primary-color, #fff); }
+        .setup-step-label { font-weight: 650; font-size: 13px; }
+        .setup-step-detail { display: block; margin-top: 4px;
+          font-size: 12px; color: var(--secondary-text-color); }
+        .setup-progress { height: 6px; border-radius: 3px; overflow: hidden;
+          background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color); margin: 0 0 12px; }
+        .setup-progress > div { height: 100%; width: 25%;
+          background: var(--primary-color); }
+        .setup-nav { display: flex; gap: 8px; flex-wrap: wrap;
+          align-items: center; margin-top: 16px;
+          padding-top: 12px; border-top: 1px solid var(--divider-color); }
+        .setup-nav button { margin: 0; min-height: 44px; }
+        .setup-nav .spacer { flex: 1 1 auto; }
+        .setup-step-count { font-size: 13px;
+          color: var(--secondary-text-color); }
+        .setup-table-wrap { overflow-x: auto; }
+        .setup-table-wrap table { min-width: 560px; }
+        .setup-proxy { border: 1px solid var(--divider-color);
+          border-radius: 12px; padding: 12px; margin: 10px 0;
+          background: var(--card-background-color); }
+        .setup-proxy h3 { margin-top: 0; }
+        #tab-setup input, #tab-setup select { min-height: 40px; }
+        #tab-setup .area-list label { min-height: 44px; padding: 2px 6px;
+          border-radius: 8px; margin: 0; }
+        #tab-setup .area-list label.selected {
+          background: var(--secondary-background-color); }
+        #tab-setup .area-list input[type="checkbox"] { width: 20px;
+          height: 20px; flex: 0 0 auto; }
+        #tab-setup td input[type="checkbox"] { width: 20px; height: 20px; }
+        #tab-setup [data-setup-title]:focus,
+        #tab-setup [data-setup-errors]:focus { outline: 2px solid
+          var(--primary-color); outline-offset: 2px; }
+        @media (max-width: 620px) {
+          .setup-steps { grid-template-columns: repeat(2, 1fr); }
+          .setup-nav .primary { flex: 1 1 160px; }
+          #tab-setup input, #tab-setup select { font-size: 16px; }
+        }
         .status-done { color: var(--success-color, #43a047); }
         .status-current { font-weight: 700; }
         .status-skipped, .status-error { color: var(--error-color, #db4437); }
+        /* Enrollment only: 44px touch targets, no iOS input zoom,
+           history scrolls inside its card on narrow screens. */
+        #tab-wizard button, #tab-enrollments button { min-height: 44px; }
+        #tab-wizard input[type="text"], #tab-wizard select {
+          min-height: 44px; font-size: 16px; }
+        #tab-wizard .consent input { width: 20px; height: 20px;
+          flex: 0 0 auto; }
+        #tab-wizard .consent label { cursor: pointer; }
+        #tab-wizard .steps span[aria-current="step"] {
+          background: var(--primary-color);
+          color: var(--text-primary-color, #fff);
+          border-color: transparent; }
+        #tab-wizard h3:focus, #tab-wizard .big:focus {
+          outline: 2px solid var(--primary-color); outline-offset: 2px; }
+        .history-wrap { overflow-x: auto; }
+        .history-wrap table { min-width: 640px; }
+        .history-wrap caption { text-align: left; font-size: 12px;
+          color: var(--secondary-text-color); padding: 4px 8px; }
+        @media (max-width: 620px) {
+          #tab-wizard .steps span { flex: 1 1 40%; text-align: center; }
+          #tab-wizard table th { width: 38%; }
+        }
       </style>
       <header class="topbar">
         <div class="sections" role="tablist" aria-label="IRK Enrollment sections">
@@ -849,7 +1099,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           <tr><th>Pending</th><td id="st-pending">-</td>
               <th>Last outcome</th><td id="st-outcome">-</td></tr>
         </table>
-        <div class="error" id="error" hidden></div>
+        <div class="error" id="error" role="alert" hidden></div>
       </div>
       <div class="card" role="tabpanel" id="tab-locations"
         aria-labelledby="tab-btn-locations">
@@ -874,9 +1124,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         aria-labelledby="tab-btn-find-devices" hidden>
         <h2>Find Devices <span class="badge" id="find-shadow">Shadow mode</span></h2>
         <div class="search-row">
-          <label for="find-search">Search person, device, or room</label>
-          <input id="find-search" type="search" autocomplete="off"
-            placeholder="Search person, device, or room">
+          <label for="find-search">Search person, device, room, or proxy</label>
+          <div class="search-field">
+            <input id="find-search" type="search" autocomplete="off"
+              enterkeyhint="search" aria-controls="find-results"
+              aria-describedby="find-status"
+              placeholder="Search person, device, room, or proxy">
+            <button type="button" class="secondary search-clear"
+              id="find-clear" aria-label="Clear search" hidden>Clear</button>
+          </div>
         </div>
         <p class="status-line" id="find-status" role="status"></p>
         <div id="find-results"><p class="hint">Loading devices.</p></div>
@@ -892,11 +1148,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         <h2>Proxy Health</h2>
         <p class="status-line" id="proxy-health-status" role="status"></p>
         <div id="proxy-health-body"><p class="hint">Loading proxy health.</p></div>
-        <details><summary>Online basis</summary>
-          <p>Online means a tracked-device heartbeat or fresh Bermuda
-          distance entity was seen recently. Bermuda active/total is
-          the scanner authority. A healthy proxy may not detect a
-          given device; per-device detection is on each device.</p>
+        <details><summary>What each column means</summary>
+          <p>Connected: scanner registered with Home Assistant
+          Bluetooth. Last BLE advertisement: any Bluetooth device,
+          stationary sensors included. Last tracked device: a
+          consented person-device only, so no tracked device nearby
+          is not a fault. Devices heard counts distinct Bluetooth
+          devices in the labeled window. Unknown means that signal
+          is unavailable; No record means nothing has been recorded
+          since tracking started. Neither means offline.</p>
         </details>
       </div>
       <div class="card" role="tabpanel" id="tab-calibration"
@@ -955,13 +1215,26 @@ class IrkEnrollmentPanel extends HTMLElement {
       </div>
       <div class="card" role="tabpanel" id="tab-setup"
         aria-labelledby="tab-btn-setup" hidden>
-        <h2>Setup Wizard <span class="badge" id="setup-dirty" hidden>Unsaved changes</span></h2>
-        <div class="steps" id="setup-steps">
-          <span data-setup-step="1">1 Locating areas</span>
-          <span data-setup-step="2">2 Room connections</span>
-          <span data-setup-step="3">3 Proxy locations</span>
-          <span data-setup-step="4">4 Review and save</span>
+        <h2>Setup Wizard <span class="badge" id="setup-done-pill" hidden></span>
+          <span class="badge" id="setup-dirty" hidden>Unsaved changes</span></h2>
+        <div class="setup-steps" id="setup-steps" role="group"
+          aria-label="Setup steps">
+          <button type="button" data-setup-step="1">
+            <span class="setup-step-num">1</span><span class="setup-step-label">Locating areas</span>
+            <span class="setup-step-detail" data-setup-detail="1">Loading</span></button>
+          <button type="button" data-setup-step="2">
+            <span class="setup-step-num">2</span><span class="setup-step-label">Room connections</span>
+            <span class="setup-step-detail" data-setup-detail="2">Loading</span></button>
+          <button type="button" data-setup-step="3">
+            <span class="setup-step-num">3</span><span class="setup-step-label">Proxy locations</span>
+            <span class="setup-step-detail" data-setup-detail="3">Loading</span></button>
+          <button type="button" data-setup-step="4">
+            <span class="setup-step-num">4</span><span class="setup-step-label">Review and save</span>
+            <span class="setup-step-detail" data-setup-detail="4">Loading</span></button>
         </div>
+        <div class="setup-progress" role="progressbar" id="setup-progress"
+          aria-label="Setup step" aria-valuemin="1" aria-valuemax="4"
+          aria-valuenow="1"><div id="setup-progress-fill"></div></div>
         <div id="setup-body"><p class="hint">Loading locating config.</p></div>
       </div>
       <div class="card wide" role="tabpanel" id="tab-notifications"
@@ -1028,13 +1301,15 @@ class IrkEnrollmentPanel extends HTMLElement {
       <div class="card" role="tabpanel" id="tab-wizard"
         aria-labelledby="tab-btn-wizard" hidden>
         <h2>New Enrollment</h2>
-        <div class="steps" id="steps">
+        <div class="steps" id="steps" aria-label="Enrollment progress">
           <span data-step="1">1 Select</span>
           <span data-step="2">2 Confirm authorization</span>
           <span data-step="3">3 Start and pair</span>
           <span data-step="4">4 Verify connection</span>
         </div>
+        <p class="status-line" id="wizard-status" role="status"></p>
         <div id="page-1">
+          <h3 id="page-1-title" tabindex="-1">Select device</h3>
           <label for="person">Person</label>
           <input id="person" type="text" maxlength="80" autocomplete="off"
             list="person-options" placeholder="Search people or type a name">
@@ -1062,9 +1337,12 @@ class IrkEnrollmentPanel extends HTMLElement {
             <option value="Heart Sensor">Heart Sensor - Apple devices, Apple Watch, Android watches</option>
           </select>
           <p class="hint" id="profile-hint"></p>
-          <button class="primary" id="next-1">Next</button>
+          <p class="hint" id="next-hint"></p>
+          <button type="button" class="primary" id="next-1"
+            aria-describedby="next-hint profile-hint">Next</button>
         </div>
         <div id="page-2" hidden>
+          <h3 id="page-2-title" tabindex="-1">Confirm authorization</h3>
           <table>
             <tr><th>Person</th><td id="sum-person">-</td></tr>
             <tr><th>Device kind</th><td id="sum-kind">-</td></tr>
@@ -1074,20 +1352,21 @@ class IrkEnrollmentPanel extends HTMLElement {
           </table>
           <label>Owner consent (required)</label>
           <div class="consent">
-            <input id="consent" type="checkbox">
+            <input id="consent" type="checkbox" aria-describedby="consent-scope">
             <label for="consent" id="consent-label" style="margin:0">The device owner agreed to this enrollment.</label>
           </div>
           <p class="hint" id="consent-scope"></p>
           <div class="consent">
-            <input id="setup-skip" type="checkbox">
+            <input id="setup-skip" type="checkbox" aria-describedby="start-hint">
             <label for="setup-skip" style="margin:0">Skip setup checklist (pairing may fail if the device is not ready)</label>
           </div>
-          <p class="hint">Start stays disabled until consent is checked. It also needs the setup checklist done or explicitly skipped.</p>
-          <button class="secondary" id="back-2">Back</button>
-          <button class="primary" id="start">Start ceremony</button>
+          <p class="hint" id="start-hint">Start stays disabled until consent is checked. It also needs the setup checklist done or explicitly skipped.</p>
+          <button type="button" class="secondary" id="back-2">Back</button>
+          <button type="button" class="primary" id="start"
+            aria-describedby="start-hint">Start ceremony</button>
         </div>
         <div id="page-3" hidden>
-          <p class="big" id="wait-title">Preparing station</p>
+          <p class="big" id="wait-title" tabindex="-1">Preparing station</p>
           <p id="wait-detail" class="hint"></p>
           <table>
             <tr><th>Pair with</th><td id="wait-advertised">-</td></tr>
@@ -1095,10 +1374,10 @@ class IrkEnrollmentPanel extends HTMLElement {
             <tr><th>Advertising timeout</th><td id="st-timeout">-</td></tr>
           </table>
           <p class="hint" id="wait-instructions"></p>
-          <button class="secondary" id="stop">Stop ceremony</button>
+          <button type="button" class="secondary" id="stop">Stop ceremony</button>
         </div>
         <div id="page-4" hidden>
-          <p class="big" id="verify-title">Result</p>
+          <p class="big" id="verify-title" tabindex="-1">Result</p>
           <p id="verify-detail" class="hint"></p>
           <table>
             <tr><th>Outcome</th><td id="verify-outcome">-</td></tr>
@@ -1109,15 +1388,18 @@ class IrkEnrollmentPanel extends HTMLElement {
           </table>
           <p class="hint" id="verify-guidance"></p>
           <p class="hint" id="verification-help"></p>
-          <button class="secondary" id="retry-validation" hidden>Retry validation (no recapture)</button>
-          <button class="secondary" id="retry">Capture again</button>
-          <button class="primary" id="done">Done</button>
+          <button type="button" class="secondary" id="retry-validation" hidden>Retry validation (no recapture)</button>
+          <button type="button" class="secondary" id="retry">Capture again</button>
+          <button type="button" class="primary" id="done">Done</button>
         </div>
       </div>
       <div class="card" role="tabpanel" id="tab-enrollments"
         aria-labelledby="tab-btn-enrollments" hidden>
         <h2>Enrollments / History</h2>
+        <div id="enrollments-summary"></div>
         <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
+        <p class="hint">Newest first. Unknown means not recorded, not
+          a success or a failure.</p>
       </div>
       </main>`;
     const tabButtons = [...root.querySelectorAll(".tabs button")];
@@ -1234,6 +1516,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._retryValidation());
     root.getElementById("retry").addEventListener("click", () => {
       this._step = 1;
+      this._ceremonyKind = null;
       root.getElementById("consent").checked = false;
       this._update();
     });
@@ -1261,6 +1544,11 @@ class IrkEnrollmentPanel extends HTMLElement {
         });
       }
     });
+    root.getElementById("setup-steps").addEventListener("click", (event) => {
+      const btn = event.target.closest
+        ? event.target.closest("[data-setup-step]") : null;
+      if (btn) this._setupGoto(Number(btn.dataset.setupStep));
+    });
     root.getElementById("setup-body").addEventListener("click", (event) =>
       this._setupClick(event)
     );
@@ -1285,6 +1573,12 @@ class IrkEnrollmentPanel extends HTMLElement {
       const goto = event.target.closest
         ? event.target.closest("[data-guided-goto-setup]") : null;
       if (goto) { selectTab("setup", false); return; }
+      const calRoom = event.target.closest
+        ? event.target.closest("[data-cal-room]") : null;
+      if (calRoom) {
+        this._calRoomClick(calRoom.dataset.calRoom);
+        return;
+      }
       const actionBtn = event.target.closest
         ? event.target.closest("[data-guided-action]") : null;
       if (actionBtn) this._guidedAction(actionBtn.dataset.guidedAction);
@@ -1337,6 +1631,18 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._find.message = null;
       this._updateFindDevices(true);
     });
+    root.getElementById("find-search").addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && event.target.value) {
+        event.preventDefault();
+        this._clearFindSearch();
+      } else if (event.key === "ArrowDown") {
+        const first = root.querySelector("[data-find-toggle]");
+        if (first) { event.preventDefault(); first.focus(); }
+      }
+    });
+    root.getElementById("find-clear").addEventListener("click", () => {
+      this._clearFindSearch();
+    });
     root.getElementById("locations").addEventListener("click", (event) => {
       const detailTab = event.target.closest
         ? event.target.closest("[data-device-detail-tab]") : null;
@@ -1360,6 +1666,11 @@ class IrkEnrollmentPanel extends HTMLElement {
         root.getElementById("locations"), () => this._update());
     });
     root.getElementById("find-results").addEventListener("click", (event) => {
+      if (event.target.closest &&
+          event.target.closest("[data-find-clear]")) {
+        this._clearFindSearch();
+        return;
+      }
       const detailTab = event.target.closest
         ? event.target.closest("[data-device-detail-tab]") : null;
       if (detailTab) {
@@ -1399,6 +1710,20 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._deviceDetailTabKeydown(event,
         root.getElementById("find-results"),
         () => this._updateFindDevices(true));
+      // List navigation: Up/Down/Home/End between device rows.
+      const row = event.target.closest
+        ? event.target.closest("[data-find-toggle]") : null;
+      if (!row) return;
+      const rows = [...root.querySelectorAll("[data-find-toggle]")];
+      const index = rows.indexOf(row);
+      let next = null;
+      if (event.key === "ArrowDown") next = rows[index + 1];
+      else if (event.key === "ArrowUp") {
+        next = index > 0 ? rows[index - 1]
+          : root.getElementById("find-search");
+      } else if (event.key === "Home") next = rows[0];
+      else if (event.key === "End") next = rows[rows.length - 1];
+      if (next) { event.preventDefault(); next.focus(); }
     });
     root.getElementById("find-results").addEventListener("focusout", (event) => {
       if (this._find.pendingRender &&
@@ -1448,9 +1773,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     }
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
+      this._ceremonyKind = null;
       this._tab = "locations";
       root.getElementById("consent").checked = false;
       this._update();
+      const tabBtn = root.getElementById("tab-btn-locations");
+      if (tabBtn) tabBtn.focus();
     });
     this._update();
   }
@@ -1566,49 +1894,90 @@ class IrkEnrollmentPanel extends HTMLElement {
     const payload = ph.payload || {};
     const proxies = Array.isArray(payload.proxies) ? payload.proxies : [];
     const bermuda = payload.bermuda || {};
-    const onlineCount = proxies.filter((r) => r.connected || r.online).length;
+    // Connected counts scanner registration only. The legacy
+    // "online" fallback (recent BLE) must not inflate it, and
+    // unknown connection is reported, not folded into either side.
+    const connectedCount =
+      proxies.filter((r) => r.connected === true).length;
+    const unknownCount =
+      proxies.filter((r) => r.connected !== true && r.connected !== false).length;
     const tile = (num, lbl) =>
-      `<div class="tile"><div class="num">${num == null ? "-" : num}</div>` +
+      `<div class="tile"><div class="num">${num == null ? "Unknown" : num}</div>` +
       `<div class="lbl">${lbl}</div></div>`;
     const tiles = `<div class="grid">` +
       tile(bermuda.active_proxies, "Bermuda active proxies") +
       tile(bermuda.total_proxies, "Bermuda total proxies") +
       tile(bermuda.visible_devices, "Bermuda visible devices") +
       tile(bermuda.total_devices, "Bermuda total devices") +
-      tile(`${onlineCount}/${proxies.length}`, "Connected proxies") +
+      tile(`${connectedCount}/${proxies.length}`,
+        "Connected proxies" +
+        (unknownCount ? ` (${unknownCount} unknown)` : "")) +
       `</div>`;
-    if (!proxies.length) return tiles + '<p class="hint">No proxies registered.</p>';
+    if (!proxies.length) {
+      return tiles +
+        '<p class="hint">No proxy records. Bermuda counts above ' +
+        'are separate and may still report scanners.</p>';
+    }
     const location = (loc) => {
-      if (!loc || typeof loc !== "object") return "-";
+      if (!loc || typeof loc !== "object") return "Not placed";
       const rooms = loc.room_ids || loc.rooms || [];
-      return rooms.length ? rooms.join(", ") : loc.mode || "-";
+      const names = rooms.map((id) => this._areaName(id));
+      if (!names.length) return loc.mode || "Not placed";
+      return names.join(", ") +
+        (loc.mode === "intersection" ? " (intersection)" : "");
     };
-    const age = (v) => v == null ? "-"
-      : v < 60 ? `${Math.round(v)}s ago`
-      : v < 3600 ? `${Math.floor(v / 60)}m ago`
-      : `${Math.floor(v / 3600)}h ago`;
+    const age = (v) => {
+      if (v == null) return "No record";
+      const seconds = Number(v);
+      if (!Number.isFinite(seconds) || seconds < 0) return "Unknown";
+      if (seconds < 2) return "now";
+      if (seconds < 60) return `${Math.round(seconds)}s ago`;
+      if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
+      if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`;
+      return `${Math.floor(seconds / 86400)}d ago`;
+    };
+    const count = (v) => {
+      if (v == null) return "Unknown";
+      const n = Number(v);
+      return Number.isFinite(n) && n >= 0 ? String(n) : "Unknown";
+    };
+    // Window label comes from the payload, never assumed.
+    const windows = [...new Set(proxies
+      .map((r) => Number(r.ble_devices_window_s))
+      .filter((v) => Number.isFinite(v) && v > 0))];
+    const windowLabel = windows.length === 1
+      ? (windows[0] % 60 === 0
+        ? `${windows[0] / 60}m` : `${windows[0]}s`)
+      : null;
     const rows = proxies.map((r) => {
       const connected = r.connected === true ? "Connected"
         : r.connected === false ? "Not connected" : "Unknown";
-      const cls = r.connected ? "online" : r.connected === false ? "offline" : "";
-      return `<tr><td><span class="dot ${cls}"></span>${this._esc(r.proxy || "-")}</td>` +
+      const cls = r.connected === true ? "online"
+        : r.connected === false ? "offline" : "";
+      const heard = r.ble_devices_heard != null
+        ? r.ble_devices_heard : r.devices_heard;
+      return `<tr><th scope="row"><span class="dot ${cls}" aria-hidden="true"></span>` +
+        `${this._esc(r.proxy || "Unknown")}</th>` +
         `<td>${connected}</td>` +
         `<td>${age(r.last_ble_advertisement_age_s)}</td>` +
         `<td>${age(r.last_tracked_device_age_s)}</td>` +
-        `<td>${r.ble_devices_heard != null ? r.ble_devices_heard : r.devices_heard != null ? r.devices_heard : "-"}</td>` +
-        `<td>${r.tracked_devices_heard != null ? r.tracked_devices_heard : "-"}</td>` +
-        `<td>${r.accepted == null ? "-" : r.accepted} / ${r.rejected == null ? "-" : r.rejected} / ${r.censored_far == null ? "-" : r.censored_far}</td>` +
-        `<td>${this._esc(location(r.location))}</td></tr>`;
+        `<td>${count(heard)}</td>` +
+        `<td class="col-secondary">${count(r.tracked_devices_heard)}</td>` +
+        `<td class="col-secondary">${count(r.accepted)} / ${count(r.rejected)} / ${count(r.censored_far)}</td>` +
+        `<td class="col-secondary">${this._esc(location(r.location))}</td></tr>`;
     }).join("");
     return tiles +
-      `<div class="table-wrap"><table aria-label="Proxy health">` +
+      `<div class="table-wrap proxy-table-wrap" tabindex="0" role="region" ` +
+      `aria-label="Proxy health table, scrollable">` +
+      `<table class="proxy-table" aria-label="Proxy health">` +
       `<thead><tr><th scope="col">Proxy</th><th scope="col">Connected</th>` +
       `<th scope="col">Last BLE advertisement</th>` +
       `<th scope="col">Last tracked device</th>` +
-      `<th scope="col">Devices heard (5m)</th>` +
-      `<th scope="col">Tracked devices</th>` +
-      `<th scope="col">Accepted / rejected / censored</th>` +
-      `<th scope="col">Location</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      `<th scope="col">Devices heard${windowLabel ? ` (${windowLabel})` : ""}</th>` +
+      `<th scope="col" class="col-secondary">Tracked heard now</th>` +
+      `<th scope="col" class="col-secondary">Accepted / rejected / censored</th>` +
+      `<th scope="col" class="col-secondary">Location</th></tr></thead>` +
+      `<tbody>${rows}</tbody></table></div>`;
   }
 
   _updateProxyHealth() {
@@ -1617,9 +1986,16 @@ class IrkEnrollmentPanel extends HTMLElement {
     const ph = this._proxyHealth;
     const statusEl = root.getElementById("proxy-health-status");
     if (statusEl) {
+      const proxies = ((ph.payload || {}).proxies || []);
+      const connected =
+        proxies.filter((r) => r.connected === true).length;
+      const notConnected =
+        proxies.filter((r) => r.connected === false).length;
+      const unknown = proxies.length - connected - notConnected;
       const text = !ph.loaded ? "Loading proxy health."
         : ph.error ? `Update failed: ${ph.error}. Showing last loaded data.`
-        : `${((ph.payload || {}).proxies || []).length} proxy record(s).`;
+        : `${proxies.length} proxy record(s): ${connected} connected, ` +
+          `${notConnected} not connected, ${unknown} unknown.`;
       if (statusEl.textContent !== text) statusEl.textContent = text;
       statusEl.classList.toggle("is-error", Boolean(ph.error));
     }
@@ -1628,7 +2004,17 @@ class IrkEnrollmentPanel extends HTMLElement {
     const signature = JSON.stringify([ph.payload, ph.error, ph.loaded]);
     if (signature === ph.signature) return;
     ph.signature = signature;
+    // The 3 s poll re-renders ages; keep keyboard focus and
+    // horizontal scroll on the table region across the swap.
+    const oldWrap = body.querySelector
+      ? body.querySelector(".proxy-table-wrap") : null;
+    const hadFocus = Boolean(oldWrap && root.activeElement === oldWrap);
+    const scrollLeft = oldWrap ? oldWrap.scrollLeft : 0;
     body.innerHTML = this._proxyHealthHtml();
+    const newWrap = body.querySelector
+      ? body.querySelector(".proxy-table-wrap") : null;
+    if (newWrap && scrollLeft) newWrap.scrollLeft = scrollLeft;
+    if (newWrap && hadFocus && newWrap.focus) newWrap.focus();
   }
 
   _areaName(areaId) {
@@ -1952,52 +2338,121 @@ class IrkEnrollmentPanel extends HTMLElement {
       ? `${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "heard"}` +
         `<span class="sub">${this._esc(nearest)}</span>`
       : "Not heard";
+    // Detail-row id is unique per container (Locations vs Find
+    // Devices both live in the DOM) so aria-controls resolves to
+    // the row this toggle actually expands.
+    const detailId = `${toggleAttr === "data-find-toggle" ? "find" : "loc"}` +
+      `-device-detail-${index}`;
     const summary = `<tr>` +
       `<td><button class="secondary" ${toggleAttr}="${this._esc(key)}" ` +
       `aria-expanded="${expanded}" ` +
+      (expanded ? `aria-controls="${detailId}" ` : "") +
       `aria-label="${expanded ? "Collapse" : "Expand"} ${this._esc(name)}">` +
       `${expanded ? "▾" : "▸"}</button> ${this._esc(name)}</td>` +
       `<td>${signal}</td>` +
       `<td>${this._esc(room)}<span class="sub">${this._esc(source)}</span></td></tr>`;
     if (!expanded) return summary;
     return summary +
-      `<tr class="find-detail"><td colspan="3">` +
+      `<tr class="find-detail" id="${detailId}"><td colspan="3">` +
       `${this._deviceDetailHtml(device, index)}</td></tr>`;
   }
 
   _deviceTableHtml(rowsHtml, label) {
-    return `<div class="table-wrap"><table class="find-table" aria-label="${label}">` +
+    return `<div class="table-wrap"><table class="find-table" aria-label="${this._esc(label)}">` +
       `<thead><tr><th scope="col">Device</th>` +
       `<th scope="col">Signal</th><th scope="col">Location</th>` +
       `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
   }
 
   _locationsHtml() {
-    if (!this._locations.length) {
-      return '<p class="hint">No IRK devices yet. Enroll a device in ' +
-        "the New Enrollment tab and its room location will appear here.</p>";
-    }
-    // Locations = rooms that have devices, devices grouped under
-    // each room with a count; Unknown last.
+    // Locations is location-first: room cards/sections, devices
+    // nested inside. Selected rooms with no devices stay visible
+    // at the bottom; Unknown is last among occupied rooms.
+    // Grouping ignores case/extra whitespace so a device room and
+    // the selected area of the same name share one card; the
+    // selected area's name is the display name when they merge.
+    // A device with no room reported is its own Unknown group,
+    // never merged into a selected room literally named Unknown.
+    const clean = (name) => String(name == null ? "" : name)
+      .trim().replace(/\s+/g, " ");
     const groups = new Map();
+    const ensure = (key, name, kind) => {
+      if (!groups.has(key)) {
+        groups.set(key, { name, kind, selectedName: null, items: [] });
+      }
+      return groups.get(key);
+    };
     this._locations.forEach((raw, index) => {
       const device = this._shadowOf(raw);
-      const { room } = this._deviceRoom(device);
-      if (!groups.has(room)) groups.set(room, []);
-      groups.get(room).push({ device, index });
+      const { room, source } = this._deviceRoom(device);
+      const unknown = source === "no room reported";
+      const name = unknown ? "Unknown" : clean(room) || "Unknown";
+      const key = unknown || !clean(room)
+        ? "\0unknown" : clean(room).toLowerCase();
+      ensure(key, name, key === "\0unknown" ? "unknown" : "room")
+        .items.push({ device, index });
     });
-    const rooms = [...groups.keys()].sort((a, b) =>
-      a === "Unknown" ? 1 : b === "Unknown" ? -1 : a.localeCompare(b));
-    return rooms.map((room) => {
-      const items = groups.get(room);
-      const rows = items.map(({ device, index }) =>
-        this._deviceRowHtml(device, index,
-          Boolean(this._locExpanded[this._deviceKey(device, index)]),
-          "data-loc-toggle")).join("");
-      return `<h3>${this._esc(room)} ` +
-        `<span class="badge">${items.length} device${items.length === 1 ? "" : "s"}</span></h3>` +
-        this._deviceTableHtml(rows, `Devices in ${room}`);
-    }).join("");
+    // Empty cards come from the selection in effect, not the
+    // Setup draft: unsaved checkbox edits must not move rooms
+    // here. Until that config loads (or if it failed to load),
+    // say so instead of claiming no rooms are selected.
+    const setup = this._setup;
+    const selectedKnown = Boolean(setup.loaded) &&
+      setup.source !== "fallback";
+    if (selectedKnown) {
+      for (const id of setup.effectiveSelected || []) {
+        const name = clean(this._areaName(id));
+        if (!name) continue;
+        ensure(name.toLowerCase(), name, "room").selectedName = name;
+      }
+    }
+    const note = !setup.loaded
+      ? '<p class="hint" data-selected-rooms="loading">' +
+        "Selected rooms loading.</p>"
+      : !selectedKnown
+        ? '<p class="hint" data-selected-rooms="unavailable">' +
+          "Selected rooms unavailable; showing device rooms only.</p>"
+        : "";
+    if (!groups.size) {
+      return note || '<p class="hint">No IRK devices or selected ' +
+        "rooms yet. Enroll a device or select locating areas " +
+        "in Setup.</p>";
+    }
+    const rank = (group) => group.items.length
+      ? (group.kind === "unknown" ? 1 : 0) : 2;
+    const rooms = [...groups.values()].sort((a, b) =>
+      rank(a) - rank(b) ||
+      (a.selectedName || a.name)
+        .localeCompare(b.selectedName || b.name));
+    const deviceName = ({ device, index }) =>
+      [device.person_label, device.device_label]
+        .filter(Boolean).join(" / ") || String(index);
+    return note +
+      `<div class="room-sections" data-locations-layout="room-cards">` +
+      rooms.map((group, roomIndex) => {
+        const room = group.selectedName || group.name;
+        const items = [...group.items].sort((a, b) =>
+          deviceName(a).localeCompare(deviceName(b)) ||
+          a.index - b.index);
+        const rows = items.map(({ device, index }) =>
+          this._deviceRowHtml(device, index,
+            Boolean(this._locExpanded[this._deviceKey(device, index)]),
+            "data-loc-toggle")).join("");
+        const headingId = `room-section-heading-${roomIndex}`;
+        return `<section class="room-section${items.length ? "" : " empty"}" ` +
+          `data-room-section="${this._esc(room)}" ` +
+          `data-room-kind="${group.kind}" ` +
+          `data-room-empty="${items.length === 0}" ` +
+          `aria-labelledby="${headingId}">` +
+          `<div class="room-section-head">` +
+          `<h3 id="${headingId}">${this._esc(room)}</h3>` +
+          `<span class="badge">${items.length} device${items.length === 1 ? "" : "s"}</span></div>` +
+          (items.length
+            ? this._deviceTableHtml(rows, `Devices in ${room}`)
+            : '<p class="room-empty">No tracked devices ' +
+              "assigned here.</p>") +
+          `</section>`;
+      }).join("") + `</div>`;
   }
 
   // ---- map view -----------------------------------------------------
@@ -2362,16 +2817,83 @@ class IrkEnrollmentPanel extends HTMLElement {
     };
   }
 
+  _findNorm(value) {
+    return String(value || "").normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  }
+
   _findMatches(device, query) {
-    const terms = String(query || "").trim().toLowerCase()
+    const terms = this._findNorm(query).trim()
       .split(/\s+/).filter(Boolean);
     if (!terms.length) return true;
-    const haystack = [
+    const { room, source } = this._deviceRoom(device);
+    const seen = this._relativeAge(device);
+    const haystack = this._findNorm([
       device.person_label, device.device_label, device.confirmed_room,
       device.classifier_room, device.bermuda_area, device.floor,
-      device.status, device.nearest_proxy,
-    ].filter(Boolean).join(" ").toLowerCase();
+      device.status, device.nearest_proxy, device.nearest_scanner,
+      device.tracker_state, device.verification, room, source,
+      seen.stale ? "stale" : "",
+      device.nearest_proxy || device.nearest_scanner ? "" : "not heard",
+    ].filter(Boolean).join(" "));
     return terms.every((term) => haystack.includes(term));
+  }
+
+  _clearFindSearch() {
+    this._find.query = "";
+    this._find.message = null;
+    const input = this.shadowRoot.getElementById("find-search");
+    if (input) { input.value = ""; input.focus(); }
+    this._updateFindDevices(true);
+  }
+
+  _findDeviceItemHtml(device, index, expanded) {
+    const { room, source } = this._deviceRoom(device);
+    const key = this._deviceKey(device, index);
+    const name = [device.person_label, device.device_label]
+      .filter(Boolean).join(" / ") || "-";
+    const distance = device.nearest_proxy_distance_ft == null ||
+        device.nearest_proxy_distance_ft === ""
+      ? NaN : Number(device.nearest_proxy_distance_ft);
+    const nearest = device.nearest_proxy || device.nearest_scanner;
+    const seen = this._relativeAge(device);
+    const heardRow = (device.device_detection || []).find((r) =>
+      (r.proxy || r.name) === nearest && r.detection === "heard" &&
+      r.rssi != null && Number.isFinite(Number(r.rssi)));
+    const rssi = heardRow ? `${Math.round(Number(heardRow.rssi))} dBm` : "";
+    const signal = nearest
+      ? `${[rssi, Number.isFinite(distance)
+          ? `${distance.toFixed(1)} ft` : "heard"].filter(Boolean)
+          .join(" · ")}` +
+        `<span class="sub">${this._esc(nearest)}</span>`
+      : "Not heard";
+    const dot = !nearest ? "offline" : seen.stale ? "stale" : "online";
+    const secondary = `${room} \u00b7 ${source} \u00b7 seen ${seen.text}` +
+      (seen.stale ? " \u00b7 stale" : "");
+    let html = `<li class="find-item">` +
+      `<button type="button" class="find-row" ` +
+      `data-find-toggle="${this._esc(key)}" ` +
+      `aria-expanded="${expanded}" aria-controls="find-detail-${index}" ` +
+      `aria-label="${expanded ? "Collapse" : "Expand"} ${this._esc(name)}, ` +
+      `${this._esc(secondary)}">` +
+      `<span class="dot ${dot}" aria-hidden="true"></span>` +
+      `<span><span class="find-primary">${this._esc(name)}</span>` +
+      `<span class="find-secondary">${this._esc(room)} \u00b7 ` +
+      `${this._esc(source)} \u00b7 seen ${this._esc(seen.text)}` +
+      `${seen.stale ? ' <span class="badge">stale</span>' : ""}</span></span>` +
+      `<span class="find-signal">${signal}</span>` +
+      `<span class="find-chevron" aria-hidden="true">` +
+      `${expanded ? "\u25be" : "\u25b8"}</span></button>`;
+    if (expanded) {
+      html += `<div class="find-detail" id="find-detail-${index}">` +
+        `${this._deviceDetailHtml(device, index)}` +
+        (device.ring_supported === true
+          ? `<button type="button" class="secondary find-ring" ` +
+            `data-find-ring="${index}">Ring</button>`
+          : "") +
+        `</div>`;
+    }
+    return html + `</li>`;
   }
 
   _findDevicesHtml() {
@@ -2385,24 +2907,24 @@ class IrkEnrollmentPanel extends HTMLElement {
     }
     const shown = find.devices
       .map((device, index) => ({ device, index }))
-      .filter(({ device }) => this._findMatches(device, find.query));
+      .filter(({ device }) => this._findMatches(device, find.query))
+      .sort((a, b) => {
+        const name = (d) => [d.person_label, d.device_label]
+          .filter(Boolean).join(" / ");
+        return name(a.device).localeCompare(name(b.device)) ||
+          a.index - b.index;
+      });
     if (!shown.length) {
       return `<p class="hint">No devices match ` +
-        `"${this._esc(find.query.trim())}".</p>`;
+        `"${this._esc(find.query.trim())}".</p>` +
+        `<button type="button" class="secondary" data-find-clear>` +
+        `Clear search</button>`;
     }
-    const rows = shown.map(({ device, index }) => {
-      const key = this._deviceKey(device, index);
-      const expanded = Boolean(find.expanded[key]);
-      let html = this._deviceRowHtml(device, index, expanded,
-        "data-find-toggle");
-      if (expanded && device.ring_supported === true) {
-        html = html.replace("</div></td></tr>",
-          `<div><button class="secondary" data-find-ring="${index}">` +
-          "Ring</button></div></div></td></tr>");
-      }
-      return html;
-    }).join("");
-    return this._deviceTableHtml(rows, "Find devices");
+    const items = shown.map(({ device, index }) =>
+      this._findDeviceItemHtml(device, index,
+        Boolean(find.expanded[this._deviceKey(device, index)]))
+    ).join("");
+    return `<ul class="find-list" aria-label="Find devices">${items}</ul>`;
   }
 
   // Targeted update: status text plus the results container only.
@@ -2428,7 +2950,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     } else if (find.error) {
       status = `Find Devices unavailable: ${find.error}`;
     } else {
-      status = `${shownCount} of ${find.devices.length} device(s) shown.`;
+      status = `${shownCount} of ${find.devices.length} ` +
+        `device${find.devices.length === 1 ? "" : "s"} shown.`;
     }
     if (find.message) status += ` ${find.message}`;
     const statusEl = root.getElementById("find-status");
@@ -2436,6 +2959,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (statusEl.textContent !== status) statusEl.textContent = status;
       statusEl.classList.toggle("is-error", Boolean(find.error));
     }
+    const clear = root.getElementById("find-clear");
+    if (clear) clear.hidden = !find.query;
     const results = root.getElementById("find-results");
     if (!results) return;
     const signature = JSON.stringify([
@@ -2583,65 +3108,113 @@ class IrkEnrollmentPanel extends HTMLElement {
     return rule.name || `${rule.room} ${rule.trigger}`.trim() || "Rule";
   }
 
+  // Effective state, honestly: enabled with no notify target is
+  // unarmed and never sends, so it never gets the green "on".
+  _ruleState(rule) {
+    if (!rule.enabled) {
+      return { label: "Off", cls: "off", note: "Off - never sends" };
+    }
+    if (!rule.notify_targets.length) {
+      return { label: "On \u00b7 unarmed", cls: "off",
+        note: "No notify target - never sends" };
+    }
+    return { label: "On", cls: "on", note: "Armed" };
+  }
+
+  _ruleNode(kind, value, sub) {
+    return `<div class="rule-node" role="listitem">` +
+      `<div class="k">${this._esc(kind)}</div>` +
+      `<div class="v">${this._esc(value)}</div>` +
+      (sub ? `<span class="sub">${this._esc(sub)}</span>` : "") +
+      `</div>`;
+  }
+
+  _ruleFlowHtml(who, whoSub, trigger, triggerSub, guard, guardSub,
+                notify, name) {
+    const arrow = '<div class="rule-arrow" aria-hidden="true">\u2192</div>';
+    return `<div class="rule-flow-line" role="list" tabindex="0" ` +
+      `aria-label="Rule flow for ${this._esc(name)}">` +
+      this._ruleNode("Who", who, whoSub) + arrow +
+      this._ruleNode("Trigger", trigger, triggerSub) + arrow +
+      this._ruleNode("Guard", guard, guardSub) + arrow +
+      this._ruleNode("Notify", notify, "") +
+      `</div>`;
+  }
+
   _rulesHtml() {
     const n = this._notifications;
     if (!n.everLoaded) {
       return n.error
         ? '<p class="hint">Notifications unavailable. The backend ' +
-          "command may not be ready yet.</p>"
+          "command may not be ready yet. Rule state unknown.</p>"
         : '<p class="hint">Loading rules.</p>';
     }
     if (!n.rules.length) {
+      // Example only: disabled toggle, large Off, unarmed - it
+      // cannot arm and is not saved.
       return '<p class="hint">No notification rules saved.</p>' +
-        '<div class="example-rule">' +
-        '<label class="toggle-cell"><input type="checkbox" disabled ' +
-        'aria-label="Example rule (unarmed)"> Off</label> ' +
+        '<div class="rule-flow"><article class="rule-card example-rule" ' +
+        'aria-label="Example rule">' +
+        '<div class="rule-card-head"><div>' +
         "<strong>Example: entered Kitchen</strong> " +
-        '<span class="badge">Example - unarmed</span> ' +
-        "<span>Any person / any device, Kitchen, Enter room, " +
-        "quiet 22:00-07:00, no notify target. Example only; " +
-        "not saved.</span></div>";
+        '<span class="badge">Example - unarmed</span>' +
+        '<span class="sub">Example only; not saved.</span></div>' +
+        '<div class="rule-state-wrap"><div class="rule-state off">Off</div>' +
+        '<label class="toggle-cell"><input type="checkbox" disabled ' +
+        'aria-label="Example rule (unarmed)"> Enabled</label></div></div>' +
+        this._ruleFlowHtml(
+          "Any person", "Any device",
+          "Enter room", "Kitchen",
+          "22:00-07:00", "quiet hours",
+          "None (unarmed)", "Example: entered Kitchen") +
+        "</article></div>";
     }
-    const rows = n.rules.map((rule, index) => {
+    const on = n.rules.filter((r) => r.enabled &&
+      r.notify_targets.length).length;
+    const unarmedOn = n.rules.filter((r) => r.enabled &&
+      !r.notify_targets.length).length;
+    const off = n.rules.length - on - unarmedOn;
+    const cards = n.rules.map((rule, index) => {
       const name = this._ruleDisplayName(rule);
       const example = rule.id === "example_kitchen_enter" ||
         /^example\b/i.test(rule.name);
       const unarmed = !rule.notify_targets.length;
-      return `<tr>` +
-        `<td><label class="toggle-cell">` +
+      const state = this._ruleState(rule);
+      const triggerSub = rule.trigger === "dwell"
+        ? `${rule.dwell_minutes} min in ${rule.room || "-"}`
+        : (rule.room || "-");
+      const guard = rule.quiet_start && rule.quiet_end
+        ? `${rule.quiet_start}-${rule.quiet_end}` : "No quiet hours";
+      return `<article class="rule-card" ` +
+        `aria-label="Rule ${this._esc(name)}">` +
+        `<div class="rule-card-head"><div>` +
+        `<strong>${this._esc(name)}</strong>` +
+        `${example ? ' <span class="badge">Example</span>' : ""}` +
+        `${unarmed ? ' <span class="badge">Unarmed</span>' : ""}` +
+        `<span class="sub">${this._esc(state.note)}</span></div>` +
+        `<div class="rule-state-wrap"><div class="rule-state ${state.cls}" ` +
+        `data-rule-state="${index}">${this._esc(state.label)}</div>` +
+        `<label class="toggle-cell">` +
         `<input type="checkbox" data-rule-toggle="${index}" ` +
         `data-rule-id="${this._esc(rule.id)}"` +
         `${rule.enabled ? " checked" : ""} ` +
-        `aria-label="Enable rule ${this._esc(name)}"> ` +
-        `<span data-rule-state="${index}">` +
-        `${rule.enabled ? "On" : "Off"}</span></label></td>` +
-        `<td>${this._esc(name)}` +
-        `${example ? ' <span class="badge">Example</span>' : ""}` +
-        `${unarmed ? ' <span class="badge">Unarmed</span>' : ""}</td>` +
-        `<td>${this._esc(rule.person_label || "Any person")}` +
-        `<span class="sub">${this._esc(rule.device_label || "Any device")}</span></td>` +
-        `<td>${this._esc(rule.room || "-")}</td>` +
-        `<td>${this._esc(this._triggerLabel(rule.trigger))}</td>` +
-        `<td>${rule.trigger === "dwell"
-          ? `${rule.dwell_minutes} min` : "-"}</td>` +
-        `<td>${rule.quiet_start && rule.quiet_end
-          ? `${this._esc(rule.quiet_start)}-${this._esc(rule.quiet_end)}`
-          : "-"}</td>` +
-        `<td>${unarmed ? "None (unarmed)"
-          : this._esc(rule.notify_targets.join(", "))}</td>` +
-        `<td>${rule.cooldown_minutes} min</td>` +
-        `<td><button class="secondary" data-rule-delete="${index}" ` +
+        `aria-label="Enable rule ${this._esc(name)}"> Enabled</label>` +
+        `</div></div>` +
+        this._ruleFlowHtml(
+          rule.person_label || "Any person",
+          rule.device_label || "Any device",
+          this._triggerLabel(rule.trigger), triggerSub,
+          guard, `cooldown ${rule.cooldown_minutes} min`,
+          unarmed ? "None (unarmed)" : rule.notify_targets.join(", "),
+          name) +
+        `<button class="secondary" data-rule-delete="${index}" ` +
         `data-rule-id="${this._esc(rule.id)}" ` +
-        `aria-label="Delete rule ${this._esc(name)}">Delete</button></td>` +
-        `</tr>`;
+        `aria-label="Delete rule ${this._esc(name)}">Delete</button>` +
+        `</article>`;
     }).join("");
-    return `<div class="table-wrap"><table aria-label="Notification rules">` +
-      `<thead><tr><th scope="col">Enabled</th><th scope="col">Name</th>` +
-      `<th scope="col">Person / device</th><th scope="col">Room</th>` +
-      `<th scope="col">Trigger</th><th scope="col">Dwell</th>` +
-      `<th scope="col">Quiet hours</th><th scope="col">Notify target</th>` +
-      `<th scope="col">Cooldown</th><th scope="col"></th></tr></thead>` +
-      `<tbody>${rows}</tbody></table></div>`;
+    return `<p class="status-line">${n.rules.length} rule(s) \u00b7 ` +
+      `${on} on \u00b7 ${unarmedOn} on unarmed \u00b7 ${off} off</p>` +
+      `<div class="rule-flow">${cards}</div>`;
   }
 
   // Datalist / notify-target options refresh only on change and
@@ -2783,7 +3356,11 @@ class IrkEnrollmentPanel extends HTMLElement {
     // the save/poll return does not replace the focused toggle.
     const stateEl = this.shadowRoot
       .querySelector(`[data-rule-state="${index}"]`);
-    if (stateEl) stateEl.textContent = rule.enabled ? "On" : "Off";
+    if (stateEl) {
+      const state = this._ruleState(rule);
+      stateEl.textContent = state.label;
+      stateEl.className = `rule-state ${state.cls}`;
+    }
     n.signature = JSON.stringify([n.rules, n.everLoaded]);
     this._updateNotifications(false);
     const name = this._ruleDisplayName(rule);
@@ -2941,10 +3518,48 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._refresh();
   }
 
+  _calRoomClick(areaId) {
+    // Clicking a room targets calibration at that room only; the
+    // wizard below still allows adding rooms back via checkboxes.
+    this._guided.form.rooms = [areaId];
+    this._updateGuided(true);
+    const again = this.shadowRoot.querySelector(
+      `[data-cal-room="${CSS.escape(areaId)}"]`);
+    if (again) again.focus();
+  }
+
+  _guidedSelectedDeviceIndexes() {
+    const devices = (this._guided.payload || {}).devices || [];
+    const known = devices.map((d) => d.index);
+    const form = this._guided.form;
+    if (Array.isArray(form.deviceIndexes)) {
+      return form.deviceIndexes.filter((i) => known.includes(i));
+    }
+    if (known.includes(Number(form.deviceIndex))) {
+      return [Number(form.deviceIndex)];
+    }
+    return known.length ? [known[0]] : [];
+  }
+
   _guidedFormChange(event) {
     const form = this._guided.form;
     const el = event.target;
     if (!el || !el.id) {
+      if (el && el.dataset && el.dataset.guidedDevice != null) {
+        const picked = new Set(this._guidedSelectedDeviceIndexes());
+        const index = Number(el.dataset.guidedDevice);
+        if (el.checked) picked.add(index);
+        else picked.delete(index);
+        form.deviceIndexes = [...picked].sort((a, b) => a - b);
+        if (form.deviceIndexes.length) {
+          form.deviceIndex = form.deviceIndexes[0];
+        }
+        this._updateGuided(true);
+        const again = this.shadowRoot.querySelector(
+          `[data-guided-device="${index}"]`);
+        if (again) again.focus();
+        return;
+      }
       if (el && el.dataset && el.dataset.guidedRoom) {
         const rooms = new Set(
           form.rooms || (this._guided.payload || {}).selected_area_ids || []
@@ -2952,12 +3567,20 @@ class IrkEnrollmentPanel extends HTMLElement {
         if (el.checked) rooms.add(el.dataset.guidedRoom);
         else rooms.delete(el.dataset.guidedRoom);
         form.rooms = [...rooms];
+        this._updateGuided(true);
+        const again = this.shadowRoot.querySelector(
+          `[data-guided-room="${CSS.escape(el.dataset.guidedRoom)}"]`);
+        if (again) again.focus();
       }
       if (el && el.dataset && el.dataset.guidedSpot) {
         const spots = new Set(form.spots);
         if (el.checked) spots.add(el.dataset.guidedSpot);
         else spots.delete(el.dataset.guidedSpot);
         form.spots = [...spots];
+        this._updateGuided(true);
+        const again = this.shadowRoot.querySelector(
+          `[data-guided-spot="${CSS.escape(el.dataset.guidedSpot)}"]`);
+        if (again) again.focus();
       }
       return;
     }
@@ -2976,15 +3599,24 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (el.id === "guided-reverse") form.repeatReverse = el.checked;
     else if (map[el.id]) form[map[el.id][0]] = map[el.id][1](el.value);
     if (el.id === "guided-readiness-device") this._updateGuided(true);
+    if (el.id === "guided-custom-spot") {
+      const start = this.shadowRoot.querySelector(
+        '[data-guided-start="calibration"]');
+      if (start) start.disabled = !this._guidedCanStartCalibration();
+    }
   }
 
   async _guidedStart(runType) {
     const form = this._guided.form;
     const payload = this._guided.payload || {};
+    const deviceIndexes = runType === "calibration"
+      ? this._guidedSelectedDeviceIndexes()
+      : [Number(form.deviceIndex) || 0];
     const common = {
       type: "irk_enrollment/guided_start",
       run_type: runType,
-      device_index: Number(form.deviceIndex) || 0,
+      device_index: deviceIndexes.length ? deviceIndexes[0] : 0,
+      device_indexes: deviceIndexes,
       carry: form.carry,
       door: form.door,
       pass_label: form.passLabel || "Pass A",
@@ -3068,18 +3700,107 @@ class IrkEnrollmentPanel extends HTMLElement {
   _guidedPrechecksHtml() {
     const payload = this._guided.payload || {};
     const checks = payload.prechecks || {};
-    const device = (payload.devices || [])[Number(this._guided.form.deviceIndex) || 0];
-    const heard = device && device.proxies_heard > 0;
+    const multi = this._guided.view === "calibration";
+    const picked = multi
+      ? this._guidedSelectedDeviceIndexes()
+      : [Number(this._guided.form.deviceIndex) || 0];
+    const selected = (payload.devices || [])
+      .filter((d) => picked.includes(d.index));
+    const notHeard = selected.filter((d) => !(d.proxies_heard > 0));
+    const heardCount = selected.length - notHeard.length;
+    const label = (d) =>
+      [d.person_label, d.device_label].filter(Boolean).join(" / ") ||
+      `Device ${d.index}`;
     return `<div class="grid">` +
       `<div class="tile"><div class="num">${checks.selected_areas || 0}</div><div class="lbl">Selected rooms</div></div>` +
       `<div class="tile"><div class="num">${checks.confirmed_edges || 0}</div><div class="lbl">Confirmed connections</div></div>` +
       `<div class="tile"><div class="num">${checks.unknown_pairs || 0}</div><div class="lbl">Unknown room pairs</div></div>` +
       `<div class="tile"><div class="num">${checks.proxies_online || 0}/${checks.proxies_total || 0}</div><div class="lbl">Proxy records online</div></div>` +
-      `<div class="tile"><div class="num">${heard ? device.proxies_heard : 0}</div><div class="lbl">Proxies hearing device</div></div>` +
+      `<div class="tile"><div class="num">${heardCount}/${selected.length}</div><div class="lbl">${multi ? "Selected devices heard" : "Device heard"}</div></div>` +
       `</div>` +
-      (heard ? "" : `<p class="warn">Device is not currently heard. Check phone Bluetooth and proxy health before starting.</p>`) +
+      (!selected.length
+        ? `<p class="warn">No device selected. Check at least one device.</p>`
+        : notHeard.map((d) =>
+            `<p class="warn">${this._esc(label(d))} is not currently heard. ` +
+            `Check Bluetooth and proxy health before starting; its windows ` +
+            `will record as all-absent until a proxy hears it.</p>`
+          ).join("")) +
       (checks.manual_capture_running
         ? `<p class="warn">A manual calibration capture is running. Guided start is blocked until it finishes.</p>` : "");
+  }
+
+  _guidedCanStartCalibration() {
+    const form = this._guided.form;
+    const payload = this._guided.payload || {};
+    const rooms = form.rooms || payload.selected_area_ids || [];
+    return !this._busy && rooms.length > 0 &&
+      this._guidedSelectedDeviceIndexes().length > 0 &&
+      (form.spots.length > 0 || form.customSpot.trim().length > 0);
+  }
+
+  _calDiagramHtml(selectedRooms) {
+    const payload = this._guided.payload || {};
+    const areas = payload.areas || [];
+    if (!areas.length) {
+      return `<div class="cal-diagram"><h3>Rooms and connections</h3>` +
+        `<p class="hint">No selected rooms. Use Setup Wizard first; ` +
+        `no rooms or connections are invented here.</p></div>`;
+    }
+    const picked = this._guidedSelectedDeviceIndexes();
+    const devices = (payload.devices || [])
+      .filter((d) => picked.includes(d.index));
+    const edges = payload.confirmed_edges || [];
+    const unknown = payload.unknown_pairs || [];
+    const touches = (rows, id) =>
+      rows.filter((e) => e.a === id || e.b === id).length;
+    const rooms = areas.map((area) => {
+      const windows = devices.reduce(
+        (sum, d) => sum +
+          (Number((d.calibration_counts || {})[area.name]) || 0), 0);
+      const pressed = selectedRooms.has(area.area_id);
+      return `<button type="button" class="cal-room" ` +
+        `data-cal-room="${this._esc(area.area_id)}" ` +
+        `aria-pressed="${pressed}" ` +
+        `aria-label="Calibrate ${this._esc(area.name)} only">` +
+        `<span class="room-name">${this._esc(area.name)}</span>` +
+        `<span class="room-meta">${this._esc(area.floor_name || "Floor unknown")} · ` +
+        `${windows} windows (${devices.length} selected device${devices.length === 1 ? "" : "s"})</span>` +
+        `<span class="room-meta">${touches(edges, area.area_id)} confirmed · ` +
+        `${touches(unknown, area.area_id)} unknown connections</span>` +
+        `</button>`;
+    }).join("");
+    const chips = edges.map((e) =>
+      `<span class="cal-edge">${this._esc(e.a_room)} - ${this._esc(e.b_room)}</span>`
+    ).join("") + unknown.map((e) =>
+      `<span class="cal-edge unknown">${this._esc(e.a_room)} - ` +
+      `${this._esc(e.b_room)} · unknown</span>`
+    ).join("");
+    return `<div class="cal-diagram"><h3>Rooms and connections</h3>` +
+      `<p class="hint">Tap a room to calibrate only that room. ` +
+      `Checked devices capture at the same time; carry them together.</p>` +
+      `<div class="cal-room-grid">${rooms}</div>` +
+      (chips ? `<div class="cal-edges">${chips}</div>`
+        : `<p class="hint">No confirmed or unknown connections recorded.</p>`) +
+      `</div>`;
+  }
+
+  _guidedDeviceChecksHtml() {
+    const payload = this._guided.payload || {};
+    const picked = new Set(this._guidedSelectedDeviceIndexes());
+    const boxes = (payload.devices || []).map((device) => {
+      const label = [device.person_label, device.device_label]
+        .filter(Boolean).join(" / ") || `Device ${device.index}`;
+      const heard = device.proxies_heard > 0
+        ? `heard by ${device.proxies_heard} prox${device.proxies_heard === 1 ? "y" : "ies"}`
+        : "not heard now";
+      return `<label><input type="checkbox" ` +
+        `data-guided-device="${device.index}"` +
+        `${picked.has(device.index) ? " checked" : ""}> ` +
+        `${this._esc(label)} <span class="sub">${heard}</span></label>`;
+    }).join("");
+    return `<h3>Devices (capture together)</h3>` +
+      `<div class="guided-checks">${boxes ||
+        '<span class="hint">No enrolled devices.</span>'}</div>`;
   }
 
   _guidedSetupHtml() {
@@ -3087,9 +3808,11 @@ class IrkEnrollmentPanel extends HTMLElement {
     const form = this._guided.form;
     const view = this._guided.view;
     if (view === "readiness") return this._guidedReadinessHtml();
-    const common =
-      `<label for="guided-device">Person / device</label>` +
-      `<select id="guided-device">${this._guidedDeviceOptions(form.deviceIndex)}</select>` +
+    const deviceControl = view === "calibration"
+      ? this._guidedDeviceChecksHtml()
+      : `<label for="guided-device">Person / device (one)</label>` +
+        `<select id="guided-device">${this._guidedDeviceOptions(form.deviceIndex)}</select>`;
+    const common = deviceControl +
       `<div class="rowflex">` +
       `<div><label for="guided-carry">Carry position</label><select id="guided-carry">` +
       ["pocket", "hand", "desk", "charger", "other"].map((value) =>
@@ -3114,8 +3837,17 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<label><input type="checkbox" data-guided-spot="${spot}"` +
         `${form.spots.includes(spot) ? " checked" : ""}> ${spot}</label>`
       ).join("");
-      return this._guidedPrechecksHtml() + common +
-        `<h3>Rooms</h3><div class="guided-checks">${rooms || '<span class="hint">No selected rooms. Use Setup Wizard first.</span>'}</div>` +
+      const deviceCount = this._guidedSelectedDeviceIndexes().length;
+      const roomNames = (payload.areas || [])
+        .filter((a) => selectedRooms.has(a.area_id)).map((a) => a.name);
+      const roomPart = roomNames.length === 1 ? roomNames[0]
+        : `${roomNames.length} rooms`;
+      const startLabel = `Start guided calibration (${roomPart} · ` +
+        `${deviceCount} device${deviceCount === 1 ? "" : "s"})`;
+      const canStart = this._guidedCanStartCalibration();
+      return this._guidedPrechecksHtml() +
+        this._calDiagramHtml(selectedRooms) + common +
+        `<h3>Rooms in this run</h3><div class="guided-checks">${rooms || '<span class="hint">No selected rooms. Use Setup Wizard first.</span>'}</div>` +
         `<h3>Spots per room</h3><div class="guided-checks">${spots}</div>` +
         `<div class="rowflex">` +
         `<div><label for="guided-custom-spot">Custom spot</label>` +
@@ -3126,7 +3858,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<input id="guided-settle" type="number" min="0" max="60" value="${form.settle}"></div>` +
         `</div>` +
         `<div class="guided-actions"><button class="primary" data-guided-start="calibration"` +
-        `${this._busy || !(payload.selected_area_ids || []).length ? " disabled" : ""}>Start guided calibration</button></div>` +
+        `${canStart ? "" : " disabled"}>${this._esc(startLabel)}</button></div>` +
         `<p class="hint">Sequence is room by room, spot by spot. Transit records nothing. Existing manual sessions remain unchanged.</p>`;
     }
     const edges = payload.confirmed_edges || [];
@@ -3163,10 +3895,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     const config = run.config || {};
     if (run.status === "paused") return "Paused. Resume when ready.";
     if (run.type === "calibration") {
+      const n = (run.devices || []).length;
+      const together = n > 1 ? ` Carry all ${n} devices together.` : "";
       if (run.phase === "move")
-        return `Go to ${item.room}, ${item.spot}. Carry: ${config.carry}. Door: ${config.door}.`;
-      if (run.phase === "settle") return `Stay at ${item.room}, ${item.spot}. Settling.`;
-      if (run.phase === "capture") return `Stay at ${item.room}, ${item.spot}. Capturing.`;
+        return `Go to ${item.room}, ${item.spot}. Carry: ${config.carry}. Door: ${config.door}.${together}`;
+      if (run.phase === "settle") return `Stay at ${item.room}, ${item.spot}. Settling.${together}`;
+      if (run.phase === "capture") return `Stay at ${item.room}, ${item.spot}. Capturing.${together}`;
       if (run.phase === "result") return "Spot result recorded.";
     } else {
       if (run.phase === "start_dwell")
@@ -3190,18 +3924,37 @@ class IrkEnrollmentPanel extends HTMLElement {
     const item = run.current_item || {};
     const warnings = (run.config && run.config.warnings) || [];
     const result = run.last_result;
+    const runDevices = (run.devices || []).map((d) =>
+      [d.person_label, d.device_label].filter(Boolean).join(" / ") ||
+      "Device").join(", ");
+    const devicesHtml = runDevices
+      ? `<p class="hint">${run.type === "calibration" &&
+          (run.devices || []).length > 1
+          ? "Capturing together" : "Device"}: ${this._esc(runDevices)}</p>`
+      : "";
     let resultHtml = "";
     if (run.phase === "result" && result) {
+      const perDevice = result.devices_result || [];
+      const perDeviceHtml = perDevice.length > 1
+        ? `<div class="table-wrap"><table><tr><th>Device</th>` +
+          `<th>Heard windows</th><th>Windows</th></tr>` +
+          perDevice.map((d) => `<tr><td>${this._esc(
+            [d.person_label, d.device_label].filter(Boolean).join(" / ") ||
+            "Device")}</td><td>${d.heard_windows}</td>` +
+            `<td>${d.windows}</td></tr>`).join("") +
+          `</table></div>`
+        : "";
       resultHtml = result.ok
         ? `<div class="grid">` +
           (result.windows != null
-            ? `<div class="tile"><div class="num">${result.windows}</div><div class="lbl">Windows</div></div>` +
-              `<div class="tile"><div class="num">${result.heard_windows}</div><div class="lbl">Heard windows</div></div>` +
-              `<div class="tile"><div class="num">${result.all_absent_windows}</div><div class="lbl">All-absent windows</div></div>` +
+            ? `<div class="tile"><div class="num">${result.windows}</div><div class="lbl">Windows${perDevice.length > 1 ? " (each device)" : ""}</div></div>` +
+              (perDevice.length > 1 ? ""
+                : `<div class="tile"><div class="num">${result.heard_windows}</div><div class="lbl">Heard windows</div></div>` +
+                  `<div class="tile"><div class="num">${result.all_absent_windows}</div><div class="lbl">All-absent windows</div></div>`) +
               `<div class="tile"><div class="num">${result.proxies_heard}</div><div class="lbl">Proxies heard</div></div>`
             : `<div class="tile"><div class="num">${result.latency_seconds == null ? "-" : result.latency_seconds + "s"}</div><div class="lbl">Threshold latency</div></div>` +
               `<div class="tile"><div class="num">${result.arrival_latency_seconds == null ? "-" : result.arrival_latency_seconds + "s"}</div><div class="lbl">Arrival latency</div></div>`) +
-          `</div>`
+          `</div>` + perDeviceHtml
         : `<p class="warn">${this._esc(result.error || run.error || "Item incomplete")}</p>`;
     }
     const actions = [];
@@ -3240,6 +3993,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<div data-guided-progress-pct="${pct}" style="width:${pct}%"></div></div>` +
       warnings.map((warning) => `<p class="warn">${this._esc(warning)}</p>`).join("") +
       (run.error && run.phase !== "result" ? `<p class="warn">${this._esc(run.error)}</p>` : "") +
+      devicesHtml +
       `<p class="guided-instruction">${this._esc(this._guidedInstruction(run))}</p>` +
       `<p class="guided-countdown" id="guided-countdown">${run.seconds_remaining == null ? "" : run.seconds_remaining + "s"}</p>` +
       resultHtml +
@@ -3399,14 +4153,21 @@ class IrkEnrollmentPanel extends HTMLElement {
     }
     this._guided.pendingRender = false;
     this._guided.signature = signature;
-    const restoreAction = focused && body.contains(focused)
-      ? focused.dataset && focused.dataset.guidedAction : null;
+    const restore = focused && body.contains(focused) && focused.dataset
+      ? [["guidedAction", "data-guided-action"],
+         ["calRoom", "data-cal-room"],
+         ["guidedDevice", "data-guided-device"],
+         ["guidedRoom", "data-guided-room"],
+         ["guidedSpot", "data-guided-spot"]]
+          .find(([key]) => focused.dataset[key] != null)
+      : null;
+    const restoreValue = restore ? focused.dataset[restore[0]] : null;
     body.innerHTML = payload.active_run
       ? this._guidedActiveHtml(payload.active_run)
       : this._guidedSetupHtml();
-    if (restoreAction) {
+    if (restore) {
       const el = body.querySelector(
-        `[data-guided-action="${restoreAction}"]`
+        `[${restore[1]}="${CSS.escape(restoreValue)}"]`
       );
       if (el) el.focus();
     }
@@ -3502,8 +4263,10 @@ class IrkEnrollmentPanel extends HTMLElement {
     })).filter((p) => p.id);
     const liveRows = root.proxies || cfg.proxies || [];
     const seenProxyIds = new Set();
-    const toProxy = (row, saved) => {
+    const toProxy = (row, saved, discovered) => {
       const loc = saved || row.location || row;
+      const adjustment = adjustmentById.get(row.proxy_id || row.id) ||
+        row.adjustment || {};
       return {
         proxy_id: row.proxy_id || row.id || loc.proxy_id,
         proxy_name: row.proxy || row.proxy_name || row.name ||
@@ -3516,15 +4279,13 @@ class IrkEnrollmentPanel extends HTMLElement {
         online: row.online == null ? null : Boolean(row.online),
         heartbeat_age_s: row.heartbeat_age_s == null
           ? null : row.heartbeat_age_s,
-        profile_id: (adjustmentById.get(row.proxy_id || row.id) || {})
-          .profile_id || "",
-        rssi_offset_override_db: (() => {
-          const adj = adjustmentById.get(row.proxy_id || row.id) || {};
-          return adj.rssi_offset_override_db == null
-            ? "" : adj.rssi_offset_override_db;
-        })(),
+        profile_id: adjustment.profile_id || "",
+        rssi_offset_override_db:
+          adjustment.rssi_offset_override_db == null
+            ? "" : adjustment.rssi_offset_override_db,
         bermuda_offset_db: row.bermuda_offset_db == null
           ? null : row.bermuda_offset_db,
+        discovered,
       };
     };
     const proxies = [];
@@ -3537,14 +4298,23 @@ class IrkEnrollmentPanel extends HTMLElement {
           (nameKey && seenProxyNames.has(nameKey))) continue;
       seenProxyIds.add(id);
       if (nameKey) seenProxyNames.add(nameKey);
-      proxies.push(toProxy(row, savedById.get(id)));
+      proxies.push(toProxy(row, savedById.get(id), true));
     }
     // Saved placements for proxies not currently discovered stay
     // editable instead of being silently dropped on the next save.
     for (const loc of cfg.proxy_locations || []) {
       if (loc.proxy_id && !seenProxyIds.has(loc.proxy_id)) {
         seenProxyIds.add(loc.proxy_id);
-        proxies.push(toProxy({ proxy_id: loc.proxy_id }, loc));
+        proxies.push(toProxy({ proxy_id: loc.proxy_id }, loc, false));
+      }
+    }
+    // Same for saved profile/override adjustments with no saved
+    // placement and no live discovery: keep the row so the next
+    // save preserves the adjustment instead of dropping it.
+    for (const adj of cfg.proxy_adjustments || []) {
+      if (adj.proxy_id && !seenProxyIds.has(adj.proxy_id)) {
+        seenProxyIds.add(adj.proxy_id);
+        proxies.push(toProxy({ proxy_id: adj.proxy_id }, null, false));
       }
     }
     // Draft selection starts from what is in effect: with no wizard
@@ -3602,7 +4372,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         proxy_id: name, proxy_name: name, mode: "room", room_ids: [],
         x: "", y: "", z: "", online: null, heartbeat_age_s: null,
         profile_id: "", rssi_offset_override_db: "",
-        bermuda_offset_db: null })),
+        bermuda_offset_db: null, discovered: null })),
     };
   }
 
@@ -3681,6 +4451,13 @@ class IrkEnrollmentPanel extends HTMLElement {
             (!Number.isFinite(Number(override)) ||
              Number(override) < -60 || Number(override) > 60)) {
           errors.push(`${p.proxy_name}: offset override must be -60 to 60 dB or empty.`);
+        }
+      }
+      for (const p of s.proxies) {
+        if (p.profile_id &&
+            !(s.profiles || []).some((profile) => profile.id === p.profile_id)) {
+          errors.push(`${p.proxy_name}: adjustment profile ` +
+            `"${p.profile_id}" no longer exists. Pick a profile or None.`);
         }
       }
       for (const profile of s.profiles || []) {
@@ -3786,12 +4563,14 @@ class IrkEnrollmentPanel extends HTMLElement {
     const settings = this._setup.geometrySettings;
     if (!settings) return "";
     const field = (name, label, step) =>
-      `<div><label>${label}</label><input type="number" step="${step}" ` +
+      `<div><label for="setup-geometry-${name}">${label}</label>` +
+      `<input id="setup-geometry-${name}" type="number" step="${step}" ` +
       `data-geometry="${name}" value="${this._esc(settings[name])}"></div>`;
     const attenuation = Object.entries(settings.attenuation_db || {})
       .map(([name, value]) =>
         `<tr><td>${this._esc(name.replaceAll("_", " "))}</td>` +
         `<td><input type="number" step="0.5" min="0" max="40" ` +
+        `aria-label="${this._esc(name.replaceAll("_", " "))} attenuation dB" ` +
         `data-attenuation="${this._esc(name)}" value="${this._esc(value)}"></td></tr>`)
       .join("");
     return `<h3>Floorplan prior settings</h3>` +
@@ -3804,43 +4583,145 @@ class IrkEnrollmentPanel extends HTMLElement {
       field("path_loss_exponent", "Path-loss exponent", "0.1") +
       field("sigma_log10", "Sigma (log10 ft)", "0.01") +
       `</div><details><summary>Attenuation estimates (dB)</summary>` +
-      `<table><tr><th>Class</th><th>dB estimate</th></tr>${attenuation}</table></details>`;
+      `<div class="setup-table-wrap"><table><tr><th>Class</th><th>dB estimate</th></tr>${attenuation}</table></div></details>`;
+  }
+
+  // Per-step completion from the draft being edited, with the real
+  // counts shown in the step strip. Unknown stays unknown: no
+  // confirmed connection is not "done", an unplaced proxy is not
+  // placed, and an unsaved draft is not saved.
+  _setupStepStates() {
+    const s = this._setup;
+    const pairs = s.selected.length < 2
+      ? 0 : (s.selected.length * (s.selected.length - 1)) / 2;
+    const confirmedPairs = new Set(s.adjacency
+      .filter((e) => e.confirmed && e.a && e.b)
+      .map((e) => [e.a, e.b].sort().join("|")));
+    const placed = s.proxies.filter((p) =>
+      p.room_ids.filter(Boolean).length ===
+        (p.mode === "intersection" ? 2 : 1)).length;
+    return [
+      { complete: s.selected.length > 0,
+        detail: `${s.selected.length} / ${s.areas.length} selected` },
+      { complete: pairs > 0 && confirmedPairs.size >= pairs,
+        detail: pairs
+          ? `${confirmedPairs.size} / ${pairs} pairs confirmed`
+          : "Needs 2+ areas" },
+      { complete: s.proxies.length > 0 && placed === s.proxies.length,
+        detail: `${placed} / ${s.proxies.length} placed` },
+      { complete: Boolean(s.updatedAt) && !s.dirty,
+        detail: s.dirty ? "Unsaved changes"
+          : s.hasHouseMap ? "Map stored" : "No map imported" },
+    ];
+  }
+
+  _setupProgressPct(step) {
+    return Math.max(1, Math.min(4, step)) * 25;
+  }
+
+  // Step-strip navigation: back is always allowed; forward
+  // validates each step passed, stopping on the first failure.
+  _setupGoto(step) {
+    const s = this._setup;
+    if (!s.loaded || step === s.step || step < 1 || step > 4) return;
+    if (step > s.step) {
+      for (let at = s.step; at < step; at += 1) {
+        s.errors = this._setupValidate(at);
+        if (s.errors.length) {
+          s.step = at;
+          this._renderSetup("errors");
+          this._update();
+          return;
+        }
+      }
+    }
+    s.errors = [];
+    s.step = step;
+    this._renderSetup("title");
+    this._update();
+  }
+
+  _proxyPlacementState(p) {
+    const rooms = p.room_ids.filter(Boolean).length;
+    const need = p.mode === "intersection" ? 2 : 1;
+    if (rooms === need) return "Placed";
+    return rooms ? "Partially placed" : "Unplaced";
+  }
+
+  _proxyStatusText(p) {
+    if (p.discovered === false) return "Saved, not discovered";
+    if (p.online === true) return "Online";
+    if (p.online === false) return "Offline";
+    return "Status unknown";
+  }
+
+  // Effective RSSI offset exactly as the backend computes it:
+  // per-proxy override wins, then the adjustment profile, else
+  // no managed offset. An unknown profile is named, not hidden.
+  _effectiveOffsetText(p) {
+    if (p.rssi_offset_override_db !== "" &&
+        p.rssi_offset_override_db != null) {
+      return `${p.rssi_offset_override_db} dB (override)`;
+    }
+    if (p.profile_id) {
+      const profile = (this._setup.profiles || [])
+        .find((row) => row.id === p.profile_id);
+      return profile
+        ? `${profile.rssi_offset_db} dB (${profile.name})`
+        : `Unknown profile "${p.profile_id}"`;
+    }
+    return "None managed";
   }
 
   _setupHtml() {
     const s = this._setup;
     if (!s.loaded) return '<p class="hint">Loading locating config.</p>';
     const errors = s.errors && s.errors.length
-      ? `<div class="error">${s.errors.map((e) => this._esc(e)).join("<br>")}</div>` : "";
+      ? `<div class="error" role="alert" tabindex="-1" data-setup-errors>` +
+        `${s.errors.map((e) => this._esc(e)).join("<br>")}</div>` : "";
     const banner =
       (s.error ? `<p class="hint">${this._esc(s.error)}</p>` : "") +
-      (s.message ? `<p class="hint">${this._esc(s.message)}</p>` : "") + errors;
+      (s.message ? `<p class="hint" role="status">${this._esc(s.message)}</p>` : "") + errors;
+    const title = (text) =>
+      `<h3 tabindex="-1" data-setup-title>${text}</h3>`;
     const nav = (back, nextLabel) =>
-      `<div>${back ? '<button class="secondary" data-action="setup-back">Back</button>' : ""}` +
+      `<div class="setup-nav">` +
+      (back ? '<button class="secondary" data-action="setup-back">Back</button>' : "") +
+      `<span class="spacer"></span>` +
+      `<span class="setup-step-count">Step ${s.step} of 4</span>` +
+      (s.dirty
+        ? '<button class="secondary" data-action="setup-discard">Discard changes</button>'
+        : "") +
       (nextLabel ? `<button class="primary" data-action="setup-next">${nextLabel}</button>` : "") +
-      `<button class="secondary" data-action="setup-discard">Discard changes</button></div>`;
+      `</div>`;
     if (s.step === 1) {
+      const query = (s.search || "").trim().toLowerCase();
       const rows = s.areas.map((a) =>
-        `<label data-search="${this._esc(a.name.toLowerCase())}">` +
+        `<label class="${s.selected.includes(a.area_id) ? "selected" : ""}" ` +
+        `data-search="${this._esc(a.name.toLowerCase())}"` +
+        `${query && !a.name.toLowerCase().includes(query) ? ' style="display:none"' : ""}>` +
         `<input type="checkbox" data-area="${this._esc(a.area_id)}"` +
         `${s.selected.includes(a.area_id) ? " checked" : ""}> ` +
         `${this._esc(a.name)}${a.floor_name || a.floor_id ? ` <span class="hint">${this._esc(a.floor_name || a.floor_id)}</span>` : ""}` +
         `${a.calibration_windows ? ` <span class="badge">${a.calibration_windows} cal windows</span>` : ""}</label>`
       ).join("");
+      const anyVisible = s.areas.some(
+        (a) => !query || a.name.toLowerCase().includes(query));
       return banner +
-        `<h3>Step 1: Locating areas</h3>` +
+        title("Step 1: Locating areas") +
         `<details><summary>About this step</summary><p>All Home Assistant ` +
         `areas are listed. Select the subset used for room locating; ` +
         `unselected areas are never classified into.</p></details>` +
         `<label for="setup-search">Search areas</label>` +
         `<input id="setup-search" type="search" autocomplete="off" ` +
         `value="${this._esc(s.search || "")}" placeholder="Search areas">` +
-        `<p class="hint"><span id="setup-selected-count">${s.selected.length}</span> of ${s.areas.length} selected` +
+        `<p class="hint" role="status"><span id="setup-selected-count">${s.selected.length}</span> of ${s.areas.length} selected` +
         `${s.selectionSource === "default" ? " (backend defaults until first save)" : ""}</p>` +
         (s.selected.length ? "" :
           `<p class="warn">No locating areas selected. Saving this ` +
           `turns the room HMM off; no room classification runs.</p>`) +
-        `<div class="area-list">${rows || '<p class="hint">No Home Assistant areas found.</p>'}</div>` +
+        `<div class="area-list">${rows || '<p class="hint">No Home Assistant areas found.</p>'}` +
+        `<p class="hint" id="setup-no-match"${anyVisible ? " hidden" : ""}>No areas match the search.</p></div>` +
         nav(false, "Next: Room connections");
     }
     if (s.step === 2) {
@@ -3861,25 +4742,26 @@ class IrkEnrollmentPanel extends HTMLElement {
           }
         }
       }
+      const confirmed = s.adjacency.filter((e) => e.confirmed).length;
       const rows = s.adjacency.map((e, i) =>
-        `<tr><td><select data-edge="${i}" data-field="a">${this._roomOptions(e.a, true)}</select></td>` +
-        `<td><select data-edge="${i}" data-field="b">${this._roomOptions(e.b, true)}</select></td>` +
-        `<td><select data-edge="${i}" data-field="type">${typeOptions(e.type)}</select></td>` +
-        `<td><input type="checkbox" data-edge="${i}" data-field="confirmed"${e.confirmed ? " checked" : ""} aria-label="Confirmed"></td>` +
-        `<td><button class="secondary" data-action="edge-remove" data-index="${i}">Remove</button></td></tr>`
+        `<tr><td><select data-edge="${i}" data-field="a" aria-label="Connection ${i + 1} room A">${this._roomOptions(e.a, true)}</select></td>` +
+        `<td><select data-edge="${i}" data-field="b" aria-label="Connection ${i + 1} room B">${this._roomOptions(e.b, true)}</select></td>` +
+        `<td><select data-edge="${i}" data-field="type" aria-label="Connection ${i + 1} type">${typeOptions(e.type)}</select></td>` +
+        `<td><input type="checkbox" data-edge="${i}" data-field="confirmed"${e.confirmed ? " checked" : ""} aria-label="Connection ${i + 1} confirmed"></td>` +
+        `<td><button class="secondary" data-action="edge-remove" data-index="${i}" aria-label="Remove connection ${i + 1}">Remove</button></td></tr>`
       ).join("");
       return banner +
-        `<h3>Step 2: Room connections</h3>` +
+        title("Step 2: Room connections") +
         `<details><summary>About this step</summary><p>Add each walkable ` +
         `connection once. A pair with no row stays unknown; unknown is ` +
         `never treated as connected or as a wall. Only confirmed rows ` +
         `are stored as fact.</p></details>` +
-        (unknownPairCount
-          ? `<p class="hint">${unknownPairCount} selected pair(s) ` +
-            `still unknown (no confirmed connection).</p>` : "") +
-        `<table><tr><th>Room A</th><th>Room B</th><th>Type</th><th>Confirmed</th><th></th></tr>${
+        `<p class="hint" role="status">${confirmed} confirmed · ` +
+        `${s.adjacency.length - confirmed} unconfirmed · ` +
+        `${unknownPairCount} unknown pair(s)</p>` +
+        `<div class="setup-table-wrap"><table><tr><th>Room A</th><th>Room B</th><th>Type</th><th>Confirmed</th><th></th></tr>${
           rows || '<tr><td colspan="5">No connections yet. All pairs unknown.</td></tr>'
-        }</table>` +
+        }</table></div>` +
         `<div><button class="secondary" data-action="edge-add">Add connection</button></div>` +
         nav(true, "Next: Proxy locations");
     }
@@ -3890,65 +4772,89 @@ class IrkEnrollmentPanel extends HTMLElement {
         `data-profile="${i}" data-field="rssi_offset_db" ` +
         `value="${this._esc(profile.rssi_offset_db)}" ` +
         `aria-label="${this._esc(profile.name)} RSSI offset dB"></td>` +
+        `<td>${s.proxies.filter((p) => p.profile_id === profile.id).length} prox${s.proxies.filter((p) => p.profile_id === profile.id).length === 1 ? "y" : "ies"}</td>` +
         `<td><button class="secondary" data-action="profile-remove" ` +
-        `data-index="${i}">Remove</button></td></tr>`).join("");
+        `data-index="${i}" aria-label="Remove profile ${this._esc(profile.name)}">Remove</button></td></tr>`).join("");
       const profilesHtml =
         `<h3>Device-type RSSI adjustment profiles</h3>` +
         `<p class="hint">Offset added to a proxy's RSSI in Bermuda. ` +
         `Positive for insensitive antennas (ATOM ceramic); per-proxy ` +
         `override wins over the profile. Saving writes effective ` +
         `offsets to Bermuda; other scanners are untouched.</p>` +
-        `<table><tr><th>Profile</th><th>Offset dB</th><th></th></tr>${
+        `<div class="setup-table-wrap"><table><tr><th>Profile</th><th>Offset dB</th><th>Assigned</th><th></th></tr>${
           profileRows ||
-          '<tr><td colspan="3">No profiles yet.</td></tr>'}</table>` +
+          '<tr><td colspan="4">No profiles yet.</td></tr>'}</table></div>` +
         `<div><button class="secondary" data-action="profile-add-atom">` +
         `Add ATOM profile</button></div>`;
+      const placed = s.proxies.filter(
+        (p) => this._proxyPlacementState(p) === "Placed").length;
+      const online = s.proxies.filter((p) => p.online === true).length;
+      const offline = s.proxies.filter((p) => p.online === false).length;
+      const statusUnknown = s.proxies.length - online - offline;
       const rows = s.proxies.map((p, i) => {
         const cls = p.online === true ? "online" : p.online === false ? "offline" : "";
-        return `<h3><span class="dot ${cls}"></span>${this._esc(p.proxy_name)}` +
-          `${p.heartbeat_age_s == null ? "" : ` <span class="hint">${Math.round(p.heartbeat_age_s)}s</span>`}</h3>` +
+        const fieldId = (field) => `setup-proxy-${i}-${field}`;
+        const unknownProfile = p.profile_id &&
+          !(s.profiles || []).some((profile) => profile.id === p.profile_id);
+        return `<section class="setup-proxy" aria-label="${this._esc(p.proxy_name)}">` +
+          `<h3><span class="dot ${cls}"></span>${this._esc(p.proxy_name)} ` +
+          `<span class="badge">${this._proxyPlacementState(p)}</span> ` +
+          `<span class="badge">${this._proxyStatusText(p)}</span></h3>` +
+          `<p class="hint">${p.heartbeat_age_s == null
+            ? "Heartbeat unknown"
+            : `Last heartbeat ${Math.round(p.heartbeat_age_s)}s ago`} · ` +
+          `Effective offset ${this._esc(this._effectiveOffsetText(p))}` +
+          `${p.bermuda_offset_db == null ? "" : ` · Bermuda now ${p.bermuda_offset_db} dB`}</p>` +
           `<div class="rowflex">` +
-          `<div><label>Placement</label><select data-proxy="${i}" data-field="mode">` +
+          `<div><label for="${fieldId("mode")}">Placement</label><select id="${fieldId("mode")}" data-proxy="${i}" data-field="mode">` +
           `<option value="room"${p.mode === "room" ? " selected" : ""}>In one room</option>` +
           `<option value="intersection"${p.mode === "intersection" ? " selected" : ""}>Intersection of two rooms</option>` +
           `</select></div>` +
-          `<div><label>${p.mode === "intersection" ? "Room 1" : "Room"}</label>` +
-          `<select data-proxy="${i}" data-field="room0">${this._roomOptions(p.room_ids[0] || "", true)}</select></div>` +
+          `<div><label for="${fieldId("room0")}">${p.mode === "intersection" ? "Room 1" : "Room"}</label>` +
+          `<select id="${fieldId("room0")}" data-proxy="${i}" data-field="room0">${this._roomOptions(p.room_ids[0] || "", true)}</select></div>` +
           (p.mode === "intersection"
-            ? `<div><label>Room 2</label><select data-proxy="${i}" data-field="room1">${this._roomOptions(p.room_ids[1] || "", true)}</select></div>`
+            ? `<div><label for="${fieldId("room1")}">Room 2</label><select id="${fieldId("room1")}" data-proxy="${i}" data-field="room1">${this._roomOptions(p.room_ids[1] || "", true)}</select></div>`
             : "") +
           ["x", "y", "z"].map((axis) =>
-            `<div><label>${axis} (optional)</label>` +
-            `<input type="number" step="any" data-proxy="${i}" data-field="${axis}" value="${this._esc(p[axis])}"></div>`
+            `<div><label for="${fieldId(axis)}">${axis} (optional)</label>` +
+            `<input id="${fieldId(axis)}" type="number" step="any" data-proxy="${i}" data-field="${axis}" value="${this._esc(p[axis])}"></div>`
           ).join("") +
-          `<div><label>Adjustment profile</label>` +
-          `<select data-proxy="${i}" data-field="profile_id">` +
+          `<div><label for="${fieldId("profile")}">Adjustment profile</label>` +
+          `<select id="${fieldId("profile")}" data-proxy="${i}" data-field="profile_id">` +
           `<option value=""${p.profile_id ? "" : " selected"}>None</option>` +
+          (unknownProfile
+            ? `<option value="${this._esc(p.profile_id)}" selected>Unknown profile "${this._esc(p.profile_id)}"</option>`
+            : "") +
           (s.profiles || []).map((profile) =>
             `<option value="${this._esc(profile.id)}"${
               p.profile_id === profile.id ? " selected" : ""}>${
               this._esc(profile.name)} (${this._esc(profile.rssi_offset_db)} dB)</option>`
           ).join("") + `</select></div>` +
-          `<div><label>Offset override dB</label>` +
-          `<input type="number" step="0.5" min="-60" max="60" ` +
+          `<div><label for="${fieldId("override")}">Offset override dB</label>` +
+          `<input id="${fieldId("override")}" type="number" step="0.5" min="-60" max="60" ` +
           `data-proxy="${i}" data-field="rssi_offset_override_db" ` +
           `value="${this._esc(p.rssi_offset_override_db)}" ` +
           `placeholder="${p.bermuda_offset_db == null ? "" :
             `Bermuda ${p.bermuda_offset_db}`}"></div>` +
-          `</div>`;
+          `</div></section>`;
       }).join("");
       return banner +
-        `<h3>Step 3: Proxy locations</h3>` +
+        title("Step 3: Proxy locations") +
         `<details><summary>About this step</summary><p>Each proxy sits in ` +
         `one room or at the intersection of two rooms; leave the room ` +
         `empty to leave a proxy unplaced. Coordinates are ` +
         `optional and only for a measured position; leave empty when ` +
         `unmeasured.</p></details>` +
+        `<p class="hint" role="status">${placed} / ${s.proxies.length} placed · ` +
+        `${online} online · ${offline} offline · ${statusUnknown} status unknown · ` +
+        `${(s.profiles || []).length} profile(s)</p>` +
         profilesHtml +
         (rows || '<p class="hint">No proxies discovered yet.</p>') +
         nav(true, "Next: Review and save");
     }
     const confirmed = s.adjacency.filter((e) => e.confirmed).length;
+    const placed = s.proxies.filter(
+      (p) => this._proxyPlacementState(p) === "Placed").length;
     const importResult = s.importResult;
     const report = (importResult && importResult.report) || null;
     const reportRows = report
@@ -3964,11 +4870,12 @@ class IrkEnrollmentPanel extends HTMLElement {
               [k, Array.isArray(v) ? `${v.length}` : String(v)]))
       : [];
     return banner +
-      `<h3>Step 4: Review and save</h3>` +
+      title("Step 4: Review and save") +
       `<div class="grid">` +
       `<div class="tile"><div class="num">${s.selected.length}</div><div class="lbl">Locating areas</div></div>` +
       `<div class="tile"><div class="num">${confirmed}/${s.adjacency.length}</div><div class="lbl">Connections confirmed</div></div>` +
-      `<div class="tile"><div class="num">${s.proxies.length}</div><div class="lbl">Proxies</div></div>` +
+      `<div class="tile"><div class="num">${placed}/${s.proxies.length}</div><div class="lbl">Proxies placed</div></div>` +
+      `<div class="tile"><div class="num">${(s.profiles || []).length}</div><div class="lbl">Adjustment profiles</div></div>` +
       `<div class="tile"><div class="num">${s.version == null ? "-" : this._esc(s.version)}</div><div class="lbl">Config version</div></div>` +
       `</div>` +
       (s.selected.length ? "" :
@@ -3977,28 +4884,39 @@ class IrkEnrollmentPanel extends HTMLElement {
       (s.hasHouseMap
         ? `<p class="hint">A stored house map exists; saving merges ` +
           `these edits into it.</p>` : "") +
-      `<table><tr><th>Proxy</th><th>Placement</th><th>Rooms</th><th>x / y / z</th></tr>${
+      `<div class="setup-table-wrap"><table><tr><th>Proxy</th><th>Status</th><th>Placement</th><th>Rooms</th><th>Effective offset</th><th>x / y / z</th></tr>${
         s.proxies.map((p) => `<tr><td>${this._esc(p.proxy_name)}</td>` +
-          `<td>${p.mode === "intersection" ? "Intersection of two rooms" : "In one room"}</td>` +
-          `<td>${p.room_ids.filter(Boolean).map((id) => this._esc(this._areaName(id))).join(", ") || "-"}</td>` +
-          `<td>${[p.x, p.y, p.z].map((v) => v === "" || v == null ? "-" : this._esc(v)).join(" / ")}</td></tr>`).join("")
-      }</table>` +
+          `<td>${this._proxyStatusText(p)}</td>` +
+          `<td>${this._proxyPlacementState(p) === "Placed"
+            ? (p.mode === "intersection" ? "Intersection of two rooms" : "In one room")
+            : this._proxyPlacementState(p)}</td>` +
+          `<td>${p.room_ids.filter(Boolean).map((id) => this._esc(this._areaName(id))).join(", ") || "Unplaced"}</td>` +
+          `<td>${this._esc(this._effectiveOffsetText(p))}</td>` +
+          `<td>${[p.x, p.y, p.z].every((v) => v === "" || v == null)
+            ? "Unmeasured"
+            : [p.x, p.y, p.z].map((v) => v === "" || v == null ? "-" : this._esc(v)).join(" / ")}</td></tr>`).join("")
+      }</table></div>` +
       this._geometrySettingsHtml() +
       this._geometryPriorHtml(s.geometryPriors, "Floorplan calibration priors") +
-      `<div><button class="secondary" data-action="setup-back">Back</button>` +
-      `<button class="primary" data-action="setup-save">Save locating config</button>` +
+      `<div class="setup-nav"><button class="secondary" data-action="setup-back">Back</button>` +
       `<button class="secondary" data-action="map-export">Export map</button>` +
       `<button class="secondary" data-action="map-import-btn">Import map (dry run)</button>` +
+      `<span class="spacer"></span>` +
+      `<span class="setup-step-count">Step 4 of 4</span>` +
+      (s.dirty
+        ? '<button class="secondary" data-action="setup-discard">Discard changes</button>'
+        : "") +
+      `<button class="primary" data-action="setup-save">Save locating config</button>` +
       `<input id="setup-import-file" type="file" accept="application/json" hidden></div>` +
       (importResult
         ? `<h3>${importResult.applied ? "Import applied" : "Import dry run"}</h3>` +
           (diffRows.length
-            ? `<table><tr><th>Diff</th><th>Count / value</th></tr>${diffRows.map(([k, v]) =>
-                `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table>`
+            ? `<div class="setup-table-wrap"><table><tr><th>Diff</th><th>Count / value</th></tr>${diffRows.map(([k, v]) =>
+                `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table></div>`
             : '<p class="hint">No differences reported.</p>') +
           (reportRows.length
-            ? `<table><tr><th>Report</th><th></th></tr>${reportRows.map(([k, v]) =>
-                `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table>` : "") +
+            ? `<div class="setup-table-wrap"><table><tr><th>Report</th><th></th></tr>${reportRows.map(([k, v]) =>
+                `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table></div>` : "") +
           ((importResult.warnings || []).length
             ? `<p class="hint">Warnings: ${importResult.warnings.map((w) => this._esc(w)).join("; ")}</p>` : "") +
           this._geometryPriorHtml(importResult.geometry_priors,
@@ -4013,12 +4931,24 @@ class IrkEnrollmentPanel extends HTMLElement {
             : `<div><button class="primary" data-action="map-import-apply">Apply import</button></div>`)
         : "");
   }
-
-  _renderSetup() {
+  // Replacing the step body drops focus to the HA frontend, whose
+  // global key handler opens quick search; every user-driven
+  // re-render therefore names where focus lands ("title",
+  // "errors", or a selector). Poll/load renders pass nothing and
+  // never steal focus.
+  _renderSetup(focus) {
     const body = this.shadowRoot.getElementById("setup-body");
     if (!body) return;
     body.innerHTML = this._setupHtml();
     this._setupRenderedStep = this._setup.step;
+    if (!focus) return;
+    const el = focus === "title"
+      ? body.querySelector("[data-setup-title]")
+      : focus === "errors"
+        ? body.querySelector("[data-setup-errors]") ||
+          body.querySelector("[data-setup-title]")
+        : body.querySelector(focus);
+    if (el) el.focus();
   }
 
   _setupDirty() {
@@ -4036,29 +4966,33 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (action === "setup-next") {
       s.errors = this._setupValidate(s.step);
       if (!s.errors.length && s.step < 4) s.step += 1;
-      this._renderSetup();
+      this._renderSetup(s.errors.length ? "errors" : "title");
       this._update();
     } else if (action === "setup-back") {
       s.errors = [];
       if (s.step > 1) s.step -= 1;
-      this._renderSetup();
+      this._renderSetup("title");
       this._update();
     } else if (action === "edge-add") {
       s.adjacency.push({ a: "", b: "", type: "door", confirmed: false });
       this._setupDirty();
-      this._renderSetup();
+      this._renderSetup(
+        `[data-edge="${s.adjacency.length - 1}"][data-field="a"]`);
     } else if (action === "edge-remove") {
       s.adjacency.splice(Number(btn.dataset.index), 1);
       this._setupDirty();
-      this._renderSetup();
+      this._renderSetup('[data-action="edge-add"]');
     } else if (action === "profile-add-atom") {
       s.profiles = s.profiles || [];
-      if (!s.profiles.some((p) => p.id === "atom")) {
+      const added = !s.profiles.some((p) => p.id === "atom");
+      if (added) {
         s.profiles.push({ id: "atom", name: "ATOM proxy",
           rssi_offset_db: 34 });
       }
       this._setupDirty();
-      this._renderSetup();
+      this._renderSetup(added
+        ? `[data-profile="${s.profiles.length - 1}"]`
+        : '[data-action="profile-add-atom"]');
     } else if (action === "profile-remove") {
       const removed = (s.profiles || [])[Number(btn.dataset.index)];
       s.profiles.splice(Number(btn.dataset.index), 1);
@@ -4068,7 +5002,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         }
       }
       this._setupDirty();
-      this._renderSetup();
+      this._renderSetup('[data-action="profile-add-atom"]');
     } else if (action === "setup-discard") {
       if (!s.dirty || window.confirm("Discard unsaved setup changes?")) {
         s.loaded = false;
@@ -4105,6 +5039,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._setupDirty();
       const count = this.shadowRoot.getElementById("setup-selected-count");
       if (count) count.textContent = String(s.selected.length);
+      const row = el.closest ? el.closest("label") : null;
+      if (row) row.classList.toggle("selected", el.checked);
       return;
     }
     if (el.dataset.edge != null) {
@@ -4123,7 +5059,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         proxy.mode = el.value;
         proxy.room_ids = proxy.room_ids.slice(0, el.value === "intersection" ? 2 : 1);
         this._setupDirty();
-        this._renderSetup();
+        this._renderSetup(`#setup-proxy-${el.dataset.proxy}-mode`);
       } else if (field === "room0" || field === "room1") {
         proxy.room_ids[field === "room0" ? 0 : 1] = el.value;
         this._setupDirty();
@@ -4140,9 +5076,14 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (el.id === "setup-search") {
       s.search = el.value;
       const query = el.value.trim().toLowerCase();
+      let anyVisible = false;
       this.shadowRoot.querySelectorAll("[data-search]").forEach((row) => {
-        row.style.display = !query || row.dataset.search.includes(query) ? "" : "none";
+        const show = !query || row.dataset.search.includes(query);
+        row.style.display = show ? "" : "none";
+        if (show) anyVisible = true;
       });
+      const noMatch = this.shadowRoot.getElementById("setup-no-match");
+      if (noMatch) noMatch.hidden = anyVisible;
       return;
     }
     if (el.dataset.geometry && s.geometrySettings) {
@@ -4218,9 +5159,11 @@ class IrkEnrollmentPanel extends HTMLElement {
 
   async _saveSetup() {
     const s = this._setup;
-    s.errors = this._setupValidate(3);
+    // Validate through step 4 so geometry-prior ranges are checked
+    // before save, not only rejected by the backend.
+    s.errors = this._setupValidate(4);
     if (s.errors.length) {
-      this._renderSetup();
+      this._renderSetup("errors");
       return;
     }
     if (!s.selected.length && !window.confirm(
@@ -4238,6 +5181,9 @@ class IrkEnrollmentPanel extends HTMLElement {
         Object.assign(s, this._normalizeConfig(result));
       } else if (result && result.version != null) {
         s.version = result.version;
+        // Locations reads the in-effect selection; a save reply
+        // without a config payload still makes the draft in effect.
+        s.effectiveSelected = [...s.selected];
       }
       s.dirty = false;
       s.error = null;
@@ -4250,7 +5196,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       s.errors = ["Save failed: " + ((err && err.message) || "unknown error")];
     }
     this._busy = false;
-    this._renderSetup();
+    this._renderSetup(s.errors && s.errors.length ? "errors" : "title");
     this._update();
   }
 
@@ -4280,7 +5226,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     } catch (err) {
       s.errors = ["Export failed: " + ((err && err.message) || "unknown error")];
     }
-    this._renderSetup();
+    this._renderSetup(s.errors.length ? "errors" : "title");
   }
 
   async _readImportFile(file) {
@@ -4293,7 +5239,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       s.importMapJson = null;
       s.errors = ["Import file is not valid JSON."];
       s.importResult = null;
-      this._renderSetup();
+      this._renderSetup("errors");
       return;
     }
     await this._importMap(true);
@@ -4334,7 +5280,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         errors: [(err && err.message) || "Import failed"],
       };
     }
-    this._renderSetup();
+    this._renderSetup("title");
     this._update();
   }
 
@@ -4431,7 +5377,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           : "off";
     const timeout =
       s.timeout_seconds_remaining == null
-        ? "-"
+        ? "unknown"
         : `${Math.floor(s.timeout_seconds_remaining / 60)}:${String(
             s.timeout_seconds_remaining % 60
           ).padStart(2, "0")}`;
@@ -4440,14 +5386,18 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (el && el.textContent !== value) el.textContent = value;
     };
     setText("st-state", this._stateLabel(s.ceremony_state));
-    setText("st-station", s.station_available ? "available" : "unavailable");
+    setText("st-station", !this._status ? "unknown"
+      : s.station_available ? "available" : "unavailable");
     setText("st-advertising", advertising);
-    setText("st-profile", s.profile || "-");
+    setText("st-profile", s.profile || "unknown");
     setText(
       "st-pending",
-      s.pending_person ? `${s.pending_person} / ${s.pending_device}` : "-"
+      s.pending_person ? `${s.pending_person} / ${s.pending_device}`
+        : this._status ? "none" : "unknown"
     );
-    setText("st-outcome", s.last_outcome || "-");
+    setText("st-outcome", s.last_outcome
+      ? this._outcomeLabel(s.last_outcome)
+      : this._status ? "none recorded" : "unknown");
     setText("st-timeout", timeout);
     setText(
       "consent-label",
@@ -4503,11 +5453,31 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (el) el.hidden = page !== this._step;
     }
     root.querySelectorAll("#steps span").forEach((span) => {
-      span.classList.toggle(
-        "current",
-        Number(span.dataset.step) === this._step
-      );
+      const current = Number(span.dataset.step) === this._step;
+      span.classList.toggle("current", current);
+      if (current) span.setAttribute("aria-current", "step");
+      else span.removeAttribute("aria-current");
     });
+    setText("wizard-status",
+      `Step ${this._step} of 4: ` +
+      ["Select", "Confirm authorization", "Start and pair",
+       "Verify connection"][this._step - 1]);
+    // Step change hides the page holding focus (Next/Back/Start and
+    // poll auto-advance alike): move focus to the new page title
+    // instead of dropping it to the HA frontend. Polls with no step
+    // change never move focus.
+    if (this._step !== this._renderedStep) {
+      const focused = root.activeElement;
+      const fromPage = root.getElementById(`page-${this._renderedStep}`);
+      this._renderedStep = this._step;
+      if (focused && fromPage && fromPage.contains(focused)) {
+        const title = root.getElementById(
+          this._step === 3 ? "wait-title"
+            : this._step === 4 ? "verify-title"
+            : `page-${this._step}-title`);
+        if (title) title.focus();
+      }
+    }
     const person = root.getElementById("person").value.trim();
     const device = root.getElementById("device").value.trim();
     const profile = root.getElementById("profile").value;
@@ -4516,76 +5486,140 @@ class IrkEnrollmentPanel extends HTMLElement {
       profile === "Heart Sensor" ? "IRK Capture" : "Logitech K380";
     const kind = root.getElementById("device-kind").value;
     const checklistEl = root.getElementById("setup-checklist");
-    if (checklistEl) {
-      const items = kind ? this._setupChecklist(kind) : [];
-      const html = items.length
-        ? "<p class=\"hint\">Setup checklist for " +
-          this._esc(this._kindLabel(kind)) + ":</p>" +
-          items.map((item, index) => {
+    const setupItems = kind ? this._setupChecklist(kind) : [];
+    if (checklistEl && this._checklistKind !== (kind || "")) {
+      // Rebuild only when the kind changes. Rebuilding on every
+      // check replaced the focused checkbox and dropped keyboard
+      // focus; checked state is synced in place below instead.
+      this._checklistKind = kind || "";
+      checklistEl.innerHTML = setupItems.length
+        ? "<p class=\"hint\" id=\"setup-checklist-progress\"></p>" +
+          setupItems.map((item, index) => {
             const key = kind + ":" + index;
-            const checked = this._setupChecked[key] ? " checked" : "";
+            const id = "setup-check-" + kind + "-" + index;
             return "<div class=\"consent\"><input type=\"checkbox\" " +
-              "data-setup-check=\"" + this._esc(key) + "\"" + checked +
-              "><label style=\"margin:0\">" + this._esc(item) +
+              "id=\"" + this._esc(id) + "\" " +
+              "data-setup-check=\"" + this._esc(key) + "\"" +
+              "><label for=\"" + this._esc(id) +
+              "\" style=\"margin:0\">" + this._esc(item) +
               "</label></div>";
           }).join("")
         : "";
-      if (checklistEl.innerHTML !== html) {
-        checklistEl.innerHTML = html;
-        checklistEl.querySelectorAll("[data-setup-check]").forEach((box) => {
-          box.addEventListener("change", () => {
-            this._setupChecked[box.dataset.setupCheck] = box.checked;
-            this._update();
-          });
+      checklistEl.querySelectorAll("[data-setup-check]").forEach((box) => {
+        box.addEventListener("change", () => {
+          this._setupChecked[box.dataset.setupCheck] = box.checked;
+          this._update();
         });
-      }
+      });
     }
-    const setupItems = kind ? this._setupChecklist(kind) : [];
+    if (checklistEl) {
+      checklistEl.querySelectorAll("[data-setup-check]").forEach((box) => {
+        const checked = Boolean(this._setupChecked[box.dataset.setupCheck]);
+        if (box.checked !== checked) box.checked = checked;
+      });
+      const doneCount = setupItems.filter(
+        (_, index) => this._setupChecked[kind + ":" + index]).length;
+      setText("setup-checklist-progress", setupItems.length
+        ? `Setup checklist for ${this._kindLabel(kind)}: ` +
+          `${doneCount} of ${setupItems.length} done`
+        : "");
+    }
     const setupDone = kind && setupItems.every(
       (_, index) => this._setupChecked[kind + ":" + index]);
     const setupSkip = root.getElementById("setup-skip");
+    const watchKeyboard = profile === "Keyboard" &&
+      ["wearos-watch", "apple-watch"].includes(kind);
+    const profileOverride = Boolean(kind) && !watchKeyboard &&
+      profile !== this._profileForKind(kind);
     setText(
       "profile-hint",
-      device
-        ? `Suggested for this device: ${this._suggestProfile(device)}. ` +
+      kind || device
+        ? `Suggested profile: ${kind
+            ? this._profileForKind(kind)
+            : this._suggestProfile(device)}. ` +
             `Station will advertise as ${advertised}. ` +
+            (profileOverride
+              ? `Profile override: pair with ${advertised}; ` +
+                "checklist names may differ. "
+              : "") +
             this._pairingInstructions(device, profile, kind || undefined)
         : ""
     );
+    const missing = [
+      person ? null : "person",
+      kind ? null : "device kind",
+      device ? null : "device",
+    ].filter(Boolean);
+    setText("next-hint", watchKeyboard
+      ? "Watches do not show HID keyboards. Switch the profile to " +
+        "Heart Sensor to continue."
+      : active ? "A ceremony is already running."
+      : this._busy ? "Working."
+      : missing.length ? `Still needed: ${missing.join(", ")}.`
+      : "Ready. Next confirms authorization and consent.");
     root.getElementById("next-1").disabled =
-      !(person && device && profile && kind) || active || this._busy;
+      Boolean(missing.length) || !profile || watchKeyboard ||
+      active || this._busy;
     setText("sum-person", person || "-");
     setText("sum-kind", this._kindLabel(kind));
     setText("sum-device", device || "-");
     setText("sum-profile", profile);
     setText("sum-advertised", advertised);
-    root.getElementById("start").disabled =
-      active || this._busy || !(consentEl && consentEl.checked) ||
-      !(setupDone || (setupSkip && setupSkip.checked));
+    const startBlockers = [
+      active ? "a ceremony is already running" : null,
+      this._busy ? "working" : null,
+      watchKeyboard ? "switch the profile to Heart Sensor" : null,
+      consentEl && consentEl.checked ? null : "owner consent",
+      setupDone || (setupSkip && setupSkip.checked)
+        ? null : "setup checklist done or explicitly skipped",
+    ].filter(Boolean);
+    setText("start-hint", startBlockers.length
+      ? "Start stays disabled until consent is checked. " +
+        `Still needed: ${startBlockers.join(", ")}.`
+      : "Ready to start. Pairing instructions for the selected " +
+        "device kind stay on the next step.");
+    root.getElementById("start").disabled = Boolean(startBlockers.length);
     root.getElementById("stop").disabled = !active || this._busy;
     // Wait page.
     const waiting = s.ceremony_state === "waiting_for_station";
     setText(
       "wait-title",
-      waiting ? "Waiting for station" : "Pair the device now"
+      waiting ? "Waiting for station"
+        : active ? "Pair the device now"
+        : "Ceremony not running"
     );
     setText(
       "wait-detail",
       waiting
         ? "Profile change reboots the capture station. Advertising " +
             "turns on automatically when it comes back."
-        : "Station is advertising. This page advances automatically " +
+        : active
+          ? "Station is advertising. This page advances automatically " +
             "when the capture lands."
+          : "No ceremony is running. Go back to Select to start one."
     );
-    setText("wait-advertised", s.advertised_name || advertised);
+    const pendingAdvertised = s.pending_profile === "Heart Sensor"
+      ? "IRK Capture"
+      : s.pending_profile === "Keyboard" ? "Logitech K380" : null;
+    setText("wait-advertised",
+      s.advertised_name || pendingAdvertised ||
+      (active ? advertised : "unknown"));
     setText(
       "wait-pending",
-      s.pending_person ? `${s.pending_person} / ${s.pending_device}` : "-"
+      s.pending_person ? `${s.pending_person} / ${s.pending_device}`
+        : this._status ? "none" : "unknown"
     );
+    // Selected device kind drives pairing steps, not a guess from
+    // the label: a generic watch label must not lose the Gear
+    // Tracker II / Health Devices instructions.
+    const waitKind = this._ceremonyKind ||
+      (s.pending_device && s.pending_device === device ? kind : "") ||
+      undefined;
     setText(
       "wait-instructions",
       this._pairingInstructions(
-        s.pending_device || device, s.pending_profile || profile)
+        s.pending_device || device, s.pending_profile || profile,
+        waitKind)
     );
     // Verify page.
     const outcome = s.last_outcome || "";
@@ -4601,9 +5635,15 @@ class IrkEnrollmentPanel extends HTMLElement {
       outcome.startsWith("private_ble_validation_failed") ||
       (outcome.startsWith("private_ble_abort_") &&
         outcome !== "private_ble_abort_already_configured");
+    const enrolledOutcome = ["enrolled",
+      "private_ble_abort_already_configured"].includes(outcome);
     setText(
       "verify-title",
-      failed ? "Capture did not complete" : "Device enrolled"
+      !outcome ? "No result yet"
+        : failed ? "Capture did not complete"
+        : enrolledOutcome ? "Device enrolled"
+        : outcome === "captured" ? "Capture recorded"
+        : "Ceremony finished"
     );
     setText(
       "verify-detail",
@@ -4611,7 +5651,9 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `${s.last_person} / ${s.last_device || ""}`
         : "No ceremony result yet."
     );
-    setText("verify-outcome", outcome || "-");
+    setText("verify-outcome", outcome
+      ? `${this._outcomeLabel(outcome)} (${outcome})`
+      : "unknown (not recorded)");
     const retryValidationBtn = root.getElementById("retry-validation");
     if (retryValidationBtn) {
       retryValidationBtn.hidden = !s.validation_retry_available;
@@ -4633,11 +5675,13 @@ class IrkEnrollmentPanel extends HTMLElement {
           "forget the pairing and run the ceremony again.",
         mismatch:
           "Mismatch: forget the pairing on the device and capture again.",
-      }[s.last_verification] || s.last_verification || "-"
+      }[s.last_verification] || s.last_verification ||
+        "Unknown (not recorded)."
     );
     setText(
       "verify-private",
-      s.private_ble_loaded ? "created and loaded" : "not loaded"
+      !outcome ? "unknown"
+        : s.private_ble_loaded ? "created and loaded" : "not loaded"
     );
     setText(
       "verify-tracker",
@@ -4649,11 +5693,19 @@ class IrkEnrollmentPanel extends HTMLElement {
     );
     setText(
       "verify-bermuda",
-      s.bermuda_sensors_present ? "present" : "not yet"
+      !outcome ? "unknown"
+        : s.bermuda_sensors_present ? "present" : "not present yet"
     );
     setText(
       "verify-guidance",
-      outcome.startsWith("private_ble_validation_failed")
+      !outcome
+        ? "No ceremony result is recorded yet. Start a ceremony " +
+          "from Select; this page fills in when it finishes."
+        : outcome === "captured"
+        ? "Capture recorded, but no Private BLE Device entry was " +
+          "created (automatic creation is off). Forget the pairing " +
+          "on the device."
+        : outcome.startsWith("private_ble_validation_failed")
         ? "Private BLE could not validate the capture (irk_not_found " +
             "means no proxy saw a resolvable address for this key). " +
             "Wake the device, remove the sensor from Gear Tracker II, " +
@@ -4728,13 +5780,40 @@ class IrkEnrollmentPanel extends HTMLElement {
     setText("shadow-badge",
       !this._calibration || this._calibration.shadow_mode !== false
         ? "Shadow mode" : "Published");
-    // Setup Wizard: pills + dirty badge only. The step body renders
-    // on load/navigation/structural edits, never on a poll, so
-    // unsaved edits and input focus survive refresh.
-    root.querySelectorAll("#setup-steps span").forEach((span) => {
-      span.classList.toggle(
-        "current", Number(span.dataset.setupStep) === this._setup.step);
+    // Setup Wizard: step strip + progress + badges only. The step
+    // body renders on load/navigation/structural edits, never on a
+    // poll, so unsaved edits and input focus survive refresh.
+    const stepStates = this._setup.loaded ? this._setupStepStates() : null;
+    root.querySelectorAll("#setup-steps button").forEach((btn) => {
+      const step = Number(btn.dataset.setupStep);
+      const state = stepStates ? stepStates[step - 1] : null;
+      btn.classList.toggle("current", step === this._setup.step);
+      btn.classList.toggle("done", Boolean(state && state.complete));
+      if (step === this._setup.step) {
+        btn.setAttribute("aria-current", "step");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+      const detail = btn.querySelector("[data-setup-detail]");
+      if (detail && state && detail.textContent !== state.detail) {
+        detail.textContent = state.detail;
+      }
     });
+    const donePill = root.getElementById("setup-done-pill");
+    if (donePill) {
+      donePill.hidden = !stepStates;
+      if (stepStates) {
+        donePill.textContent =
+          `${stepStates.filter((state) => state.complete).length} of 4 done`;
+      }
+    }
+    const progress = root.getElementById("setup-progress");
+    const progressFill = root.getElementById("setup-progress-fill");
+    if (progress) progress.setAttribute("aria-valuenow", this._setup.step);
+    if (progressFill) {
+      progressFill.style.width =
+        `${this._setupProgressPct(this._setup.step)}%`;
+    }
     const dirtyEl = root.getElementById("setup-dirty");
     if (dirtyEl) dirtyEl.hidden = !this._setup.dirty;
     if (this._setup.loaded && this._setupRenderedStep === 0) {
@@ -4747,23 +5826,58 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._updateNotifications(false);
     this._updateGuided(false);
     const rows = this._enrollments
-      .map(
-        (r) => `<tr>
-          <td>${this._esc(r.person_label)}</td>
-          <td>${this._esc(r.device_label)}</td>
-          <td>${this._esc(r.profile || "-")}</td>
-          <td>${this._esc((r.finished_at || r.started_at || "").slice(0, 10))}</td>
-          <td>${this._esc(r.outcome)}</td>
-          <td>${this._esc(this._verificationLabel(r.verification, r.verification_evidence))}</td>
-        </tr>`
-      )
+      .map((r) => {
+        const when = r.finished_at || r.started_at || "";
+        const verification = r.verification
+          ? this._verificationLabel(
+              r.verification, r.verification_evidence)
+          : "Unknown (not recorded)";
+        return `<tr>
+          <td>${this._esc(r.person_label || "Unknown")}</td>
+          <td>${this._esc(r.device_label || "Unknown")}</td>
+          <td>${this._esc(r.profile || "Unknown")}</td>
+          <td title="${this._esc(when)}">${this._esc(
+            this._historyDate(when))}</td>
+          <td>${this._esc(this._outcomeLabel(r.outcome))}` +
+          (r.outcome && this._outcomeLabel(r.outcome) !== r.outcome
+            ? `<span class="sub">${this._esc(r.outcome)}</span>` : "") +
+          `</td>
+          <td>${this._esc(verification)}` +
+          (r.verification_at
+            ? `<span class="sub">${this._esc(
+                this._historyDate(r.verification_at))}</span>` : "") +
+          `</td>
+        </tr>`;
+      })
       .join("");
+    const summaryEl = root.getElementById("enrollments-summary");
+    if (summaryEl) {
+      const counts = this._enrollmentSummary(this._enrollments);
+      const tiles = this._enrollments.length
+        ? `<div class="grid">` +
+          [["Records", counts.records], ["Enrolled", counts.enrolled],
+           ["Verified", counts.verified],
+           ["Not verified", counts.notVerified]]
+            .map(([label, value]) =>
+              `<div class="tile"><div class="num">${value}</div>` +
+              `<div class="lbl">${label}</div></div>`).join("") +
+          `</div>`
+        : "";
+      if (summaryEl.innerHTML !== tiles) summaryEl.innerHTML = tiles;
+    }
     const enrollmentsEl = root.getElementById("enrollments");
     if (enrollmentsEl) {
       const html = rows
-        ? `<table><tr><th>Person</th><th>Device</th><th>Profile</th>
-             <th>Date</th><th>Outcome</th><th>Verification</th></tr>${rows}</table>`
-        : '<p class="hint">No enrollments recorded yet.</p>';
+        ? `<div class="history-wrap"><table>` +
+          `<caption>Enrollment history, newest first</caption>` +
+          `<thead><tr><th scope="col">Person</th>` +
+          `<th scope="col">Device</th><th scope="col">Profile</th>` +
+          `<th scope="col">Finished</th><th scope="col">Outcome</th>` +
+          `<th scope="col">Verification</th></tr></thead>` +
+          `<tbody>${rows}</tbody></table></div>`
+        : '<p class="hint">No enrollments recorded yet. Finished ' +
+          "ceremonies, including stopped and timed-out ones, " +
+          "appear here.</p>";
       if (enrollmentsEl.innerHTML !== html) enrollmentsEl.innerHTML = html;
     }
   }

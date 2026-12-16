@@ -588,6 +588,72 @@ class WizardBackendTest(unittest.TestCase):
             locating.proxy_ref(KITCHEN_PROXY),
         )
 
+    def test_alias_adjustment_migrates_to_canonical(self):
+        # A profile saved under a stale scanner alias must stay
+        # visible on the canonical proxy and survive a wizard save.
+        hass, manager, tracker = make_tracker()
+        alias = "aa:bb:cc:dd:ee:99"
+        tracker._proxy_names[alias] = "Kitchen  S10"
+        tracker._proxy_heartbeat[KITCHEN_PROXY] = 100.0
+        tracker.locating["proxy_adjustment_profiles"] = [{
+            "id": "atom", "name": "ATOM proxy", "rssi_offset_db": 34.0,
+        }]
+        tracker.locating["proxy_adjustments"] = [{
+            "proxy_id": locating.proxy_ref(alias),
+            "profile_id": "atom", "rssi_offset_override_db": None,
+        }]
+        payload = tracker.locating_payload()
+        kitchen = payload["proxies"][0]
+        self.assertEqual(
+            kitchen["proxy_id"], locating.proxy_ref(KITCHEN_PROXY))
+        self.assertEqual(kitchen["adjustment"]["profile_id"], "atom")
+        self.assertEqual(kitchen["effective_offset_db"], 34.0)
+        self.assertEqual(
+            payload["config"]["proxy_adjustments"][0]["proxy_id"],
+            locating.proxy_ref(KITCHEN_PROXY),
+        )
+        saved = asyncio.run(
+            tracker.async_save_locating_config(payload["config"]))
+        self.assertEqual(
+            saved["config"]["proxy_adjustments"][0]["proxy_id"],
+            locating.proxy_ref(KITCHEN_PROXY),
+        )
+
+    def test_saved_undiscovered_proxy_preserved_on_save(self):
+        # A saved placement/adjustment for a proxy whose entities
+        # disappeared must not make every wizard save fail; a
+        # brand-new unknown proxy is still rejected.
+        hass, manager, tracker = make_tracker()
+        saved_ref = locating.proxy_ref("11:22:33:44:55:66")
+        tracker.locating["proxy_locations"] = [{
+            "proxy_id": saved_ref, "mode": "room",
+            "room_ids": ["kitchen"], "x": None, "y": None, "z": None,
+        }]
+        tracker.locating["proxy_adjustments"] = [{
+            "proxy_id": saved_ref, "profile_id": None,
+            "rssi_offset_override_db": 7.0,
+        }]
+        config = {
+            "version": 1,
+            "selected_area_ids": ["living_room", "kitchen", "basement"],
+            "adjacency": [],
+            "proxy_locations": tracker.locating["proxy_locations"],
+            "proxy_adjustments": tracker.locating["proxy_adjustments"],
+        }
+        saved = asyncio.run(tracker.async_save_locating_config(config))
+        self.assertEqual(
+            saved["config"]["proxy_locations"][0]["proxy_id"], saved_ref)
+        self.assertEqual(
+            saved["config"]["proxy_adjustments"][0]
+            ["rssi_offset_override_db"], 7.0)
+        config["proxy_locations"] = [{
+            "proxy_id": locating.proxy_ref("22:33:44:55:66:77"),
+            "mode": "room", "room_ids": ["kitchen"],
+            "x": None, "y": None, "z": None,
+        }]
+        with self.assertRaises(ValueError):
+            asyncio.run(tracker.async_save_locating_config(config))
+
     def test_map_export_import_dry_run_and_apply(self):
         hass, manager, tracker = make_tracker()
         asyncio.run(
@@ -1011,7 +1077,81 @@ class ProxyHealthAllBleTest(unittest.TestCase):
             self.assertIsNone(row["last_tracked_device_age_s"])
             self.assertEqual(row["ble_devices_heard"], 1)
             self.assertEqual(row["tracked_devices_heard"], 0)
+            self.assertEqual(row["online_basis"], "scanner_connection")
+            # No debouncer for this proxy: unknown, not 0/0/0.
+            self.assertIsNone(row["accepted"])
             self.assertNotIn("stale", json.dumps(row))
+
+    def test_unknown_connection_and_no_ble_channel_stay_unknown(self):
+        hass, manager, tracker = make_tracker()
+        proxy = "00:e0:4c:43:c0:d4"
+        tracker._proxy_names = {proxy: "Basement"}
+        tracker._proxy_heartbeat = {}
+        tracker._ble_last_advertisement = {}
+        tracker._ble_devices = {}
+        tracker._ble_callback_unsub = None
+        tracker._scanner_snapshot = lambda: None
+        real_time = rt.time
+        rt.time = SimpleNamespace(monotonic=lambda: 1000.0, time=lambda: 0.0)
+        try:
+            row = tracker.proxy_health_payload()["proxies"][0]
+        finally:
+            rt.time = real_time
+        self.assertIsNone(row["connected"])
+        self.assertIsNone(row["online"])
+        self.assertEqual(row["online_basis"], "unknown")
+        self.assertIsNone(row["ble_devices_heard"])
+        self.assertIsNone(row["devices_heard"])
+        self.assertEqual(row["sighting_state"], "unknown")
+
+    def test_disconnected_keeps_recent_ble_separate(self):
+        hass, manager, tracker = make_tracker()
+        proxy = "00:e0:4c:43:c0:d4"
+        tracker._proxy_names = {proxy: "Basement"}
+        tracker._proxy_heartbeat = {proxy: 900.0}
+        tracker._ble_last_advertisement = {proxy: 995.0}
+        tracker._ble_devices = {proxy: {"abc123": 995.0}}
+        tracker._scanner_snapshot = lambda: []
+        real_time = rt.time
+        rt.time = SimpleNamespace(monotonic=lambda: 1000.0, time=lambda: 0.0)
+        try:
+            row = tracker.proxy_health_payload()["proxies"][0]
+        finally:
+            rt.time = real_time
+        self.assertFalse(row["connected"])
+        self.assertFalse(row["online"])
+        self.assertEqual(row["last_ble_advertisement_age_s"], 5.0)
+        self.assertEqual(row["last_tracked_device_age_s"], 100.0)
+        self.assertEqual(row["ble_devices_heard"], 1)
+
+    def test_alias_with_debouncers_supplies_counts(self):
+        hass, manager, tracker = make_tracker()
+        fresh = "00:e0:4c:43:c0:d4"   # heartbeat alias, no bank
+        counted = "00:e0:4c:43:c0:d6"  # same name, has debouncer
+        tracker._proxy_names = {fresh: "Basement", counted: "Basement"}
+        tracker._proxy_heartbeat = {fresh: 999.0}
+        debouncer = SimpleNamespace(
+            accepted=7, rejected=2, censored_far=1,
+            last_accepted_ts=998.0, value=lambda now: 6.0,
+        )
+        tracker._banks = {
+            "entry-1": SimpleNamespace(
+                get=lambda pid: debouncer if pid == counted else None
+            )
+        }
+        tracker._scanner_snapshot = lambda: [
+            {"source": fresh, "devices": {}, "last_stamp": None}
+        ]
+        real_time = rt.time
+        rt.time = SimpleNamespace(monotonic=lambda: 1000.0, time=lambda: 0.0)
+        try:
+            rows = tracker.proxy_health_payload()["proxies"]
+        finally:
+            rt.time = real_time
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["accepted"], 7)
+        self.assertEqual(rows[0]["rejected"], 2)
+        self.assertEqual(rows[0]["tracked_devices_heard"], 1)
 
 
 if __name__ == "__main__":

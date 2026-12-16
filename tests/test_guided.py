@@ -243,3 +243,37 @@ def test_calibration_metadata_round_trip_and_smuggling_dropped():
     )
     assert summaries[0]["metadata"]["pass_label"] == "Pass A"
     assert "entry-1" not in str(summaries)
+
+
+def test_multi_device_calibration_run_and_devices_result_round_trip():
+    config = _guided.validate_calibration_request(
+        {"area_ids": ["kitchen"], "spots": ["center"],
+         "duration_seconds": 60},
+        AREAS,
+    )
+    run = _guided.new_calibration_run(
+        [
+            {"device_key": "entry-1", "person_label": "Peter",
+             "device_label": "Pixel"},
+            {"device_key": "entry-2", "person_label": "Peter",
+             "device_label": "Watch"},
+        ],
+        config,
+        AREAS,
+    )
+    assert [d["device_label"] for d in run["devices"]] == ["Pixel", "Watch"]
+    assert run["items"][0]["devices_result"] == []
+    run["items"][0]["devices_result"] = [
+        {"index": 0, "person_label": "Peter", "device_label": "Pixel",
+         "heard_windows": 11, "windows": 12, "device_key": "smuggled"},
+        {"index": 1, "person_label": "Peter", "device_label": "Watch",
+         "heard_windows": 5, "windows": 12},
+    ]
+    restored = _guided.validate_store(
+        {"schema": 1, "runs": [run], "thresholds": _guided.DEFAULT_THRESHOLDS}
+    )
+    result = restored["runs"][0]["items"][0]["devices_result"]
+    assert [(r["device_label"], r["heard_windows"]) for r in result] == [
+        ("Pixel", 11), ("Watch", 5),
+    ]
+    assert "smuggled" not in str(result)
