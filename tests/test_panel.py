@@ -437,11 +437,30 @@ def _panel_js():
 
 class SetupWizardPanelTest(unittest.TestCase):
     def test_tab_order(self):
+        # Top-level sections group the views; subviews follow
+        # section order: Devices, Enrollment, Calibration, Setup,
+        # Notifications.
         js = _panel_js()
         order = [js.index(f'data-tab="{tab}"') for tab in (
-            "locations", "find-devices", "calibration", "setup",
-            "notifications", "enrollments", "wizard")]
+            "locations", "find-devices", "wizard", "enrollments",
+            "guided", "calibration", "setup", "notifications")]
         self.assertEqual(order, sorted(order))
+        sections = [js.index(f'id="section-btn-{section}"')
+                    for section in ("devices", "enrollment",
+                                    "calibration", "setup",
+                                    "notifications")]
+        self.assertEqual(sections, sorted(sections))
+        for marker in ('class="sections"', "_sectionForTab",
+                       "_sectionTab", "subtabs.hidden"):
+            self.assertIn(marker, js)
+
+    def test_watch_pairing_instructions(self):
+        js = _panel_js()
+        for marker in ("Gear Tracker II", "Health Devices",
+                       "watches do not show HID keyboards",
+                       "_pairingInstructions", "_deviceKind",
+                       "apple-watch", "android-watch"):
+            self.assertIn(marker, js)
         for marker in ("Calibration", "Setup Wizard", 'id="tab-calibration"',
                        'id="tab-setup"'):
             self.assertIn(marker, js)

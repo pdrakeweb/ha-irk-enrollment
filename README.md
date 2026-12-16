@@ -90,10 +90,15 @@ spare, powered only during enrollment.
    status and the enrollment list, and never displays the key.
    The `irk_enrollment.start_ceremony` / `stop_ceremony` services do
    the same thing for automations.
-3. The owner opens Bluetooth settings, taps the advertised name
-   (`IRK Capture` or `Logitech K380`), and confirms pairing. If the
-   name does not appear, toggle Bluetooth off and on. If the device
-   paired with the station before, forget that pairing first.
+3. The owner pairs with the advertised name (`IRK Capture` or
+   `Logitech K380`) and confirms pairing. Phones and Apple Watch
+   use Bluetooth settings (Apple Watch: Settings, Bluetooth, under
+   Health Devices). Android watches filter BLE sensors and HID
+   keyboards out of Bluetooth settings, so neither profile appears
+   there: use Heart Sensor and pair from the Gear Tracker II app
+   on the watch (Devices, scan, IRK Capture). If the name does not
+   appear, toggle Bluetooth off and on. If the device paired with
+   the station before, forget that pairing first.
 4. On capture, the integration creates the Private BLE Device entry,
    turns advertising off, purges key-entity history, and notifies you
    of the outcome. The key is never shown.
@@ -154,13 +159,15 @@ terms.
 
 
 
-## Panel tabs, wizard, and locations
+## Panel sections, wizard, and locations
 
-The admin panel top tabs: **Device Locations** (the landing tab),
-**Find Devices**, **Calibration**, **Guided Calibration**,
-**Setup Wizard**,
-**Notifications**, **Enrollments / History**, and
-**New Enrollment**.
+One sidebar entry with five top-level sections, each remembering
+its last subview: **Devices** (Locations, the landing view, and
+Find Devices), **Enrollment** (New Enrollment, History),
+**Calibration** (Guided, Manual), **Setup** (locating areas, room
+connections, proxy locations, map import/export, floorplan
+priors), and **Notifications**. Deep links use `#section/view`,
+for example `#calibration/guided`.
 
 **Find Devices** lists every enrolled device with search by
 person/device/room: last confirmed room (classifier or Bermuda

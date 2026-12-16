@@ -207,4 +207,29 @@ panel._updateGuided(false);
 assert.strictEqual(body.innerHTML, "before");
 assert.strictEqual(panel._guided.pendingRender, true);
 
+// Sections group every view exactly once; landing is Devices.
+const sections = panel._sections();
+assert.deepStrictEqual(sections.map((s) => s.id),
+  ["devices", "enrollment", "calibration", "setup", "notifications"]);
+assert.deepStrictEqual(sections.flatMap((s) => s.tabs).sort(),
+  ["calibration", "enrollments", "find-devices", "guided",
+   "locations", "notifications", "setup", "wizard"]);
+assert.strictEqual(panel._sectionForTab("guided"), "calibration");
+assert.strictEqual(panel._sectionForTab("wizard"), "enrollment");
+assert.strictEqual(panel._sectionForTab("find-devices"), "devices");
+
+// Watch pairing instructions are device-specific.
+assert(panel._pairingInstructions("Galaxy Watch Ultra", "Heart Sensor")
+  .includes("Gear Tracker II"));
+assert(panel._pairingInstructions("Apple Watch", "Heart Sensor")
+  .includes("Health Devices"));
+assert(panel._pairingInstructions("Galaxy Watch Ultra", "Keyboard")
+  .includes("do not show HID keyboards"));
+assert(panel._pairingInstructions("Pixel 10 Pro", "Keyboard")
+  .includes("Logitech K380"));
+assert.strictEqual(panel._suggestProfile("Galaxy Watch Ultra"),
+  "Heart Sensor");
+assert.strictEqual(panel._suggestProfile("Apple Watch"),
+  "Heart Sensor");
+
 console.log("guided panel harness ok");

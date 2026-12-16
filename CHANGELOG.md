@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.0 — 2026-12-16
+
+- Panel restructured into top-level sections: Devices (Locations,
+  Find Devices), Enrollment (New Enrollment, History), Calibration
+  (Guided, Manual), Setup, Notifications. One sidebar entry, each
+  section remembers its last subview, `#section/view` deep links,
+  single-view sections hide the subview bar. All existing views,
+  state, and polling behavior preserved.
+- Watch pairing guidance corrected from primary sources: neither
+  watch OS shows HID keyboards; Galaxy Watch also filters BLE
+  sensors out of Bluetooth settings, so Android watches use Heart
+  Sensor paired from the Gear Tracker II app, and Apple Watch
+  uses Heart Sensor under Settings, Bluetooth, Health Devices.
+  The enrollment wizard now shows device-specific pairing steps
+  and warns if Keyboard is selected for a watch. No new capture
+  profile: audio pairing on watches is Bluetooth Classic, which
+  does not distribute an IRK, and BLE Audio is unavailable on the
+  ESP32 station.
+
 ## 0.9.0 — 2026-12-16
 
 - Floorplan-based calibration priors from measured irk-house-map

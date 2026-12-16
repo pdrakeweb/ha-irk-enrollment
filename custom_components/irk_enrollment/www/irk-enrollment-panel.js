@@ -27,6 +27,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._deviceLabels = [];
     this._step = 1;
     this._tab = "locations";
+    this._section = "devices";
+    this._sectionTab = {
+      devices: "locations", enrollment: "wizard",
+      calibration: "guided", setup: "setup",
+      notifications: "notifications",
+    };
     this._seenOutcomeKey = null;
     this._profileTouched = false;
     // Setup Wizard draft. Polls never touch this: unsaved edits must
@@ -214,6 +220,73 @@ class IrkEnrollmentPanel extends HTMLElement {
       : "Keyboard";
   }
 
+  // Top-level sections group the views so one dashboard does not
+  // carry every control at once. Each section remembers its last
+  // subview. One sidebar entry; sections are tabs inside it.
+  _sections() {
+    return [
+      { id: "devices", label: "Devices",
+        tabs: ["locations", "find-devices"] },
+      { id: "enrollment", label: "Enrollment",
+        tabs: ["wizard", "enrollments"] },
+      { id: "calibration", label: "Calibration",
+        tabs: ["guided", "calibration"] },
+      { id: "setup", label: "Setup", tabs: ["setup"] },
+      { id: "notifications", label: "Notifications",
+        tabs: ["notifications"] },
+    ];
+  }
+
+  _sectionForTab(tab) {
+    const found = this._sections().find((s) => s.tabs.includes(tab));
+    return found ? found.id : "devices";
+  }
+
+  _deviceKind(device) {
+    const text = (device || "").toLowerCase();
+    if (text.includes("apple watch")) return "apple-watch";
+    if (["galaxy watch", "pixel watch", "wear os", "android watch",
+         "watch ultra", "watch"].some((w) => text.includes(w)))
+      return "android-watch";
+    if (["iphone", "ipad", "apple"].some((w) => text.includes(w)))
+      return "apple";
+    return "android-phone";
+  }
+
+  // Pairing steps per device kind. Watches filter Bluetooth
+  // settings by device type: HID keyboards never appear on either
+  // watch OS, and Galaxy Watch also hides BLE sensors there, so
+  // Android watches pair through the Gear Tracker II app instead.
+  _pairingInstructions(device, profile) {
+    const kind = this._deviceKind(device);
+    if (profile === "Keyboard" && kind.endsWith("watch")) {
+      return "Warning: watches do not show HID keyboards in " +
+        "Bluetooth settings. Switch the profile to Heart Sensor " +
+        "for a watch.";
+    }
+    if (kind === "android-watch") {
+      return "On the watch, do not use Bluetooth settings: Galaxy " +
+        "Watch filters BLE sensors out of that list. Open the " +
+        "Gear Tracker II app on the watch, go to Devices, scan, " +
+        "and pair with IRK Capture. Confirm pairing if asked, " +
+        "then remove the sensor in Gear Tracker II after capture.";
+    }
+    if (kind === "apple-watch") {
+      return "On Apple Watch, open Settings, Bluetooth, and under " +
+        "Health Devices tap IRK Capture. Confirm pairing, then " +
+        "forget the pairing after capture.";
+    }
+    if (profile === "Heart Sensor") {
+      return "On the device, open Bluetooth settings and pair with " +
+        "IRK Capture. Confirm pairing, then forget the pairing " +
+        "after capture.";
+    }
+    return "On the phone, open Bluetooth settings, Pair new device, " +
+      "and tap Logitech K380. Confirm pairing; showing not " +
+      "connected afterward is normal. Forget the pairing after " +
+      "capture.";
+  }
+
   async _start() {
     const root = this.shadowRoot;
     this._busy = true;
@@ -396,6 +469,18 @@ class IrkEnrollmentPanel extends HTMLElement {
           border-color: var(--divider-color); }
         .tabs button:focus-visible { outline: 2px solid var(--primary-color);
           outline-offset: -2px; }
+        .sections { display: flex; gap: 6px; flex-wrap: wrap;
+          margin: 0 0 8px; }
+        .sections button { margin: 0; padding: 8px 18px;
+          border-radius: 999px; background: transparent;
+          color: var(--secondary-text-color);
+          border: 1px solid var(--divider-color); font-weight: 600; }
+        .sections button[aria-selected="true"] {
+          background: var(--primary-color);
+          color: var(--text-primary-color, #fff);
+          border-color: transparent; }
+        .sections button:focus-visible {
+          outline: 2px solid var(--primary-color); outline-offset: 1px; }
         h3 { font-size: 14px; margin: 14px 0 6px; }
         .badge { display: inline-block; padding: 1px 8px; border-radius: 999px;
           border: 1px solid var(--divider-color); font-size: 11px;
@@ -505,23 +590,35 @@ class IrkEnrollmentPanel extends HTMLElement {
       </style>
       <div class="card">
         <h1>IRK Enrollment</h1>
-        <div class="tabs" role="tablist" aria-label="IRK Enrollment">
-          <button role="tab" id="tab-btn-locations" data-tab="locations"
-            aria-controls="tab-locations" aria-selected="true">Device Locations</button>
-          <button role="tab" id="tab-btn-find-devices" data-tab="find-devices"
+        <div class="sections" role="tablist" aria-label="IRK Enrollment sections">
+          <button role="tab" id="section-btn-devices" data-section="devices"
+            aria-selected="true">Devices</button>
+          <button role="tab" id="section-btn-enrollment" data-section="enrollment"
+            aria-selected="false" tabindex="-1">Enrollment</button>
+          <button role="tab" id="section-btn-calibration" data-section="calibration"
+            aria-selected="false" tabindex="-1">Calibration</button>
+          <button role="tab" id="section-btn-setup" data-section="setup"
+            aria-selected="false" tabindex="-1">Setup</button>
+          <button role="tab" id="section-btn-notifications" data-section="notifications"
+            aria-selected="false" tabindex="-1">Notifications</button>
+        </div>
+        <div class="tabs" id="subtabs" role="tablist" aria-label="Section views">
+          <button role="tab" id="tab-btn-locations" data-tab="locations" data-section="devices"
+            aria-controls="tab-locations" aria-selected="true">Locations</button>
+          <button role="tab" id="tab-btn-find-devices" data-tab="find-devices" data-section="devices"
             aria-controls="tab-find-devices" aria-selected="false" tabindex="-1">Find Devices</button>
-          <button role="tab" id="tab-btn-calibration" data-tab="calibration"
-            aria-controls="tab-calibration" aria-selected="false" tabindex="-1">Calibration</button>
-          <button role="tab" id="tab-btn-guided" data-tab="guided"
-            aria-controls="tab-guided" aria-selected="false" tabindex="-1">Guided Calibration</button>
-          <button role="tab" id="tab-btn-setup" data-tab="setup"
-            aria-controls="tab-setup" aria-selected="false" tabindex="-1">Setup Wizard</button>
-          <button role="tab" id="tab-btn-notifications" data-tab="notifications"
-            aria-controls="tab-notifications" aria-selected="false" tabindex="-1">Notifications</button>
-          <button role="tab" id="tab-btn-enrollments" data-tab="enrollments"
-            aria-controls="tab-enrollments" aria-selected="false" tabindex="-1">Enrollments / History</button>
-          <button role="tab" id="tab-btn-wizard" data-tab="wizard"
-            aria-controls="tab-wizard" aria-selected="false" tabindex="-1">New Enrollment</button>
+          <button role="tab" id="tab-btn-wizard" data-tab="wizard" data-section="enrollment"
+            aria-controls="tab-wizard" aria-selected="false" tabindex="-1" hidden>New Enrollment</button>
+          <button role="tab" id="tab-btn-enrollments" data-tab="enrollments" data-section="enrollment"
+            aria-controls="tab-enrollments" aria-selected="false" tabindex="-1" hidden>History</button>
+          <button role="tab" id="tab-btn-guided" data-tab="guided" data-section="calibration"
+            aria-controls="tab-guided" aria-selected="false" tabindex="-1" hidden>Guided</button>
+          <button role="tab" id="tab-btn-calibration" data-tab="calibration" data-section="calibration"
+            aria-controls="tab-calibration" aria-selected="false" tabindex="-1" hidden>Manual</button>
+          <button role="tab" id="tab-btn-setup" data-tab="setup" data-section="setup"
+            aria-controls="tab-setup" aria-selected="false" tabindex="-1" hidden>Locating Setup</button>
+          <button role="tab" id="tab-btn-notifications" data-tab="notifications" data-section="notifications"
+            aria-controls="tab-notifications" aria-selected="false" tabindex="-1" hidden>Room Notifications</button>
         </div>
         <table>
           <tr><th>Status</th><td id="st-state">-</td>
@@ -718,7 +815,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           <label for="profile">Profile</label>
           <select id="profile">
             <option value="Keyboard">Keyboard - Android phones</option>
-            <option value="Heart Sensor">Heart Sensor - Apple devices and watches</option>
+            <option value="Heart Sensor">Heart Sensor - Apple devices, Apple Watch, Android watches</option>
           </select>
           <p class="hint" id="profile-hint"></p>
           <button class="primary" id="next-1">Next</button>
@@ -773,6 +870,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
       </div>`;
     const tabButtons = [...root.querySelectorAll(".tabs button")];
+    const sectionButtons = [...root.querySelectorAll(".sections button")];
     const selectTab = (tab, focus) => {
       if (
         this._tab === "setup" && tab !== "setup" && this._setup.dirty &&
@@ -781,6 +879,12 @@ class IrkEnrollmentPanel extends HTMLElement {
         return;
       }
       this._tab = tab;
+      this._section = this._sectionForTab(tab);
+      this._sectionTab[this._section] = tab;
+      try {
+        history.replaceState(null, "",
+          `#${this._section}/${tab}`);
+      } catch (err) { /* hash is a convenience only */ }
       if (tab === "setup" && !this._setup.loaded && !this._setup.loading) {
         this._loadLocatingConfig();
       }
@@ -793,24 +897,46 @@ class IrkEnrollmentPanel extends HTMLElement {
         if (btn) btn.focus();
       }
     };
+    const arrowNav = (buttons, index, event, pick) => {
+      const visible = buttons.filter((b) => !b.hidden);
+      const at = visible.indexOf(buttons[index]);
+      let next = null;
+      if (event.key === "ArrowRight")
+        next = visible[(at + 1) % visible.length];
+      else if (event.key === "ArrowLeft")
+        next = visible[(at - 1 + visible.length) % visible.length];
+      else if (event.key === "Home") next = visible[0];
+      else if (event.key === "End") next = visible[visible.length - 1];
+      if (next) {
+        event.preventDefault();
+        pick(next);
+      }
+    };
+    sectionButtons.forEach((btn, index) => {
+      const pick = (b) =>
+        selectTab(this._sectionTab[b.dataset.section], true);
+      btn.addEventListener("click", () =>
+        selectTab(this._sectionTab[btn.dataset.section], false));
+      btn.addEventListener("keydown", (event) =>
+        arrowNav(sectionButtons, index, event, (b) => {
+          selectTab(this._sectionTab[b.dataset.section], false);
+          b.focus();
+        }));
+    });
     tabButtons.forEach((btn, index) => {
       btn.addEventListener("click", () => selectTab(btn.dataset.tab, false));
-      btn.addEventListener("keydown", (event) => {
-        let next = null;
-        if (event.key === "ArrowRight")
-          next = tabButtons[(index + 1) % tabButtons.length];
-        else if (event.key === "ArrowLeft")
-          next = tabButtons[
-            (index - 1 + tabButtons.length) % tabButtons.length
-          ];
-        else if (event.key === "Home") next = tabButtons[0];
-        else if (event.key === "End") next = tabButtons[tabButtons.length - 1];
-        if (next) {
-          event.preventDefault();
-          selectTab(next.dataset.tab, true);
-        }
-      });
+      btn.addEventListener("keydown", (event) =>
+        arrowNav(tabButtons, index, event,
+          (b) => selectTab(b.dataset.tab, true)));
     });
+    // Deep link: #section/view or legacy #view.
+    try {
+      const parts = (window.location.hash || "").replace(/^#/, "")
+        .split("/").filter(Boolean);
+      const known = this._sections().flatMap((s) => s.tabs);
+      const target = parts.find((part) => known.includes(part));
+      if (target && target !== this._tab) selectTab(target, false);
+    } catch (err) { /* landing view stands */ }
     const onFormInput = () => {
       const device = root.getElementById("device").value;
       if (!this._profileTouched) {
@@ -3638,15 +3764,32 @@ class IrkEnrollmentPanel extends HTMLElement {
       errorEl.hidden = !this._error;
       if (this._error) errorEl.textContent = this._error;
     }
-    // Tabs: toggle visibility only; selected tab survives polls.
-    for (const tab of ["locations", "find-devices", "calibration", "guided", "setup", "notifications", "enrollments", "wizard"]) {
-      const panel = root.getElementById(`tab-${tab}`);
-      if (panel) panel.hidden = tab !== this._tab;
-      const btn = root.getElementById(`tab-btn-${tab}`);
-      if (btn) {
-        btn.setAttribute("aria-selected", String(tab === this._tab));
-        btn.tabIndex = tab === this._tab ? 0 : -1;
+    // Sections + subviews: toggle visibility only; selection
+    // survives polls. Single-view sections hide the subview bar.
+    this._section = this._sectionForTab(this._tab);
+    for (const section of this._sections()) {
+      const sBtn = root.getElementById(`section-btn-${section.id}`);
+      if (sBtn) {
+        const current = section.id === this._section;
+        sBtn.setAttribute("aria-selected", String(current));
+        sBtn.tabIndex = current ? 0 : -1;
       }
+      for (const tab of section.tabs) {
+        const panel = root.getElementById(`tab-${tab}`);
+        if (panel) panel.hidden = tab !== this._tab;
+        const btn = root.getElementById(`tab-btn-${tab}`);
+        if (btn) {
+          btn.hidden = section.id !== this._section;
+          btn.setAttribute("aria-selected", String(tab === this._tab));
+          btn.tabIndex = tab === this._tab ? 0 : -1;
+        }
+      }
+    }
+    const subtabs = root.getElementById("subtabs");
+    if (subtabs) {
+      const current = this._sections()
+        .find((s) => s.id === this._section);
+      subtabs.hidden = !current || current.tabs.length < 2;
     }
     setText("verification-help", s.verification_help || "");
     setText("verification-help-locations", s.verification_help || "");
@@ -3671,7 +3814,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       "profile-hint",
       device
         ? `Suggested for this device: ${this._suggestProfile(device)}. ` +
-            `Station will advertise as ${advertised}.`
+            `Station will advertise as ${advertised}. ` +
+            this._pairingInstructions(device, profile)
         : ""
     );
     root.getElementById("next-1").disabled =
@@ -3704,14 +3848,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     );
     setText(
       "wait-instructions",
-      (s.pending_profile || profile) === "Heart Sensor"
-        ? "On the device, open Bluetooth settings and pair with " +
-            "IRK Capture. Confirm pairing, then forget the pairing " +
-            "after capture."
-        : "On the phone, open Bluetooth settings, Pair new device, " +
-            "and tap Logitech K380. Confirm pairing; showing not " +
-            "connected afterward is normal. Forget the pairing after " +
-            "capture."
+      this._pairingInstructions(
+        s.pending_device || device, s.pending_profile || profile)
     );
     // Verify page.
     const outcome = s.last_outcome || "";

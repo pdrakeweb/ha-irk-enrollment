@@ -39,17 +39,27 @@ stores this record without the key and without the device address.
    or Bermuda places the device, the enrollment is marked verified
    by tracking automatically. Manual re-verify: forget the pairing
    and run the ceremony again.
-   - Heart Sensor: Apple devices, Android watches. Advertises
-     `IRK Capture`.
-   - Keyboard: Android phones. Advertises `Logitech K380`.
+   - Heart Sensor: Apple devices, Apple Watch, Android watches.
+     Advertises `IRK Capture`.
+   - Keyboard: Android phones only. Advertises `Logitech K380`.
+     Neither watch OS shows HID keyboards in Bluetooth settings,
+     and Galaxy Watch also filters BLE sensors out of that list,
+     so an Android watch pairs through the Gear Tracker II app
+     (Devices, scan, IRK Capture) with Heart Sensor. Apple Watch
+     pairs in Settings, Bluetooth, under Health Devices. Audio
+     profiles do not help: watch headphone pairing is Bluetooth
+     Classic, which does not distribute an IRK, and BLE Audio is
+     not available on the ESP32 capture station.
    Changing profile reboots the station. The panel shows "Waiting
    for station" and turns advertising on when it returns; no manual
    timing needed. Fallback: call `irk_enrollment.start_ceremony`
    with person label, device label, profile, and
    `consent_confirmed: true`.
-3. Owner opens Bluetooth settings, taps the advertised name, and
-   confirms pairing. Name missing: toggle Bluetooth off and on.
-   Paired before: forget the old pairing first.
+3. Owner pairs with the advertised name and confirms pairing:
+   Bluetooth settings on phones and Apple Watch (Health Devices),
+   Gear Tracker II on Android watches. Name missing: toggle
+   Bluetooth off and on. Paired before: forget the old pairing
+   first.
 4. Watch the panel status, or wait for the outcome notification.
    - Enrolled: Private BLE Device entry created.
    - Mismatch: forget the pairing and capture again.

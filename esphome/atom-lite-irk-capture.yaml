@@ -38,8 +38,10 @@ wifi:
 captive_portal:
 
 # Profile is selected in HA via the "BLE Profile" select:
-#   Heart Sensor = Apple devices and Android watches (advertises "IRK Capture")
-#   Keyboard     = Android phones (advertises "Logitech K380")
+#   Heart Sensor = Apple devices, Apple Watch, Android watches (advertises "IRK Capture")
+#   Keyboard     = Android phones only (advertises "Logitech K380")
+# Android watches hide both profiles in Bluetooth settings;
+# pair Heart Sensor from the Gear Tracker II watch app.
 # Changing profile reboots the device.
 irk_capture:
   id: irk
