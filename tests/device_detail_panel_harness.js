@@ -1,0 +1,67 @@
+"use strict";
+// Hybrid device detail: Signal default, Diagram, Details.
+const fs = require("fs");
+const path = require("path");
+const assert = require("assert");
+let PanelClass = null;
+global.HTMLElement = class {
+  attachShadow() {
+    this.shadowRoot = { activeElement: null,
+      getElementById: () => null, querySelectorAll: () => [] };
+    return this.shadowRoot;
+  }
+};
+global.customElements = { define: (_n, cls) => { PanelClass = cls; } };
+global.window = { confirm: () => true };
+eval(fs.readFileSync(path.join(__dirname, "..", "custom_components",
+  "irk_enrollment", "www", "irk-enrollment-panel.js"), "utf8"));
+const panel = new PanelClass();
+panel._setup.areas = [
+  { area_id: "office", name: "Office" },
+  { area_id: "kitchen", name: "Kitchen" },
+];
+panel._setup.proxies = [
+  { proxy_name: "Office Proxy", room_ids: ["office"] },
+  { proxy_name: "Kitchen Gateway", room_ids: ["kitchen"] },
+];
+const device = {
+  person_label: "Peter", device_label: "Pixel 10 Pro",
+  confirmed_room: "Office", bermuda_area: "Office",
+  classifier_room: "Office", classifier_confidence: 0.87,
+  nearest_proxy: "Office Proxy", nearest_proxy_distance_ft: 2.95,
+  proxies_heard: 2, data_age_seconds: 4,
+  device_detection: [
+    { proxy: "Office Proxy", detection: "heard", debounced_ft: 3.0,
+      raw_ft: 2.9, rssi: -71, last_detected_age_s: 4 },
+    { proxy: "Attic Gateway", detection: "heard", debounced_ft: 24,
+      raw_ft: 25, rssi: -72, last_detected_age_s: 6 },
+    { proxy: "Barn", detection: "not_heard", last_detected_age_s: 1800 },
+  ],
+};
+let html = panel._deviceDetailHtml(device, 0);
+assert(html.includes("device-detail-title"));
+assert(html.includes("In the"));
+assert(html.includes('aria-selected="true" tabindex="0">Signal'));
+assert(html.includes('data-signal-pct="58"'));
+assert(html.includes('data-signal-pct="56"'));
+assert(html.includes('data-threshold-pct="40"'));
+assert(html.includes("-80 weak"));
+panel._deviceDetailTabs["Peter|Pixel 10 Pro"] = "diagram";
+html = panel._deviceDetailHtml(device, 0);
+assert(html.includes("Schematic room grouping"));
+assert(html.includes("room-box current"));
+assert(html.includes("Proxy room unknown"));
+panel._deviceDetailTabs["Peter|Pixel 10 Pro"] = "details";
+html = panel._deviceDetailHtml(device, 0);
+assert(html.includes('data-gauge-pct="58"'));
+assert(html.includes("stroke-dasharray=\"98.4 169.6\""));
+assert(html.includes("+1 dB"));
+assert(html.includes("8.0x"));
+delete device.device_detection[0].rssi;
+delete device.device_detection[1].rssi;
+panel._deviceDetailTabs["Peter|Pixel 10 Pro"] = "signal";
+html = panel._deviceDetailHtml(device, 0);
+assert(html.includes("Distance by proxy"));
+assert(!html.includes("dBm"));
+assert(html.includes('data-signal-pct="76.1"')); // 3 ft log scale
+console.log("device detail panel harness ok");

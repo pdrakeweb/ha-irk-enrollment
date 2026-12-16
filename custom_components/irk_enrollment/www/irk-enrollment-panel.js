@@ -55,6 +55,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     // device dots from the locations payload already loaded.
     this._locView = "list";
     this._locExpanded = {};
+    this._deviceDetailTabs = {};
     this._map = {
       loaded: false, loading: false, error: null,
       doc: null, source: null, floorId: null,
@@ -512,6 +513,38 @@ class IrkEnrollmentPanel extends HTMLElement {
     }[state] || state || "Unknown";
   }
 
+
+  _setDeviceDetailTab(value, container, rerender) {
+    const [key, tab] = String(value || "").split("|");
+    if (!key || !["signal", "diagram", "details"].includes(tab)) return false;
+    this._deviceDetailTabs[key] = tab;
+    rerender();
+    const again = container.querySelector(
+      `[data-device-detail-tab="${CSS.escape(value)}"]`);
+    if (again) again.focus();
+    return true;
+  }
+
+  _deviceDetailTabKeydown(event, container, rerender) {
+    const current = event.target.closest
+      ? event.target.closest("[data-device-detail-tab]") : null;
+    if (!current) return;
+    const tabs = [...container.querySelectorAll(
+      "[data-device-detail-tab]")].filter((el) =>
+      el.dataset.deviceDetailTab.split("|")[0] ===
+        current.dataset.deviceDetailTab.split("|")[0]);
+    const index = tabs.indexOf(current);
+    let next = null;
+    if (event.key === "ArrowRight") next = tabs[(index + 1) % tabs.length];
+    else if (event.key === "ArrowLeft") {
+      next = tabs[(index - 1 + tabs.length) % tabs.length];
+    } else if (event.key === "Home") next = tabs[0];
+    else if (event.key === "End") next = tabs[tabs.length - 1];
+    if (!next) return;
+    event.preventDefault();
+    this._setDeviceDetailTab(next.dataset.deviceDetailTab, container, rerender);
+  }
+
   _renderShell() {
     if (this._shellRendered) return;
     this._shellRendered = true;
@@ -663,6 +696,76 @@ class IrkEnrollmentPanel extends HTMLElement {
         .table-wrap table { min-width: 900px; }
         .table-wrap table.find-table { min-width: 0; width: 100%; }
         .find-detail td { background: var(--secondary-background-color); }
+        .device-detail { padding: 4px 2px 8px; }
+        .device-detail-title { font-size: clamp(26px, 5vw, 42px);
+          line-height: 1.08; font-weight: 750; margin: 4px 0 2px;
+          letter-spacing: -0.02em; }
+        .device-detail-title .room { color: var(--primary-color); }
+        .device-detail-sub { color: var(--secondary-text-color);
+          font-size: 14px; margin: 0 0 12px; }
+        .device-detail-tabs { display: flex; gap: 4px; overflow-x: auto;
+          border-bottom: 1px solid var(--divider-color); margin: 8px 0 12px; }
+        .device-detail-tabs button { margin: 0; padding: 9px 16px;
+          border-radius: 8px 8px 0 0; background: transparent;
+          color: var(--secondary-text-color);
+          border-bottom: 3px solid transparent; white-space: nowrap; }
+        .device-detail-tabs button[aria-selected="true"] {
+          color: var(--primary-color); font-weight: 650;
+          border-bottom-color: var(--primary-color);
+          background: var(--card-background-color); }
+        .signal-kpis, .instrument-readouts { display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+          gap: 8px; margin: 8px 0 14px; }
+        .signal-kpi, .instrument-readout { border: 1px solid var(--divider-color);
+          border-radius: 10px; padding: 10px; background: var(--card-background-color); }
+        .signal-kpi .v, .instrument-readout .v { font-size: 22px;
+          font-weight: 700; font-variant-numeric: tabular-nums; }
+        .signal-kpi .l, .instrument-readout .l { font-size: 12px;
+          color: var(--secondary-text-color); }
+        .signal-chart { display: grid; gap: 9px; margin: 10px 0 4px; }
+        .signal-row { display: grid; grid-template-columns: minmax(110px, 1fr) 2fr minmax(92px, auto);
+          gap: 10px; align-items: center; }
+        .signal-who { font-weight: 600; overflow-wrap: anywhere; }
+        .signal-track { position: relative; height: 16px; border-radius: 5px;
+          background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color); overflow: hidden; }
+        .signal-fill { height: 100%; background: var(--primary-color); }
+        .signal-fill.weak { background: var(--warning-color, #f59e0b); }
+        .signal-threshold { position: absolute; top: 0; bottom: 0; width: 2px;
+          background: var(--error-color, #db4437); }
+        .signal-val { text-align: right; font-variant-numeric: tabular-nums; }
+        .signal-axis { display: grid; grid-template-columns: minmax(110px, 1fr) 2fr minmax(92px, auto);
+          gap: 10px; color: var(--secondary-text-color); font-size: 11px; }
+        .signal-scale { position: relative; height: 18px; }
+        .signal-scale span { position: absolute; transform: translateX(-50%); }
+        .signal-scale span:first-child { transform: none; }
+        .signal-scale span:last-child { transform: translateX(-100%); }
+        .room-diagram { display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+          gap: 10px; margin: 10px 0; }
+        .room-box { border: 1px solid var(--divider-color); border-radius: 12px;
+          padding: 12px; background: var(--card-background-color); min-height: 104px; }
+        .room-box.current { border: 2px solid var(--primary-color);
+          background: var(--secondary-background-color); }
+        .room-box h4 { margin: 0 0 8px; font-size: 16px; }
+        .room-device { display: inline-block; padding: 5px 10px;
+          border-radius: 999px; background: var(--primary-color);
+          color: var(--text-primary-color, #fff); font-weight: 650; margin-bottom: 8px; }
+        .room-proxy { display: block; padding: 5px 0;
+          border-top: 1px dashed var(--divider-color); font-size: 13px; }
+        .instrument-grid { display: grid;
+          grid-template-columns: minmax(150px, 210px) 1fr; gap: 12px;
+          align-items: start; }
+        .instrument-gauge { border: 1px solid var(--divider-color);
+          border-radius: 10px; padding: 10px; text-align: center;
+          background: var(--card-background-color); }
+        .instrument-gauge .gv { font-size: 30px; font-weight: 750;
+          font-variant-numeric: tabular-nums; }
+        @media (max-width: 620px) {
+          .signal-row, .signal-axis { grid-template-columns: minmax(82px, 1fr) 1.5fr minmax(76px, auto); gap: 6px; }
+          .instrument-grid { grid-template-columns: 1fr; }
+          .device-detail-tabs button { padding: 9px 12px; }
+        }
         .table-wrap button { margin: 0; padding: 5px 10px; }
         .geometry-heat td { min-width: 118px; vertical-align: top; }
         .geometry-heat .expected { font-weight: 650; font-size: 15px; }
@@ -1235,6 +1338,13 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._updateFindDevices(true);
     });
     root.getElementById("locations").addEventListener("click", (event) => {
+      const detailTab = event.target.closest
+        ? event.target.closest("[data-device-detail-tab]") : null;
+      if (detailTab) {
+        this._setDeviceDetailTab(detailTab.dataset.deviceDetailTab,
+          root.getElementById("locations"), () => this._update());
+        return;
+      }
       const toggle = event.target.closest
         ? event.target.closest("[data-loc-toggle]") : null;
       if (!toggle) return;
@@ -1245,7 +1355,20 @@ class IrkEnrollmentPanel extends HTMLElement {
         `[data-loc-toggle="${CSS.escape(key)}"]`);
       if (again) again.focus();
     });
+    root.getElementById("locations").addEventListener("keydown", (event) => {
+      this._deviceDetailTabKeydown(event,
+        root.getElementById("locations"), () => this._update());
+    });
     root.getElementById("find-results").addEventListener("click", (event) => {
+      const detailTab = event.target.closest
+        ? event.target.closest("[data-device-detail-tab]") : null;
+      if (detailTab) {
+        this._find.signature = "";
+        this._setDeviceDetailTab(detailTab.dataset.deviceDetailTab,
+          root.getElementById("find-results"),
+          () => this._updateFindDevices(true));
+        return;
+      }
       const toggle = event.target.closest
         ? event.target.closest("[data-find-toggle]") : null;
       if (toggle) {
@@ -1270,6 +1393,12 @@ class IrkEnrollmentPanel extends HTMLElement {
         `${who} is marked ring-supported, but no ring command is ` +
         "available in this panel yet.";
       this._updateFindDevices(false);
+    });
+    root.getElementById("find-results").addEventListener("keydown", (event) => {
+      this._find.signature = "";
+      this._deviceDetailTabKeydown(event,
+        root.getElementById("find-results"),
+        () => this._updateFindDevices(true));
     });
     root.getElementById("find-results").addEventListener("focusout", (event) => {
       if (this._find.pendingRender &&
@@ -1548,8 +1677,182 @@ class IrkEnrollmentPanel extends HTMLElement {
     return { room: "Unknown", source: "no room reported" };
   }
 
-  _deviceDetailHtml(raw) {
+  _deviceAgeText(value) {
+    if (value == null || value === "") return "-";
+    const v = Number(value);
+    if (!Number.isFinite(v)) return "-";
+    return v < 60 ? `${Math.round(v)}s ago`
+      : v < 3600 ? `${Math.floor(v / 60)}m ago`
+      : `${Math.floor(v / 3600)}h ago`;
+  }
+
+  _signalRows(loc) {
+    const rows = this._detectionRows(loc.device_detection);
+    const heard = rows.filter((r) => r.detection === "heard");
+    const hasRssi = heard.some((r) => r.rssi != null &&
+      Number.isFinite(Number(r.rssi)));
+    heard.sort((a, b) => hasRssi
+      ? (Number(b.rssi) || -999) - (Number(a.rssi) || -999)
+      : (a.distance == null ? Infinity : a.distance) -
+        (b.distance == null ? Infinity : b.distance));
+    return { rows, heard, quiet: rows.filter((r) => r.detection !== "heard"),
+      hasRssi };
+  }
+
+  _signalChartHtml(loc, signal) {
+    const { heard, quiet, hasRssi } = signal;
+    if (!heard.length) {
+      return '<p class="hint">Not heard by any proxy recently.</p>' +
+        (quiet.length ? `<p class="hint">Not heard by ${quiet.length} ` +
+          `prox${quiet.length === 1 ? "y" : "ies"}: ` +
+          `${quiet.map((r) => this._esc(r.name)).join(", ")}</p>` : "");
+    }
+    // RSSI scale is fixed -100..-50 dBm; -80 weak threshold at 40%.
+    // Without per-proxy RSSI, chart estimated distance on a fixed
+    // 1..100 ft log scale. Never derive/fabricate RSSI.
+    const width = (r) => {
+      if (hasRssi) {
+        const rssi = Number(r.rssi);
+        return Number.isFinite(rssi)
+          ? Math.min(100, Math.max(0, (rssi + 100) / 50 * 100)) : 0;
+      }
+      const d = Number(r.distance);
+      return Number.isFinite(d) && d > 0
+        ? Math.min(100, Math.max(0,
+            (1 - Math.log10(Math.min(100, Math.max(1, d))) / 2) * 100))
+        : 0;
+    };
+    const rows = heard.map((r) => {
+      const pct = Math.round(width(r) * 10) / 10;
+      const weak = hasRssi ? Number(r.rssi) < -80 : Number(r.distance) > 30;
+      const value = hasRssi
+        ? `${r.rssi == null ? "-" : `${Math.round(r.rssi)} dBm`}` +
+          `<span class="sub">${r.distance == null ? "distance unknown" : `${Number(r.distance).toFixed(1)} ft`} · ${this._deviceAgeText(r.age)}</span>`
+        : `${r.distance == null ? "-" : `${Number(r.distance).toFixed(1)} ft`}` +
+          `<span class="sub">raw ${r.raw == null ? "-" : `${Number(r.raw).toFixed(1)} ft`} · ${this._deviceAgeText(r.age)}</span>`;
+      return `<div class="signal-row"><div class="signal-who">${this._esc(r.name)}` +
+        `${r.name === (loc.nearest_proxy || loc.nearest_scanner) ? '<span class="sub">nearest</span>' : ""}</div>` +
+        `<div class="signal-track" role="img" aria-label="${this._esc(r.name)} ${hasRssi ? `${Math.round(r.rssi)} dBm` : `${Number(r.distance).toFixed(1)} feet`}">` +
+        `<div class="signal-fill${weak ? " weak" : ""}" data-signal-pct="${pct}" style="width:${pct}%"></div>` +
+        `${hasRssi ? '<div class="signal-threshold" data-threshold-pct="40" style="left:40%"></div>' : ""}</div>` +
+        `<div class="signal-val">${value}</div></div>`;
+    }).join("");
+    const axis = hasRssi
+      ? [["0", "-100"], ["20", "-90"], ["40", "-80 weak"],
+         ["60", "-70"], ["80", "-60"], ["100", "-50"]]
+      : [["100", "1 ft"], ["76.1", "3 ft"], ["50", "10 ft"],
+         ["26.1", "30 ft"], ["0", "100 ft"]];
+    return `<h4>${hasRssi ? "Signal by proxy — dBm" : "Distance by proxy — estimated ft, log scale"}</h4>` +
+      `<div class="signal-chart">${rows}` +
+      `<div class="signal-axis" aria-hidden="true"><div></div><div class="signal-scale">` +
+      axis.map(([left, label]) =>
+        `<span style="left:${left}%">${label}</span>`).join("") +
+      `</div><div></div></div></div>` +
+      (quiet.length ? `<details><summary class="hint">Not heard by ${quiet.length} ` +
+        `prox${quiet.length === 1 ? "y" : "ies"}</summary><p class="hint">` +
+        `${quiet.map((r) => `${this._esc(r.name)} (${r.detection === "not_heard" ? "not heard" : "no recent sighting"}${r.age == null ? "" : `, last ${this._deviceAgeText(r.age)}`})`).join(", ")}</p></details>` : "");
+  }
+
+  _roomDiagramHtml(loc, signal, room) {
+    const heardByName = new Map(signal.heard.map((r) => [r.name, r]));
+    const proxyRooms = new Map();
+    for (const proxy of this._setup.proxies || []) {
+      const rooms = (proxy.room_ids || []).map((id) => this._areaName(id));
+      if (rooms.length) proxyRooms.set(proxy.proxy_name, rooms);
+    }
+    const rooms = new Map();
+    const ensure = (name) => {
+      if (!rooms.has(name)) rooms.set(name, []);
+      return rooms.get(name);
+    };
+    if (room !== "Unknown") ensure(room);
+    for (const row of signal.rows) {
+      const assigned = proxyRooms.get(row.name);
+      if (assigned && assigned.length) {
+        for (const name of assigned) ensure(name).push(row);
+      }
+    }
+    for (const name of loc.credible_rooms || []) ensure(name);
+    const unassigned = signal.rows.filter((r) => !proxyRooms.has(r.name));
+    const proxyLine = (r) => `<span class="room-proxy"><span class="dot ${r.detection === "heard" ? "online" : ""}"></span>` +
+      `${this._esc(r.name)}<span class="sub">${r.detection === "heard" ? `${r.rssi == null ? "" : `${Math.round(r.rssi)} dBm · `}${r.distance == null ? "distance unknown" : `${Number(r.distance).toFixed(1)} ft`} · ${this._deviceAgeText(r.age)}` : "not heard recently"}</span></span>`;
+    const boxes = [...rooms.entries()].map(([name, proxies]) =>
+      `<div class="room-box${name === room ? " current" : ""}"><h4>${this._esc(name)}</h4>` +
+      `${name === room ? `<span class="room-device">${this._esc(loc.device_label || "Device")}</span>` : ""}` +
+      `${proxies.length ? proxies.map(proxyLine).join("") : '<span class="hint">No assigned proxy reported</span>'}</div>`
+    ).join("");
+    return `<p class="hint">Schematic room grouping — not a floor plan; proxy positions are not to scale.</p>` +
+      (boxes ? `<div class="room-diagram">${boxes}</div>`
+        : '<p class="hint">Room unknown. No room diagram can be drawn from current data.</p>') +
+      (unassigned.length ? `<div class="room-box"><h4>Proxy room unknown</h4>` +
+        `${unassigned.map(proxyLine).join("")}</div>` : "");
+  }
+
+  _instrumentHtml(loc, signal, detail) {
+    const { heard, hasRssi } = signal;
+    const strongest = heard[0];
+    const gaugePct = strongest
+      ? hasRssi
+        ? Math.min(100, Math.max(0, (Number(strongest.rssi) + 100) / 50 * 100))
+        : Math.min(100, Math.max(0, (1 - Math.log10(Math.min(100,
+            Math.max(1, Number(strongest.distance) || 100))) / 2) * 100))
+      : 0;
+    const arc = 169.6;
+    const dash = Math.round(arc * gaugePct / 100 * 10) / 10;
+    const gaugeValue = strongest
+      ? hasRssi ? `${Math.round(strongest.rssi)}` : `${Number(strongest.distance).toFixed(1)}`
+      : "-";
+    const gaugeLabel = hasRssi ? "dBm · strongest" : "ft · nearest";
+    const second = heard[1];
+    const margin = hasRssi && strongest && second
+      ? `${Number(strongest.rssi) - Number(second.rssi) >= 0 ? "+" : ""}${Math.round(Number(strongest.rssi) - Number(second.rssi))} dB`
+      : "-";
+    const ratio = strongest && second && Number(strongest.distance) > 0
+      ? `${(Number(second.distance) / Number(strongest.distance)).toFixed(1)}x`
+      : "-";
+    const readout = (value, label) =>
+      `<div class="instrument-readout"><div class="v">${value}</div><div class="l">${label}</div></div>`;
+    const ordered = [...signal.heard, ...signal.quiet];
+    const rows = ordered.map((r, i) => {
+      const rank = r.detection === "heard" ? heard.indexOf(r) + 1 : "-";
+      const delta = hasRssi && r.rssi != null && strongest
+        ? `${Math.round(Number(r.rssi) - Number(strongest.rssi))}` : "-";
+      return `<tr><td>${rank}</td><td>${this._esc(r.name)}</td>` +
+        `<td>${r.rssi == null ? "-" : Math.round(r.rssi)}</td><td>${delta}</td>` +
+        `<td>${r.distance == null ? "-" : Number(r.distance).toFixed(1)}</td>` +
+        `<td>${r.raw == null ? "-" : Number(r.raw).toFixed(1)}</td>` +
+        `<td>${this._deviceAgeText(r.age)}</td>` +
+        `<td>${r.detection === "heard" ? "heard" : r.detection === "not_heard" ? "not heard" : "no recent sighting"}</td></tr>`;
+    }).join("");
+    return `<div class="instrument-grid"><div class="instrument-gauge">` +
+      `<svg viewBox="0 0 140 82" width="150" role="img" aria-label="${this._esc(gaugeLabel)} ${this._esc(gaugeValue)}">` +
+      `<path d="M16 74 A54 54 0 0 1 124 74" fill="none" stroke="var(--secondary-background-color)" stroke-width="11" stroke-linecap="round"/>` +
+      `<path d="M16 74 A54 54 0 0 1 124 74" fill="none" stroke="var(--primary-color)" stroke-width="11" stroke-linecap="round" data-gauge-pct="${Math.round(gaugePct * 10) / 10}" stroke-dasharray="${dash} ${arc}"/>` +
+      `<text x="8" y="82" font-size="8.5" fill="var(--secondary-text-color)">${hasRssi ? "-100" : "100 ft"}</text>` +
+      `<text x="108" y="82" font-size="8.5" fill="var(--secondary-text-color)">${hasRssi ? "-50" : "1 ft"}</text></svg>` +
+      `<div class="gv">${gaugeValue}</div><div class="l">${gaugeLabel}</div></div>` +
+      `<div class="instrument-readouts">` +
+      readout(this._esc(detail.room), "Location") +
+      readout(detail.distanceText, "Est. distance") +
+      readout(this._esc(detail.seen.text), "Last seen") +
+      readout(`${heard.length}/${signal.rows.length}`, "Proxies hearing") +
+      readout(detail.pct == null ? "-" : `${detail.pct}%`, "Classifier confidence") +
+      readout(margin, "Margin over #2") +
+      readout(ratio, "#2 distance / nearest") +
+      readout(`${loc.calibration_windows || 0}`, "Calibration windows") +
+      `</div></div>` +
+      `<div class="table-wrap"><table class="find-table" aria-label="Instrument proxy detail"><thead><tr>` +
+      `<th>#</th><th>Proxy</th><th>RSSI</th><th>Delta dB</th><th>Est ft</th><th>Raw ft</th><th>Last detected</th><th>Detection</th>` +
+      `</tr></thead><tbody>${rows}</tbody></table></div>` +
+      detail.extraHtml;
+  }
+
+  _deviceDetailHtml(raw, index = 0) {
     const loc = this._shadowOf(raw);
+    const key = this._deviceKey(loc, index);
+    const activeTab = ["signal", "diagram", "details"]
+      .includes(this._deviceDetailTabs[key])
+      ? this._deviceDetailTabs[key] : "signal";
     // missing data must read Unknown, never 0%: guard before _pct.
     const pct = loc.classifier_confidence == null ||
         loc.classifier_confidence === ""
@@ -1558,24 +1861,25 @@ class IrkEnrollmentPanel extends HTMLElement {
       (loc.classifier_room ? (pct != null && pct >= 50 ? "known" : "between")
         : "unknown");
     const bermuda = loc.bermuda_area || loc.area || "Awaiting Bermuda";
+    const { room, source } = this._deviceRoom(loc);
     const agrees = loc.classifier_agrees;
     const credibleNames = (loc.credible_rooms && loc.credible_rooms.length)
       ? loc.credible_rooms
       : (loc.credible_set || []).map((entry) =>
           typeof entry === "string" ? this._areaName(entry)
             : entry.room || entry.area);
-    const credible = credibleNames.map((room) => {
-      const prob = this._pct((loc.belief_by_room || {})[room] != null
-        ? loc.belief_by_room[room]
-        : (loc.credible_set_probs || {})[room]);
-      return `<span class="chip">${this._esc(room)}${prob == null ? "" : ` ${prob}%`}</span>`;
+    const credible = credibleNames.map((name) => {
+      const prob = this._pct((loc.belief_by_room || {})[name] != null
+        ? loc.belief_by_room[name]
+        : (loc.credible_set_probs || {})[name]);
+      return `<span class="chip">${this._esc(name)}${prob == null ? "" : ` ${prob}%`}</span>`;
     }).join("");
     const beliefSource = loc.belief_by_room &&
         Object.keys(loc.belief_by_room).length
       ? loc.belief_by_room : loc.belief;
     const belief = beliefSource && typeof beliefSource === "object"
       ? Object.entries(beliefSource)
-          .map(([room, p]) => [room, this._pct(p)])
+          .map(([name, p]) => [name, this._pct(p)])
           .filter(([, p]) => p != null)
           .sort((a, b) => b[1] - a[1]).slice(0, 5)
       : [];
@@ -1583,45 +1887,55 @@ class IrkEnrollmentPanel extends HTMLElement {
     const distance = loc.nearest_proxy_distance_ft == null ||
         loc.nearest_proxy_distance_ft === ""
       ? NaN : Number(loc.nearest_proxy_distance_ft);
-    const heard = Array.isArray(loc.proxies_heard)
+    const distanceText = Number.isFinite(distance)
+      ? `${distance.toFixed(1)} ft` : "-";
+    const nearest = loc.nearest_proxy || loc.nearest_scanner || "None heard";
+    const heardCount = Array.isArray(loc.proxies_heard)
       ? loc.proxies_heard.length
       : loc.proxies_heard == null ? null : Number(loc.proxies_heard);
     const updated = loc.last_updated
       ? new Date(loc.last_updated).toLocaleTimeString() : "-";
+    const signal = this._signalRows(loc);
+    const strongest = signal.heard[0];
+    const extraHtml =
+      `${credible ? `<div><span class="hint">Credible set</span> ${credible}</div>` : ""}` +
+      `${belief.length ? `<table><tr><th>Belief</th><th></th><th>%</th></tr>${belief.map(([name, p]) => `<tr><td>${this._esc(name)}</td><td>${this._bar(p, name)}</td><td>${p}%</td></tr>`).join("")}</table>` : ""}` +
+      `<table aria-label="Device detail"><tbody>` +
+      `<tr><th scope="row">Status</th><td>${this._esc(status)}${seen.stale ? ' <span class="badge">stale</span>' : ""}</td></tr>` +
+      `<tr><th scope="row">Classifier</th><td>${this._esc(loc.classifier_room || "unknown")} · Confidence ${pct == null ? "-" : pct + "%"} ${this._bar(pct, "Confidence")}${loc.classifier_runner_up ? `, next ${this._esc(loc.classifier_runner_up)}` : ""}${loc.classifier_model ? `, ${this._esc(loc.classifier_model)}` : ""}</td></tr>` +
+      `<tr><th scope="row">Bermuda area</th><td>${this._esc(bermuda)} · ${agrees === true ? "agrees" : agrees === false ? "differs" : "no comparison"}${loc.floor ? `, ${this._esc(loc.floor)}` : ""}</td></tr>` +
+      `<tr><th scope="row">Confirmed room</th><td>${this._esc(loc.confirmed_room || "-")} · tracker ${this._esc(loc.tracker_state || "-")}, updated ${this._esc(updated)}</td></tr>` +
+      `<tr><th scope="row">Verification</th><td>${this._esc(this._verificationLabel(loc.verification, loc.verification_evidence))}</td></tr>` +
+      `${loc.guidance ? `<tr><th scope="row">Guidance</th><td>${this._esc(loc.guidance)}</td></tr>` : ""}` +
+      `</tbody></table>`;
+    const detail = { room, pct, seen, distanceText, extraHtml };
+    const signalHtml =
+      `<div class="signal-kpis">` +
+      `<div class="signal-kpi"><div class="v">${this._esc(room)}</div><div class="l">Location · ${this._esc(source)}</div></div>` +
+      `<div class="signal-kpi"><div class="v">${distanceText}</div><div class="l">Est. distance</div></div>` +
+      `<div class="signal-kpi"><div class="v">${strongest && signal.hasRssi ? `${Math.round(strongest.rssi)} dBm` : this._esc(nearest)}</div><div class="l">${signal.hasRssi ? "Strongest" : "Nearest proxy"}</div></div>` +
+      `<div class="signal-kpi"><div class="v">${this._esc(seen.text)}</div><div class="l">Last seen · ${heardCount == null || !Number.isFinite(heardCount) ? signal.heard.length : heardCount} Proxies heard</div></div>` +
+      `</div>${this._signalChartHtml(loc, signal)}`;
+    const panels = {
+      signal: signalHtml,
+      diagram: this._roomDiagramHtml(loc, signal, room),
+      details: this._instrumentHtml(loc, signal, detail),
+    };
+    const name = [loc.person_label, loc.device_label]
+      .filter(Boolean).join(" / ") || "Device";
+    const title = room === "Unknown"
+      ? `${this._esc(name)} · <span class="room">Location unknown</span>`
+      : `${this._esc(name)} · In the <span class="room">${this._esc(room)}</span>`;
+    const tabs = [["signal", "Signal"], ["diagram", "Diagram"],
+      ["details", "Details"]].map(([id, label]) =>
+      `<button role="tab" data-device-detail-tab="${this._esc(key)}|${id}" ` +
+      `aria-selected="${activeTab === id}" tabindex="${activeTab === id ? "0" : "-1"}">${label}</button>`
+    ).join("");
     return `<div class="device-detail">
-      <div class="grid">
-        <div class="tile"><div class="lbl">Classifier (shadow)</div>
-          <div class="num">${this._esc(loc.classifier_room || "unknown")}</div>
-          ${this._bar(pct, "Confidence")}
-          <div class="lbl">Confidence ${pct == null ? "-" : pct + "%"}` +
-          `${loc.classifier_runner_up ? `, next ${this._esc(loc.classifier_runner_up)}` : ""}` +
-          `${loc.classifier_model ? `, ${this._esc(loc.classifier_model)}` : ""}</div></div>
-        <div class="tile"><div class="lbl">Bermuda area</div>
-          <div class="num">${this._esc(bermuda)}</div>
-          <div class="lbl">${agrees === true ? "Agrees" : agrees === false ? "Differs" : "No comparison"}` +
-          `${loc.floor ? `, ${this._esc(loc.floor)}` : ""}</div></div>
-        <div class="tile"><div class="lbl">Confirmed room</div>
-          <div class="num">${this._esc(loc.confirmed_room || "-")}</div>
-          <div class="lbl">Tracker ${this._esc(loc.tracker_state || "-")}, updated ${this._esc(updated)}</div></div>
-        <div class="tile"><div class="lbl">Calibration windows</div>
-          <div class="num">${loc.calibration_windows || 0}</div>
-          <div class="lbl">${this._esc(this._verificationLabel(loc.verification, loc.verification_evidence))}</div></div>
-      </div>
-      ${credible ? `<div><span class="hint">Credible set</span> ${credible}</div>` : ""}
-      ${belief.length ? `<table><tr><th>Belief</th><th></th><th>%</th></tr>${
-        belief.map(([room, p]) =>
-          `<tr><td>${this._esc(room)}</td><td>${this._bar(p, room)}</td><td>${p}%</td></tr>`
-        ).join("")}</table>` : ""}
-      <table aria-label="Device detail"><tbody>
-        <tr><th scope="row">Status</th><td>${this._esc(status)}` +
-          `${seen.stale ? ' <span class="badge">stale</span>' : ""}</td></tr>
-        <tr><th scope="row">Nearest proxy</th><td>${this._esc(loc.nearest_proxy || loc.nearest_scanner || "None heard")}` +
-          `${loc.nearest_proxy || loc.nearest_scanner ? `<span class="sub">${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "distance unknown"}</span>` : ""}</td></tr>
-        <tr><th scope="row">Last seen</th><td>${this._esc(seen.text)}</td></tr>
-        <tr><th scope="row">Proxies heard</th><td>${heard == null || !Number.isFinite(heard) ? "-" : heard}</td></tr>
-        ${loc.guidance ? `<tr><th scope="row">Guidance</th><td>${this._esc(loc.guidance)}</td></tr>` : ""}
-      </tbody></table>
-      <h4>Device detection by proxy</h4>${this._detectionTable(loc.device_detection)}
+      <div class="device-detail-title">${title}</div>
+      <p class="device-detail-sub">${distanceText} from ${this._esc(nearest)} · seen ${this._esc(seen.text)} · Bermuda area ${this._esc(bermuda)}</p>
+      <div class="device-detail-tabs" role="tablist" aria-label="${this._esc(name)} detail views">${tabs}</div>
+      <div role="tabpanel">${panels[activeTab]}</div>
     </div>`;
   }
 
@@ -1648,7 +1962,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (!expanded) return summary;
     return summary +
       `<tr class="find-detail"><td colspan="3">` +
-      `${this._deviceDetailHtml(device)}</td></tr>`;
+      `${this._deviceDetailHtml(device, index)}</td></tr>`;
   }
 
   _deviceTableHtml(rowsHtml, label) {
@@ -2126,6 +2440,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (!results) return;
     const signature = JSON.stringify([
       find.devices, find.query, find.error, find.loaded, find.expanded,
+      this._deviceDetailTabs,
       Math.floor(Date.now() / 30000),
     ]);
     if (signature === find.signature) return;
@@ -4365,11 +4680,14 @@ class IrkEnrollmentPanel extends HTMLElement {
         const focused = root.activeElement;
         const restore = focused && locationsEl.contains(focused) &&
             focused.dataset && focused.dataset.locToggle
-          ? focused.dataset.locToggle : null;
+          ? `[data-loc-toggle="${CSS.escape(focused.dataset.locToggle)}"]`
+          : focused && locationsEl.contains(focused) && focused.dataset &&
+              focused.dataset.deviceDetailTab
+            ? `[data-device-detail-tab="${CSS.escape(focused.dataset.deviceDetailTab)}"]`
+            : null;
         locationsEl.innerHTML = html;
         if (restore) {
-          const el = locationsEl.querySelector(
-            `[data-loc-toggle="${CSS.escape(restore)}"]`);
+          const el = locationsEl.querySelector(restore);
           if (el) el.focus();
         }
       }

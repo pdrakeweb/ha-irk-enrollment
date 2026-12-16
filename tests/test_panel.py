@@ -808,7 +808,7 @@ class FindDevicesPanelTest(unittest.TestCase):
     def test_locations_and_find_share_identical_detail(self):
         js = _panel_js()
         # One shared row + detail renderer for both tabs.
-        self.assertEqual(js.count("_deviceDetailHtml(raw) {"), 1)
+        self.assertEqual(js.count("_deviceDetailHtml(raw, index = 0) {"), 1)
         self.assertGreaterEqual(js.count("_deviceRowHtml(device, index"), 3)
         self.assertIn('"data-loc-toggle"', js)
         self.assertIn('"data-find-toggle"', js)
@@ -972,3 +972,9 @@ class GuidedWizardPanelTest(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("guided panel harness ok", result.stdout)
+        result = subprocess.run(
+            [node, str(Path(__file__).resolve().parent /
+                       "device_detail_panel_harness.js")],
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("device detail panel harness ok", result.stdout)

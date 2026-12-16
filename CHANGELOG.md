@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.13.0 — 2026-12-16
+
+- Shared Locations/Find Devices detail card: large location title,
+  Signal chart default, in-card Diagram and Details tabs. Diagram
+  is schematic room grouping from saved proxy rooms, not a floor
+  plan. Details is dense instrument gauge/readouts/table. RSSI
+  chart uses fixed -100..-50 dBm scale with -80 weak threshold when
+  per-proxy RSSI exists; otherwise estimated-distance log chart,
+  no fabricated RSSI.
+
 ## 0.12.1 — 2026-12-16
 
 - Proxy Health scanner matching covers ESP32 Bluetooth interface
