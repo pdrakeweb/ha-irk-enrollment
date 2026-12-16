@@ -1458,6 +1458,7 @@ class RoomTracker:
             for row in self.proxy_health_payload()["proxies"]
         }
         canonical, _aliases = self._canonical_proxies()
+        bermuda_offsets = self._bermuda_offsets()
         migrated_locations = self._migrated_proxy_locations()
         location_by_ref = {
             loc["proxy_id"]: loc for loc in migrated_locations
@@ -1492,7 +1493,14 @@ class RoomTracker:
                     "effective_offset_db": effective_proxy_offset_db(
                         self.locating, ref
                     ),
-                    "bermuda_offset_db": self._bermuda_offsets().get(pid),
+                    "bermuda_offset_db": next(
+                        (
+                            bermuda_offsets[alias]
+                            for alias in self._proxy_alias_pids(ref)
+                            if alias in bermuda_offsets
+                        ),
+                        None,
+                    ),
                 }
                 for ref, pid in sorted(
                     canonical.items(),
@@ -1509,6 +1517,20 @@ class RoomTracker:
             ),
             "shadow": True,
         }
+
+    def _proxy_alias_pids(self, canonical_ref: str) -> list[str]:
+        """Every scanner id for one physical proxy.
+
+        Canonical id can be the Wi-Fi MAC while Bermuda keys
+        rssi_offsets by BLE scanner MAC, so offsets must be read
+        and written across all aliases of the named gateway.
+        """
+        _canonical, aliases = self._canonical_proxies()
+        return [
+            pid
+            for ref, pid in self._known_proxy_refs().items()
+            if aliases.get(ref) == canonical_ref
+        ]
 
     def _bermuda_offsets(self) -> dict[str, float]:
         """Current Bermuda per-scanner RSSI offsets by scanner MAC."""
@@ -1529,13 +1551,13 @@ class RoomTracker:
         as-is. Bermuda reloads itself on options update.
         """
         canonical, _aliases = self._canonical_proxies()
-        managed = {
-            canonical[row["proxy_id"]]: effective_proxy_offset_db(
-                config, row["proxy_id"]
-            )
-            for row in config.get("proxy_adjustments", [])
-            if row["proxy_id"] in canonical
-        }
+        managed: dict[str, float] = {}
+        for row in config.get("proxy_adjustments", []):
+            if row["proxy_id"] not in canonical:
+                continue
+            offset = effective_proxy_offset_db(config, row["proxy_id"])
+            for pid in self._proxy_alias_pids(row["proxy_id"]):
+                managed[pid] = offset
         if not managed:
             return
         for entry in self.hass.config_entries.async_entries("bermuda"):

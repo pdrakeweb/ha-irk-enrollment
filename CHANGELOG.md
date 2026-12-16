@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.8 — 2026-12-16
+
+- Bermuda offset read/write covers every alias scanner id of a
+  physical proxy: canonical id can be the Wi-Fi MAC while Bermuda
+  keys `rssi_offsets` by BLE scanner MAC.
+
 ## 0.11.7 — 2026-12-16
 
 - Device-type RSSI adjustment profiles in Setup Wizard > Proxy
