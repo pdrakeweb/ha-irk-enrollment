@@ -993,7 +993,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         .cal-result-banner h3 { margin-top: 0; font-size: 17px; }
         @media (max-width: 620px) {
           .cal-room-table { min-width: 0; font-size: 12px; }
-          .cal-room-table .col-floor, .cal-room-table .col-last {
+          .cal-room-table .col-floor, .cal-room-table .col-last,
+          .cal-room-table .col-conn {
             display: none; }
           .cal-room-table th, .cal-room-table td { padding: 5px 4px; }
           .cal-room-table .cal-room { padding: 6px 4px; }
@@ -3977,7 +3978,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `${prog.skipped ? `<span class="sub">${this._esc(prog.skipped)} skipped</span>` : ""}</td>` +
         `<td class="col-last">${prog.last
           ? this._esc(String(prog.last).slice(0, 10)) : "Never"}</td>` +
-        `<td class="num">${touches(edges, area.area_id).length} conf · ` +
+        `<td class="num col-conn">${touches(edges, area.area_id).length} conf · ` +
         `${touches(unknown, area.area_id).length} unk</td></tr>`;
     }).join("");
     const selectedAreas = areas.filter((a) => selectedRooms.has(a.area_id));
@@ -4025,7 +4026,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<th scope="col">Quality</th>` +
       `<th scope="col">Spots</th>` +
       `<th scope="col" class="col-last">Last calibrated</th>` +
-      `<th scope="col" class="num">Connections</th></tr></thead>` +
+      `<th scope="col" class="num col-conn">Connections</th></tr></thead>` +
       `<tbody>${rows}</tbody></table></div>` +
       detail + connections + `</div>`;
   }

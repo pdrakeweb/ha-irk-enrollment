@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.5 — 2026-12-16
+
+- Mobile calibration table hides floor/last/connections so
+  progress, quality, and spots fit without horizontal scroll.
+
 ## 0.14.4 — 2026-12-16
 
 - Per-room calibration progress bar: signal samples vs target
