@@ -189,20 +189,24 @@ def cap_belief(
 
 
 def _fit_proxies(
-    windows: list[Observation], all_proxies: list[str]
+    windows: list[Observation],
+    all_proxies: list[str],
+    weights: list[float] | None = None,
 ) -> dict[str, ProxyStats]:
     proxies: dict[str, ProxyStats] = {}
-    n = len(windows)
+    weights = weights or [1.0] * len(windows)
+    n = sum(weights)
     # Sparse spots (seed data, short dwells) get a wider sigma floor:
     # few windows must not fit an overconfident narrow Gaussian.
     sigma_floor = MIN_SIGMA * math.sqrt(8.0 / max(n, 1)) if n < 8 else MIN_SIGMA
     for proxy in all_proxies:
-        heard = [w[proxy] for w in windows if proxy in w]
+        heard = [(w[proxy], wt) for w, wt in zip(windows, weights) if proxy in w]
+        heard_weight = sum(wt for _, wt in heard)
         # Beta(1,1) smoothing: encodes how much data backs the rate.
-        rate = (len(heard) + 1.0) / (n + 2.0) if n else 0.5
+        rate = (heard_weight + 1.0) / (n + 2.0) if n else 0.5
         if heard:
-            mean = sum(heard) / len(heard)
-            var = sum((v - mean) ** 2 for v in heard) / len(heard)
+            mean = sum(v * wt for v, wt in heard) / heard_weight
+            var = sum(wt * (v - mean) ** 2 for v, wt in heard) / heard_weight
             sigma = min(max(math.sqrt(var), sigma_floor), MAX_SIGMA)
         else:
             # Never heard here: mean is meaningless, keep a very-far

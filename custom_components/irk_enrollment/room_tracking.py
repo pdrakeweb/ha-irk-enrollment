@@ -73,6 +73,8 @@ from .const import (
     ROOM_STATE_STORAGE_KEY,
     ROOM_STATE_STORAGE_VERSION,
     ROOM_TICK_SECONDS,
+    SELF_CALIBRATION_STORAGE_KEY,
+    SELF_CALIBRATION_STORAGE_VERSION,
 )
 from .distance_debounce import DebounceBank
 from .guided import (
@@ -115,6 +117,28 @@ from .room_classifier import (
     outside_log_likelihood,
 )
 from .room_hmm import RoomHMM
+from .self_calibration import (
+    add_sample as _self_add_sample,
+)
+from .self_calibration import (
+    effective_pseudo_windows,
+    gate_reasons as _self_gate_reasons,
+)
+from .self_calibration import (
+    empty_store as self_empty_store,
+)
+from .self_calibration import (
+    public_payload as self_public_payload,
+)
+from .self_calibration import (
+    run_batch as _self_run_batch,
+)
+from .self_calibration import (
+    validate_settings as _self_validate_settings,
+)
+from .self_calibration import (
+    validate_store as _self_validate_store,
+)
 
 if TYPE_CHECKING:
     from . import EnrollmentManager
@@ -163,6 +187,15 @@ class RoomTracker:
         self.guided_store = Store(
             hass, GUIDED_STORAGE_VERSION, GUIDED_STORAGE_KEY
         )
+        self.self_store = Store(
+            hass,
+            SELF_CALIBRATION_STORAGE_VERSION,
+            SELF_CALIBRATION_STORAGE_KEY,
+        )
+        self.self_calibration: dict = self_empty_store()
+        self._self_dwell: dict[str, tuple[str | None, float]] = {}
+        self._self_last_transition: dict[str, float] = {}
+        self._self_last_sample: dict[str, float] = {}
         self.guided: dict = guided_empty_store()
         self._last_completed_capture: dict | None = None
         self.calibration: dict = empty_store()
@@ -248,6 +281,15 @@ class RoomTracker:
                     interrupted = True
             if interrupted:
                 await self.guided_store.async_save(self.guided)
+        self_data = await self.self_store.async_load()
+        if self_data:
+            try:
+                self.self_calibration = _self_validate_store(self_data)
+            except ValueError:
+                _LOGGER.warning(
+                    "Stored self-calibration data invalid; starting empty"
+                )
+                self.self_calibration = self_empty_store()
         state = await self.state_store.async_load()
         if state and isinstance(state.get("enabled_entities"), list):
             self.enabled_entities = [
@@ -405,6 +447,10 @@ class RoomTracker:
     async def _async_save_calibration(self) -> None:
         await self.store.async_save(self.calibration)
 
+    async def _async_save_self_calibration(self) -> None:
+        self.self_calibration = _self_validate_store(self.self_calibration)
+        await self.self_store.async_save(self.self_calibration)
+
     async def _async_save_locating(self) -> None:
         await self.locating_store.async_save(self.locating)
 
@@ -464,11 +510,20 @@ class RoomTracker:
 
     def _refit(self, device_key: str) -> None:
         geometry = self._geometry_result()
+        pseudo = None
+        if self.self_calibration.get("promoted_batch_id"):
+            pseudo = effective_pseudo_windows(
+                self.self_calibration,
+                device_key,
+                calibration_counts(self.calibration, device_key),
+                time.time(),
+            ) or None
         self._classifiers[device_key] = fit_classifier(
             self.calibration,
             device_key,
             known_proxies=set(self._proxy_names),
             geometry_priors=geometry.get("models_by_room") or None,
+            pseudo_windows=pseudo,
         )
 
     def _refit_all(self) -> None:
@@ -1049,6 +1104,10 @@ class RoomTracker:
                     snapshot, device, device_key, shadow, areas, config
                 )
             self._shadow[device_key] = shadow
+            await self._async_self_calibration_tick(
+                device, device_key, shadow, distances, event_payload,
+                config, now_mono, now_epoch,
+            )
             self._append_observation(
                 device_key, shadow, distances, active, online, now_mono,
                 now_epoch,
@@ -1060,6 +1119,177 @@ class RoomTracker:
                     _LOGGER.exception("room listener failed")
         await self._async_capture_tick(now_mono)
         await self._async_guided_tick(now_mono, now_epoch)
+        await self._async_self_batch_due(now_epoch)
+
+
+    # -- self-reinforcing calibration (shadow pseudo-labels) ----------
+
+    async def _async_self_calibration_tick(
+        self, device, device_key, shadow, distances, event_payload,
+        config, now_mono, now_epoch,
+    ) -> None:
+        room = shadow.get("confirmed_room")
+        previous_room, since = self._self_dwell.get(
+            device_key, (None, now_mono)
+        )
+        if room != previous_room:
+            self._self_dwell[device_key] = (room, now_mono)
+            since = now_mono
+            if previous_room is not None:
+                self._self_last_transition[device_key] = now_mono
+        if event_payload is not None:
+            self._self_last_transition[device_key] = now_mono
+        settings = self.self_calibration["settings"]
+        if not settings.get("enabled") or not distances or not room:
+            return
+        if now_mono - self._self_last_sample.get(device_key, 0.0) < settings[
+            "sample_interval_seconds"
+        ]:
+            return
+        nearest_id = min(distances.items(), key=lambda kv: kv[1])[0]
+        location = proxy_location_for(config, proxy_ref(nearest_id)) or {}
+        manual_counts = calibration_counts(self.calibration, device_key)
+        last_transition = self._self_last_transition.get(device_key)
+        reasons = _self_gate_reasons(
+            shadow,
+            nearest_proxy_room_ids=location.get("room_ids"),
+            dwell_seconds=now_mono - since,
+            seconds_since_transition=(
+                now_mono - last_transition
+                if last_transition is not None
+                else None
+            ),
+            manual_samples_in_room=manual_counts.get(room, 0),
+            settings=settings,
+        )
+        if reasons:
+            return
+        _self_add_sample(
+            self.self_calibration,
+            {
+                "id": uuid.uuid4().hex,
+                "device_key": device_key,
+                "room": room,
+                "ts": now_epoch,
+                "distances": {
+                    proxy: round(feet, 2)
+                    for proxy, feet in distances.items()
+                },
+                "confidence": shadow.get("classifier_confidence") or 0.0,
+                "margin": shadow.get("margin") or 0.0,
+                "dwell_seconds": round(now_mono - since, 1),
+                "source": "pseudo",
+            },
+        )
+        self._self_last_sample[device_key] = now_mono
+        await self._async_save_self_calibration()
+
+    async def _async_self_batch_due(self, now_epoch: float) -> None:
+        settings = self.self_calibration["settings"]
+        if not settings.get("enabled"):
+            return
+        total = len(self.self_calibration["samples"])
+        new = total - int(self.self_calibration.get("samples_at_last_batch") or 0)
+        if new < settings["batch_min_new_samples"]:
+            return
+        last = self.self_calibration.get("last_batch_at")
+        if last:
+            try:
+                parsed = datetime.fromisoformat(last.replace("Z", "+00:00"))
+                if (
+                    now_epoch - parsed.timestamp()
+                    < settings["batch_interval_hours"] * 3600
+                ):
+                    return
+            except ValueError:
+                pass
+        await self.async_self_batch()
+
+    async def async_self_batch(self) -> dict:
+        """Periodic batch analysis for every tracked device."""
+        now_epoch = time.time()
+        batches = []
+        for device in self.manager._private_ble_devices():
+            key = device["_entry_id"]
+            batch = _self_run_batch(
+                self.self_calibration,
+                self.calibration,
+                key,
+                calibration_counts(self.calibration, key),
+                now_epoch,
+                known_proxies=set(self._proxy_names),
+            )
+            batches.append(batch)
+            self.self_calibration["batches"] = (
+                self.self_calibration["batches"] + [batch]
+            )[-50:]
+        self.self_calibration["last_batch_at"] = _now_iso()
+        self.self_calibration["samples_at_last_batch"] = len(
+            self.self_calibration["samples"]
+        )
+        await self._async_save_self_calibration()
+        return self.self_calibration_payload()
+
+    def self_calibration_payload(self) -> dict:
+        devices = self.manager._private_ble_devices()
+        keys = [d["_entry_id"] for d in devices]
+        manual = {
+            key: calibration_counts(self.calibration, key) for key in keys
+        }
+        payload = self_public_payload(
+            self.self_calibration, manual, keys, time.time()
+        )
+        for index, device in enumerate(devices):
+            payload["devices"][index]["person_label"] = device.get(
+                "person_label", ""
+            )
+            payload["devices"][index]["device_label"] = device.get(
+                "device_label", ""
+            )
+        return payload
+
+    async def async_self_save_settings(self, settings: dict) -> dict:
+        self.self_calibration["settings"] = _self_validate_settings(settings)
+        await self._async_save_self_calibration()
+        return self.self_calibration_payload()
+
+    async def async_self_promote(self, batch_id: str) -> dict:
+        """Pete-approved promotion: pseudo samples join the classifier.
+
+        Still shadow triangulation; manual data remains ground truth
+        and pseudo weight stays capped/decayed at every refit.
+        """
+        batch = next(
+            (
+                b
+                for b in self.self_calibration["batches"]
+                if b.get("id") == batch_id
+            ),
+            None,
+        )
+        if batch is None:
+            raise ValueError("self-calibration batch not found")
+        if not batch.get("recommend_promotion"):
+            raise ValueError(
+                "batch did not pass holdout validation: "
+                + ", ".join(batch.get("blocked_reasons") or [])
+            )
+        batch["status"] = "promoted"
+        self.self_calibration["promoted_batch_id"] = batch_id
+        self.self_calibration["promoted_at"] = _now_iso()
+        await self._async_save_self_calibration()
+        self._refit_all()
+        return self.self_calibration_payload()
+
+    async def async_self_clear(self) -> dict:
+        self.self_calibration["samples"] = []
+        self.self_calibration["batches"] = []
+        self.self_calibration["promoted_batch_id"] = None
+        self.self_calibration["promoted_at"] = None
+        self.self_calibration["samples_at_last_batch"] = 0
+        await self._async_save_self_calibration()
+        self._refit_all()
+        return self.self_calibration_payload()
 
     def _base_shadow(
         self, device, device_key, distances, active, online,
@@ -2307,6 +2537,7 @@ class RoomTracker:
                 for index, device in enumerate(devices)
             ],
             "sessions": session_summaries(self.calibration, device_keys),
+            "self_calibration": self.self_calibration_payload(),
             "active_capture": active,
             "last_capture_error": self.last_capture_error,
             "shadow_mode": True,
@@ -2480,6 +2711,7 @@ class RoomTracker:
             "recent_runs": recent,
             "readiness_by_device": readiness,
             "thresholds": self.guided.get("thresholds"),
+            "self_calibration": self.self_calibration_payload(),
             "shadow_mode": True,
             "bermuda_authoritative": True,
         }

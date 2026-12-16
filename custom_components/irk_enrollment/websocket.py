@@ -37,6 +37,11 @@ from .const import (
     WS_NOTIFICATIONS_SAVE,
     WS_PROXY_HEALTH,
     WS_ROOM_STATE,
+    WS_SELF_CALIBRATION,
+    WS_SELF_CALIBRATION_BATCH,
+    WS_SELF_CALIBRATION_CLEAR,
+    WS_SELF_CALIBRATION_PROMOTE,
+    WS_SELF_CALIBRATION_SAVE,
     WS_START,
     WS_STATUS,
     WS_RETRY_VALIDATION,
@@ -87,6 +92,11 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_guided_action)
     websocket_api.async_register_command(hass, ws_guided_thresholds)
     websocket_api.async_register_command(hass, ws_guided_export)
+    websocket_api.async_register_command(hass, ws_self_calibration)
+    websocket_api.async_register_command(hass, ws_self_calibration_save)
+    websocket_api.async_register_command(hass, ws_self_calibration_batch)
+    websocket_api.async_register_command(hass, ws_self_calibration_promote)
+    websocket_api.async_register_command(hass, ws_self_calibration_clear)
     hass.data[_REGISTERED_KEY] = True
 
 
@@ -556,3 +566,80 @@ async def ws_guided_export(hass, connection, msg) -> None:
         )
     except ValueError as err:
         connection.send_error(msg["id"], "invalid_request", str(err))
+
+
+# -- Self-reinforcing calibration (shadow pseudo-labels) -----------------
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_SELF_CALIBRATION})
+@websocket_api.async_response
+async def ws_self_calibration(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], manager.room_tracker.self_calibration_payload()
+        )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SELF_CALIBRATION_SAVE,
+        vol.Required("settings"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_self_calibration_save(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        result = await manager.room_tracker.async_self_save_settings(
+            msg["settings"]
+        )
+        connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_SELF_CALIBRATION_BATCH}
+)
+@websocket_api.async_response
+async def ws_self_calibration_batch(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], await manager.room_tracker.async_self_batch()
+        )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_SELF_CALIBRATION_PROMOTE,
+        vol.Required("batch_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_self_calibration_promote(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        result = await manager.room_tracker.async_self_promote(msg["batch_id"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_SELF_CALIBRATION_CLEAR}
+)
+@websocket_api.async_response
+async def ws_self_calibration_clear(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], await manager.room_tracker.async_self_clear()
+        )

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.15.0 — 2026-12-16
+
+- Self-reinforcing calibration (shadow): high-confidence pseudo-labeled
+  signal samples recorded only when classifier, Bermuda, nearest-proxy
+  room, and a 120 s stable dwell agree (>=90% confidence, margin
+  >=0.50, manual seed required). Separate store/provenance, caps and
+  30-day decay. Periodic batch validates against held-out manual
+  samples (accuracy/log-loss/confusion/drift/outliers); pseudo samples
+  join the classifier only after owner promotion, at effective weight
+  capped at 50% of manual per room. Panel controls/status in
+  Calibration. See docs/self-reinforcing-calibration.md.
+
 ## 0.14.6 — 2026-12-16
 
 - Calibration selected-room schematic diagram: center, corners,

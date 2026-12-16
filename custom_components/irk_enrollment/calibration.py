@@ -36,6 +36,7 @@ try:  # package import inside HA; plain import in offline tests
         RoomClassifier,
         RoomModel,
         SpotModel,
+        _fit_proxies as _weighted_fit,
         fit_room,
         observation_from_distances,
     )
@@ -59,6 +60,7 @@ except ImportError:  # pragma: no cover
         RoomClassifier,
         RoomModel,
         SpotModel,
+        _fit_proxies as _weighted_fit,
         fit_room,
         observation_from_distances,
     )
@@ -423,6 +425,7 @@ def fit_classifier(
     device_key: str,
     known_proxies: list[str] | set[str] | None = None,
     geometry_priors: dict | None = None,
+    pseudo_windows: dict[str, list[tuple[dict, float]]] | None = None,
 ) -> RoomClassifier:
     """Refit a classifier for one device from stored raw windows.
 
@@ -461,6 +464,30 @@ def fit_classifier(
         )
         for room, windows in sorted(by_room.items())
     ]
+    # Promoted pseudo-label samples join as one extra spot per room,
+    # mixture weight = capped effective weight / (manual + capped).
+    # They never create a room and never count as measured samples.
+    if pseudo_windows:
+        for model in models:
+            rows = pseudo_windows.get(model.room) or []
+            if not rows or model.measured_samples == 0:
+                continue
+            obs_rows = [observation_from_distances(d) for d, _ in rows]
+            weights = [float(w) for _, w in rows]
+            for obs in obs_rows:
+                proxies.update(obs)
+            effective = sum(weights)
+            share = effective / (model.measured_samples + effective)
+            for spot in model.spots:
+                spot.weight *= 1.0 - share
+            model.spots.append(
+                SpotModel(
+                    spot="self-calibrated (shadow)",
+                    proxies=_weighted_fit(obs_rows, sorted(proxies), weights),
+                    samples=len(obs_rows),
+                    weight=share,
+                )
+            )
     models = _apply_geometry_priors(
         models, geometry_priors, by_room, by_spot, proxies
     )

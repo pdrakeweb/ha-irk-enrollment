@@ -49,6 +49,8 @@ ROOM_STATE_STORAGE_KEY = "irk_enrollment.room_state"
 ROOM_STATE_STORAGE_VERSION = 1
 GUIDED_STORAGE_KEY = "irk_enrollment.guided"
 GUIDED_STORAGE_VERSION = 1
+SELF_CALIBRATION_STORAGE_KEY = "irk_enrollment.self_calibration"
+SELF_CALIBRATION_STORAGE_VERSION = 1
 
 # Room triangulation shadow mode: Bermuda per-proxy debounced
 # distances -> spot Bayes -> HMM belief/event layer. Bermuda stays
@@ -99,6 +101,11 @@ WS_GUIDED_START = "irk_enrollment/guided_start"
 WS_GUIDED_ACTION = "irk_enrollment/guided_action"
 WS_GUIDED_THRESHOLDS = "irk_enrollment/guided_thresholds"
 WS_GUIDED_EXPORT = "irk_enrollment/guided_export"
+WS_SELF_CALIBRATION = "irk_enrollment/self_calibration"
+WS_SELF_CALIBRATION_SAVE = "irk_enrollment/self_calibration_save"
+WS_SELF_CALIBRATION_BATCH = "irk_enrollment/self_calibration_batch"
+WS_SELF_CALIBRATION_PROMOTE = "irk_enrollment/self_calibration_promote"
+WS_SELF_CALIBRATION_CLEAR = "irk_enrollment/self_calibration_clear"
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

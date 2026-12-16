@@ -1687,6 +1687,13 @@ class IrkEnrollmentPanel extends HTMLElement {
         this._calRoomClick(calRoom.dataset.calRoom);
         return;
       }
+      const selfBtn = event.target.closest
+        ? event.target.closest("[data-self-action]") : null;
+      if (selfBtn) {
+        this._selfAction(selfBtn.dataset.selfAction,
+          selfBtn.dataset.selfBatch || null);
+        return;
+      }
       const dismissBtn = event.target.closest
         ? event.target.closest("[data-guided-dismiss-result]") : null;
       if (dismissBtn) {
@@ -1709,6 +1716,19 @@ class IrkEnrollmentPanel extends HTMLElement {
       }
     });
     root.getElementById("tab-guided").addEventListener("change", (event) => {
+      if (event.target.id === "self-enabled") {
+        const settings = {
+          ...(((this._guided.payload || {}).self_calibration || {})
+            .settings || {}),
+          enabled: event.target.checked,
+        };
+        this._selfCall(
+          { type: "irk_enrollment/self_calibration_save", settings },
+          event.target.checked
+            ? "Self-calibration recording on (shadow)."
+            : "Self-calibration recording off.");
+        return;
+      }
       this._guidedFormChange(event);
     });
     root.getElementById("tab-guided").addEventListener("input", (event) => {
@@ -4157,7 +4177,132 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<th scope="col" class="col-last">Last calibrated</th>` +
       `<th scope="col" class="num col-conn">Connections</th></tr></thead>` +
       `<tbody>${rows}</tbody></table></div>` +
-      detail + schematic + connections + `</div>`;
+      detail + schematic + connections + this._selfCalibrationHtml() + `</div>`;
+  }
+
+
+  async _selfCall(payload, message) {
+    this._busy = true;
+    this._guided.error = null;
+    try {
+      await this._hass.callWS(payload);
+      this._guided.message = message || null;
+    } catch (err) {
+      this._guided.error =
+        (err && err.message) || "Self-calibration request failed";
+    }
+    this._busy = false;
+    this._guided.signature = "";
+    await this._loadGuided();
+  }
+
+  _selfAction(action, batchId) {
+    if (action === "batch") {
+      this._selfCall(
+        { type: "irk_enrollment/self_calibration_batch" },
+        "Batch analysis complete. Review the proposal below.");
+    } else if (action === "promote" && batchId) {
+      this._selfCall(
+        { type: "irk_enrollment/self_calibration_promote",
+          batch_id: batchId },
+        "Promoted. Pseudo samples now join the classifier at capped, " +
+        "decaying weight; manual calibration stays ground truth.");
+    } else if (action === "clear") {
+      this._selfCall(
+        { type: "irk_enrollment/self_calibration_clear" },
+        "Pseudo samples and batches cleared.");
+    }
+  }
+
+  _selfCalibrationHtml() {
+    const self = (this._guided.payload || {}).self_calibration;
+    if (!self) return "";
+    const settings = self.settings || {};
+    const pct = (v) => v == null ? "n/a" : `${Math.round(v * 100)}%`;
+    const roomRows = (self.devices || []).flatMap((device) =>
+      (device.rooms || []).map((room) => {
+        const total = room.manual_samples + room.pseudo_samples;
+        const pseudoPct = total
+          ? Math.round(100 * room.pseudo_samples / total) : 0;
+        const label = [device.person_label, device.device_label]
+          .filter(Boolean).join(" / ");
+        return `<tr><td>${this._esc(label)}</td>` +
+          `<td>${this._esc(room.room)}</td>` +
+          `<td class="num">${room.manual_samples}</td>` +
+          `<td class="num">${room.pseudo_samples}</td>` +
+          `<td>${this._bar(pseudoPct,
+            `${room.room} pseudo share`)}` +
+          `<span class="sub">${pseudoPct}% pseudo</span></td>` +
+          `<td class="num">${room.effective_weight}</td></tr>`;
+      })).join("");
+    const batch = (self.batches || [])[0] || null;
+    const batchHtml = batch
+      ? `<div class="compact-scroll" tabindex="0" role="region" ` +
+        `aria-label="Latest self-calibration batch">` +
+        `<table class="compact-table"><thead><tr>` +
+        `<th scope="col">Batch</th><th scope="col" class="num">Holdout</th>` +
+        `<th scope="col" class="num">Accuracy manual</th>` +
+        `<th scope="col" class="num">Accuracy +pseudo</th>` +
+        `<th scope="col" class="num">Log-loss manual</th>` +
+        `<th scope="col" class="num">Log-loss +pseudo</th>` +
+        `<th scope="col" class="num">Outliers</th>` +
+        `<th scope="col">Verdict</th></tr></thead><tbody><tr>` +
+        `<td>${this._esc(String(batch.created_at || "").slice(0, 16)
+          .replace("T", " "))} UTC</td>` +
+        `<td class="num">${(batch.baseline || {}).n ?? 0}</td>` +
+        `<td class="num">${pct((batch.baseline || {}).accuracy)}</td>` +
+        `<td class="num">${pct((batch.candidate || {}).accuracy)}</td>` +
+        `<td class="num">${(batch.baseline || {}).log_loss ?? "n/a"}</td>` +
+        `<td class="num">${(batch.candidate || {}).log_loss ?? "n/a"}</td>` +
+        `<td class="num">${(batch.drift || {}).outlier_pct ?? 0}%</td>` +
+        `<td>${batch.status === "promoted" ? "Promoted"
+          : batch.recommend_promotion ? "Recommend promotion"
+          : `Blocked: ${this._esc(
+              (batch.blocked_reasons || []).join(", "))}`}</td>` +
+        `</tr></tbody></table></div>` +
+        (batch.recommend_promotion && batch.status !== "promoted" &&
+            self.promoted_batch_id !== batch.id
+          ? `<div class="guided-actions"><button class="primary" ` +
+            `data-self-action="promote" data-self-batch="${this._esc(batch.id)}">` +
+            `Promote pseudo samples (capped weight)</button></div>` : "")
+      : `<p class="hint">No batch yet. Batches run automatically every ` +
+        `${settings.batch_interval_hours || 24}h once ` +
+        `${settings.batch_min_new_samples || 20} new pseudo samples exist, ` +
+        `or run one now.</p>`;
+    return `<div class="self-calibration"><h3>Self-calibration (shadow)</h3>` +
+      `<p class="hint">Records a pseudo-labeled signal sample only when ` +
+      `classifier, Bermuda, nearest-proxy room and a ` +
+      `${settings.min_dwell_seconds || 120}s stable dwell all agree at ` +
+      `&ge;${Math.round((settings.min_confidence || 0.9) * 100)}% ` +
+      `confidence. Pseudo samples stay separate from manual calibration, ` +
+      `decay (half-life ${settings.half_life_days || 30} days), and join ` +
+      `the classifier only after a holdout-validated batch you promote. ` +
+      `Effective weight is capped at ` +
+      `${Math.round((settings.max_weight_fraction_of_manual || 0.5) * 100)}% ` +
+      `of manual samples per room.</p>` +
+      `<label class="consent"><input id="self-enabled" type="checkbox"` +
+      `${settings.enabled ? " checked" : ""}> Record high-confidence ` +
+      `pseudo samples</label>` +
+      (self.promoted_at
+        ? `<p class="hint">Promoted ${this._esc(
+            String(self.promoted_at).slice(0, 16).replace("T", " "))} UTC.</p>`
+        : "") +
+      (roomRows
+        ? `<div class="compact-scroll" tabindex="0" role="region" ` +
+          `aria-label="Manual versus pseudo samples by room">` +
+          `<table class="compact-table"><thead><tr>` +
+          `<th scope="col">Device</th><th scope="col">Room</th>` +
+          `<th scope="col" class="num">Manual</th>` +
+          `<th scope="col" class="num">Pseudo</th>` +
+          `<th scope="col">Pseudo share</th>` +
+          `<th scope="col" class="num">Effective weight</th>` +
+          `</tr></thead><tbody>${roomRows}</tbody></table></div>`
+        : `<p class="hint">No pseudo samples yet.</p>`) +
+      batchHtml +
+      `<div class="guided-actions">` +
+      `<button class="secondary" data-self-action="batch">Run batch now</button>` +
+      `<button class="secondary" data-self-action="clear">Clear pseudo samples</button>` +
+      `</div></div>`;
   }
 
   _guidedDeviceChecksHtml() {
