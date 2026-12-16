@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.2 — 2026-12-16
+
+- Find Devices list is collapsed by default to device name,
+  signal (nearest-proxy distance), and location. Each row expands
+  (keyboard-accessible toggle, aria-expanded) to the full detail:
+  person, room source, floor, confidence, status, nearest proxy,
+  last seen, proxies heard, guidance. Expansion state survives
+  polling; search unchanged; table fits mobile width.
+
 ## 0.11.1 — 2026-12-16
 
 - Validation retry without recapture: a captured key that fails

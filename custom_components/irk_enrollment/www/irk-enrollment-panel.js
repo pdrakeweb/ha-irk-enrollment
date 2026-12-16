@@ -65,7 +65,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._find = {
       devices: [], shadow: true, loaded: false, loading: false,
       error: null, query: "", signature: "", pendingRender: false,
-      message: null,
+      message: null, expanded: {},
     };
     this._notifications = {
       rules: [], notifyServices: [], defaultOff: true,
@@ -655,6 +655,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         .card.wide { max-width: 1100px; }
         .table-wrap { overflow-x: auto; }
         .table-wrap table { min-width: 900px; }
+        .table-wrap table.find-table { min-width: 0; width: 100%; }
+        .find-detail td { background: var(--secondary-background-color); }
         .table-wrap button { margin: 0; padding: 5px 10px; }
         .geometry-heat td { min-width: 118px; vertical-align: top; }
         .geometry-heat .expected { font-weight: 650; font-size: 15px; }
@@ -1211,6 +1213,18 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._updateFindDevices(true);
     });
     root.getElementById("find-results").addEventListener("click", (event) => {
+      const toggle = event.target.closest
+        ? event.target.closest("[data-find-toggle]") : null;
+      if (toggle) {
+        const key = toggle.dataset.findToggle;
+        this._find.expanded[key] = !this._find.expanded[key];
+        this._find.signature = "";
+        this._updateFindDevices(true);
+        const again = root.querySelector(
+          `[data-find-toggle="${CSS.escape(key)}"]`);
+        if (again) again.focus();
+        return;
+      }
       const btn = event.target.closest
         ? event.target.closest("[data-find-ring]") : null;
       if (!btn) return;
@@ -1875,42 +1889,46 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `<div><button class="secondary" data-find-ring="${index}">` +
           "Ring</button></div>"
         : "";
-      return `<tr>` +
-        `<td>${this._esc(device.person_label || "-")}</td>` +
-        `<td>${this._esc(device.device_label || "-")}</td>` +
-        `<td>${this._esc(room)}<span class="sub">${this._esc(source)}` +
-        `${otherRooms.length ? ` / ${this._esc(otherRooms.join(" / "))}` : ""}` +
-        `</span></td>` +
-        `<td>${this._esc(device.floor || "-")}</td>` +
-        `<td>${pct == null ? "Unknown"
-          : `${this._bar(pct, "Confidence")}` +
-            `<span class="sub">${pct}%</span>`}</td>` +
-        `<td>${this._esc(status)}` +
+      const key = `${device.person_label || ""}|${device.device_label || index}`;
+      const expanded = Boolean(find.expanded[key]);
+      const name = [device.person_label, device.device_label]
+        .filter(Boolean).join(" / ") || "-";
+      const signal = device.nearest_proxy
+        ? `${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "heard"}` +
+          `<span class="sub">${this._esc(device.nearest_proxy)}</span>`
+        : "Not heard";
+      const summary = `<tr>` +
+        `<td><button class="secondary" data-find-toggle="${this._esc(key)}" ` +
+        `aria-expanded="${expanded}" ` +
+        `aria-label="${expanded ? "Collapse" : "Expand"} ${this._esc(name)}">` +
+        `${expanded ? "▾" : "▸"}</button> ${this._esc(name)}</td>` +
+        `<td>${signal}</td>` +
+        `<td>${this._esc(room)}</td></tr>`;
+      if (!expanded) return summary;
+      const detail = `<tr class="find-detail"><td colspan="3">` +
+        `<table aria-label="Device detail"><tbody>` +
+        `<tr><th scope="row">Person</th><td>${this._esc(device.person_label || "-")}</td></tr>` +
+        `<tr><th scope="row">Device</th><td>${this._esc(device.device_label || "-")}</td></tr>` +
+        `<tr><th scope="row">Room</th><td>${this._esc(room)}` +
+        `<span class="sub">${this._esc(source)}` +
+        `${otherRooms.length ? ` / ${this._esc(otherRooms.join(" / "))}` : ""}</span></td></tr>` +
+        `<tr><th scope="row">Floor</th><td>${this._esc(device.floor || "-")}</td></tr>` +
+        `<tr><th scope="row">Confidence</th><td>${pct == null ? "Unknown" : `${this._bar(pct, "Confidence")}` + `<span class="sub">${pct}%</span>`}</td></tr>` +
+        `<tr><th scope="row">Status</th><td>${this._esc(status)}` +
         `${seen.stale ? ' <span class="badge">stale</span>' : ""}` +
-        `${tracker || verification
-          ? `<span class="sub">${this._esc(
-              [tracker, verification].filter(Boolean).join(" / "))}</span>`
-          : ""}</td>` +
-        `<td>${this._esc(device.nearest_proxy || "None heard")}` +
-        `${device.nearest_proxy
-          ? `<span class="sub">${Number.isFinite(distance)
-              ? `${distance.toFixed(1)} ft` : "distance unknown"}</span>`
-          : ""}</td>` +
-        `<td${seen.seenMs
-          ? ` title="${this._esc(new Date(seen.seenMs).toLocaleString())}"`
-          : ""}>${this._esc(seen.text)}` +
-        `${seen.age == null
-          ? '<span class="sub">last seen unknown</span>' : ""}</td>` +
-        `<td${heardTitle ? ` title="${this._esc(heardTitle)}"` : ""}>` +
-        `${heard == null || !Number.isFinite(heard) ? "-" : heard}</td>` +
-        `<td>${this._esc(device.guidance || "-")}${ring}</td></tr>`;
+        `${tracker || verification ? `<span class="sub">${this._esc([tracker, verification].filter(Boolean).join(" / "))}</span>` : ""}</td></tr>` +
+        `<tr><th scope="row">Nearest proxy</th><td>${this._esc(device.nearest_proxy || "None heard")}` +
+        `${device.nearest_proxy ? `<span class="sub">${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "distance unknown"}</span>` : ""}</td></tr>` +
+        `<tr><th scope="row">Last seen</th><td${seen.seenMs ? ` title="${this._esc(new Date(seen.seenMs).toLocaleString())}"` : ""}>${this._esc(seen.text)}` +
+        `${seen.age == null ? '<span class="sub">last seen unknown</span>' : ""}</td></tr>` +
+        `<tr><th scope="row">Proxies heard</th><td${heardTitle ? ` title="${this._esc(heardTitle)}"` : ""}>${heard == null || !Number.isFinite(heard) ? "-" : heard}</td></tr>` +
+        `<tr><th scope="row">Guidance</th><td>${this._esc(device.guidance || "-")}${ring}</td></tr>` +
+        `</tbody></table></td></tr>`;
+      return summary + detail;
     }).join("");
-    return `<div class="table-wrap"><table aria-label="Find devices">` +
-      `<thead><tr><th scope="col">Person</th><th scope="col">Device</th>` +
-      `<th scope="col">Room</th><th scope="col">Floor</th>` +
-      `<th scope="col">Confidence</th><th scope="col">Status</th>` +
-      `<th scope="col">Nearest proxy</th><th scope="col">Last seen</th>` +
-      `<th scope="col">Proxies heard</th><th scope="col">Guidance</th>` +
+    return `<div class="table-wrap"><table class="find-table" aria-label="Find devices">` +
+      `<thead><tr><th scope="col">Device</th>` +
+      `<th scope="col">Signal</th><th scope="col">Location</th>` +
       `</tr></thead><tbody>${rows}</tbody></table></div>`;
   }
 
@@ -1948,7 +1966,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const results = root.getElementById("find-results");
     if (!results) return;
     const signature = JSON.stringify([
-      find.devices, find.query, find.error, find.loaded,
+      find.devices, find.query, find.error, find.loaded, find.expanded,
       Math.floor(Date.now() / 30000),
     ]);
     if (signature === find.signature) return;
