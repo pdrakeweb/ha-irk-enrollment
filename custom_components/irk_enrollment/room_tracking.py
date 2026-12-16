@@ -1315,8 +1315,34 @@ class RoomTracker:
                     ),
                 }
             )
+        # Bermuda keeps distance entities for stale scanner
+        # addresses, so one physical proxy can appear twice.
+        # Collapse by name, keeping the freshest heartbeat. Online
+        # here means "heard a tracked device recently"; a proxy
+        # with no heartbeat may still be scanning (Bermuda scanner
+        # count is the authority for that), so report it unknown,
+        # not offline.
+        by_name: dict[str, dict] = {}
+        for row in proxies:
+            current = by_name.get(row["proxy"])
+            if current is None or (
+                row["heartbeat_age_s"] is not None
+                and (
+                    current["heartbeat_age_s"] is None
+                    or row["heartbeat_age_s"] < current["heartbeat_age_s"]
+                )
+            ):
+                by_name[row["proxy"]] = row
+        deduped = sorted(by_name.values(), key=lambda r: r["proxy"])
+        for row in deduped:
+            row["online_basis"] = "tracked_device_heartbeat"
+            row["heartbeat_state"] = (
+                "online" if row["online"]
+                else "stale" if row["heartbeat_age_s"] is not None
+                else "unknown"
+            )
         return {
-            "proxies": proxies,
+            "proxies": deduped,
             "enabled_entities": len(self.enabled_entities),
             "user_disabled_entities": len(self._user_disabled_entities),
             "shadow": True,

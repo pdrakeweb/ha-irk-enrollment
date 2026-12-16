@@ -14,7 +14,9 @@ from core import (  # noqa: E402
     CaptureError,
     ConsentRecord,
     Watchdog,
+    irk_byte_variants,
     normalize_irk,
+    private_ble_error_summary,
     parse_capture_event,
     redact,
 )
@@ -40,6 +42,22 @@ class TestParseCapture(unittest.TestCase):
     def test_valid_base64(self):
         encoded = base64.b64encode(bytes(range(16))).decode()
         self.assertEqual(normalize_irk(encoded), encoded)
+
+    def test_rejects_all_zero(self):
+        with self.assertRaises(CaptureError):
+            normalize_irk("00" * 16)
+        with self.assertRaises(CaptureError):
+            normalize_irk(base64.b64encode(bytes(16)).decode())
+
+    def test_byte_variants_and_error_summary(self):
+        variants = irk_byte_variants(FAKE_IRK_HEX)
+        self.assertEqual(variants[0], FAKE_IRK_HEX)
+        self.assertEqual(variants[1], bytes.fromhex(FAKE_IRK_HEX)[::-1].hex())
+        summary, retryable = private_ble_error_summary({"irk": "not_found"})
+        self.assertEqual(summary, "irk=not_found")
+        self.assertTrue(retryable)
+        summary, retryable = private_ble_error_summary({"irk": "invalid_irk"})
+        self.assertFalse(retryable)
 
     def test_repr_hides_key(self):
         capture = parse_capture_event({"irk": FAKE_IRK_HEX, "mac": FAKE_MAC})

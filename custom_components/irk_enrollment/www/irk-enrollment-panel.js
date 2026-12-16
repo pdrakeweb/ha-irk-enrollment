@@ -35,6 +35,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     };
     this._seenOutcomeKey = null;
     this._profileTouched = false;
+    this._kindTouched = false;
+    this._setupChecked = {};
     // Setup Wizard draft. Polls never touch this: unsaved edits must
     // survive the 3 s refresh, and re-rendering would drop focus.
     this._setup = {
@@ -253,23 +255,94 @@ class IrkEnrollmentPanel extends HTMLElement {
     return "android-phone";
   }
 
+  _deviceKinds() {
+    return [
+      ["android-phone", "Android phone"],
+      ["iphone", "iPhone / iPad"],
+      ["wearos-watch", "Galaxy / Wear OS watch"],
+      ["apple-watch", "Apple Watch"],
+      ["other", "Other BLE device"],
+    ];
+  }
+
+  _kindLabel(kind) {
+    const found = this._deviceKinds().find(([id]) => id === kind);
+    return found ? found[1] : kind || "-";
+  }
+
+  _profileForKind(kind) {
+    return kind === "android-phone" ? "Keyboard" : "Heart Sensor";
+  }
+
+  // Setup checklist per kind. Native attempt first where evidence
+  // supports it; installs are fallback, never the first step.
+  _setupChecklist(kind) {
+    const nearProxy = "After pairing, wake the device and keep it near " +
+      "a Bluetooth proxy (the capture station is not a proxy) until " +
+      "validation finishes.";
+    if (kind === "wearos-watch") return [
+      "Native attempt first: on the watch, open Settings, Bluetooth, " +
+        "and look for IRK Capture after Start. Some watches show it; " +
+        "Galaxy Watch usually filters BLE sensors out of that list.",
+      "If it does not appear, install Gear Tracker II by LimeGreenV: " +
+        "Play Store on the watch (Wi-Fi or LTE), or Play Store on the " +
+        "phone and choose the watch as the install device.",
+      "Open Gear Tracker II on the watch and allow Bluetooth / nearby " +
+        "devices permission if asked. Do not use Samsung Health " +
+        "Accessories on the phone: that bonds the phone, not the watch.",
+      "In Gear Tracker II go to Devices, let it scan, and pair with " +
+        "IRK Capture after Start. Confirm pairing if asked.",
+      "After capture, remove the IRK Capture sensor in Gear Tracker II " +
+        "so the watch advertises freely again.",
+      nearProxy,
+    ];
+    if (kind === "apple-watch") return [
+      "No install needed. On Apple Watch open Settings, Bluetooth.",
+      "After Start, tap IRK Capture under Health Devices and confirm pairing.",
+      "After capture, forget the pairing on the watch.",
+      nearProxy,
+    ];
+    if (kind === "iphone") return [
+      "No install needed. Open Bluetooth settings on the device.",
+      "After Start, pair with IRK Capture and confirm pairing.",
+      "After capture, forget the pairing on the device.",
+      nearProxy,
+    ];
+    if (kind === "android-phone") return [
+      "No install needed. Open Bluetooth settings, Pair new device.",
+      "After Start, tap Logitech K380 and confirm pairing. Showing " +
+        "not connected afterward is normal.",
+      "After capture, forget the pairing on the phone.",
+      nearProxy,
+    ];
+    return [
+      "Check the device manual for how it pairs with a BLE heart-rate " +
+        "sensor or keyboard, and pick that profile below.",
+      "After Start, pair with the advertised name and confirm pairing.",
+      "After capture, forget the pairing on the device.",
+      nearProxy,
+    ];
+  }
+
   // Pairing steps per device kind. Watches filter Bluetooth
   // settings by device type: HID keyboards never appear on either
   // watch OS, and Galaxy Watch also hides BLE sensors there, so
   // Android watches pair through the Gear Tracker II app instead.
-  _pairingInstructions(device, profile) {
-    const kind = this._deviceKind(device);
+  _pairingInstructions(device, profile, kindOverride) {
+    const kind = kindOverride || this._deviceKind(device);
     if (profile === "Keyboard" && kind.endsWith("watch")) {
       return "Warning: watches do not show HID keyboards in " +
         "Bluetooth settings. Switch the profile to Heart Sensor " +
         "for a watch.";
     }
-    if (kind === "android-watch") {
-      return "On the watch, do not use Bluetooth settings: Galaxy " +
-        "Watch filters BLE sensors out of that list. Open the " +
-        "Gear Tracker II app on the watch, go to Devices, scan, " +
-        "and pair with IRK Capture. Confirm pairing if asked, " +
-        "then remove the sensor in Gear Tracker II after capture.";
+    if (kind === "android-watch" || kind === "wearos-watch") {
+      return "Native attempt first: watch Settings, Bluetooth, look " +
+        "for IRK Capture. Galaxy Watch usually filters BLE sensors " +
+        "out of that list; if absent, open Gear Tracker II on the " +
+        "watch, go to Devices, scan, and pair with IRK Capture. " +
+        "Confirm pairing if asked, then remove the sensor in Gear " +
+        "Tracker II after capture and keep the watch awake near a " +
+        "Bluetooth proxy until validation finishes.";
     }
     if (kind === "apple-watch") {
       return "On Apple Watch, open Settings, Bluetooth, and under " +
@@ -818,6 +891,16 @@ class IrkEnrollmentPanel extends HTMLElement {
           <input id="person" type="text" maxlength="80" autocomplete="off"
             list="person-options" placeholder="Search people or type a name">
           <datalist id="person-options"></datalist>
+          <label for="device-kind">Device kind</label>
+          <select id="device-kind">
+            <option value="">Choose device kind</option>
+            <option value="android-phone">Android phone</option>
+            <option value="iphone">iPhone / iPad</option>
+            <option value="wearos-watch">Galaxy / Wear OS watch</option>
+            <option value="apple-watch">Apple Watch</option>
+            <option value="other">Other BLE device</option>
+          </select>
+          <div id="setup-checklist"></div>
           <label for="device">Device</label>
           <input id="device" type="text" maxlength="80" autocomplete="off"
             list="device-options" placeholder="Search phones/watches or type a label">
@@ -836,6 +919,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         <div id="page-2" hidden>
           <table>
             <tr><th>Person</th><td id="sum-person">-</td></tr>
+            <tr><th>Device kind</th><td id="sum-kind">-</td></tr>
             <tr><th>Device</th><td id="sum-device">-</td></tr>
             <tr><th>Profile</th><td id="sum-profile">-</td></tr>
             <tr><th>Pairs as</th><td id="sum-advertised">-</td></tr>
@@ -846,7 +930,11 @@ class IrkEnrollmentPanel extends HTMLElement {
             <label for="consent" id="consent-label" style="margin:0">The device owner agreed to this enrollment.</label>
           </div>
           <p class="hint" id="consent-scope"></p>
-          <p class="hint">Start stays disabled until consent is checked.</p>
+          <div class="consent">
+            <input id="setup-skip" type="checkbox">
+            <label for="setup-skip" style="margin:0">Skip setup checklist (pairing may fail if the device is not ready)</label>
+          </div>
+          <p class="hint">Start stays disabled until consent is checked. It also needs the setup checklist done or explicitly skipped.</p>
           <button class="secondary" id="back-2">Back</button>
           <button class="primary" id="start">Start ceremony</button>
         </div>
@@ -953,8 +1041,16 @@ class IrkEnrollmentPanel extends HTMLElement {
     } catch (err) { /* landing view stands */ }
     const onFormInput = () => {
       const device = root.getElementById("device").value;
+      if (!this._kindTouched && device) {
+        const inferred = this._deviceKind(device);
+        root.getElementById("device-kind").value =
+          inferred === "android-watch" ? "wearos-watch"
+          : inferred === "apple" ? "iphone" : inferred;
+      }
       if (!this._profileTouched) {
-        root.getElementById("profile").value = this._suggestProfile(device);
+        const kind = root.getElementById("device-kind").value;
+        root.getElementById("profile").value = kind
+          ? this._profileForKind(kind) : this._suggestProfile(device);
       }
       this._update();
     };
@@ -965,6 +1061,15 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._update();
     });
     root.getElementById("consent").addEventListener("change", () => this._update());
+    root.getElementById("setup-skip").addEventListener("change", () => this._update());
+    root.getElementById("device-kind").addEventListener("change", () => {
+      this._kindTouched = true;
+      const kind = root.getElementById("device-kind").value;
+      if (kind && !this._profileTouched) {
+        root.getElementById("profile").value = this._profileForKind(kind);
+      }
+      this._update();
+    });
     root.getElementById("next-1").addEventListener("click", () => {
       this._step = 2;
       this._update();
@@ -3824,22 +3929,54 @@ class IrkEnrollmentPanel extends HTMLElement {
     const consentEl = root.getElementById("consent");
     const advertised =
       profile === "Heart Sensor" ? "IRK Capture" : "Logitech K380";
+    const kind = root.getElementById("device-kind").value;
+    const checklistEl = root.getElementById("setup-checklist");
+    if (checklistEl) {
+      const items = kind ? this._setupChecklist(kind) : [];
+      const html = items.length
+        ? "<p class=\"hint\">Setup checklist for " +
+          this._esc(this._kindLabel(kind)) + ":</p>" +
+          items.map((item, index) => {
+            const key = kind + ":" + index;
+            const checked = this._setupChecked[key] ? " checked" : "";
+            return "<div class=\"consent\"><input type=\"checkbox\" " +
+              "data-setup-check=\"" + this._esc(key) + "\"" + checked +
+              "><label style=\"margin:0\">" + this._esc(item) +
+              "</label></div>";
+          }).join("")
+        : "";
+      if (checklistEl.innerHTML !== html) {
+        checklistEl.innerHTML = html;
+        checklistEl.querySelectorAll("[data-setup-check]").forEach((box) => {
+          box.addEventListener("change", () => {
+            this._setupChecked[box.dataset.setupCheck] = box.checked;
+            this._update();
+          });
+        });
+      }
+    }
+    const setupItems = kind ? this._setupChecklist(kind) : [];
+    const setupDone = kind && setupItems.every(
+      (_, index) => this._setupChecked[kind + ":" + index]);
+    const setupSkip = root.getElementById("setup-skip");
     setText(
       "profile-hint",
       device
         ? `Suggested for this device: ${this._suggestProfile(device)}. ` +
             `Station will advertise as ${advertised}. ` +
-            this._pairingInstructions(device, profile)
+            this._pairingInstructions(device, profile, kind || undefined)
         : ""
     );
     root.getElementById("next-1").disabled =
-      !(person && device && profile) || active || this._busy;
+      !(person && device && profile && kind) || active || this._busy;
     setText("sum-person", person || "-");
+    setText("sum-kind", this._kindLabel(kind));
     setText("sum-device", device || "-");
     setText("sum-profile", profile);
     setText("sum-advertised", advertised);
     root.getElementById("start").disabled =
-      active || this._busy || !(consentEl && consentEl.checked);
+      active || this._busy || !(consentEl && consentEl.checked) ||
+      !(setupDone || (setupSkip && setupSkip.checked));
     root.getElementById("stop").disabled = !active || this._busy;
     // Wait page.
     const waiting = s.ceremony_state === "waiting_for_station";
@@ -3876,6 +4013,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     ];
     const failed =
       retryOutcomes.includes(outcome) ||
+      outcome.startsWith("private_ble_validation_failed") ||
       (outcome.startsWith("private_ble_abort_") &&
         outcome !== "private_ble_abort_already_configured");
     setText(
@@ -3926,7 +4064,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     );
     setText(
       "verify-guidance",
-      failed
+      outcome.startsWith("private_ble_validation_failed")
+        ? "Private BLE could not validate the capture. Wake the " +
+            "device, remove the sensor from Gear Tracker II if used, " +
+            "keep it near a Bluetooth proxy, forget any partial " +
+            "pairing, then capture again."
+        : failed
         ? "Check station power and Wi-Fi, forget any partial pairing " +
             "on the device, then capture again."
         : s.bermuda_sensors_present

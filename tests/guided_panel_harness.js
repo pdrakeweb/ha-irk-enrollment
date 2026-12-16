@@ -232,4 +232,16 @@ assert.strictEqual(panel._suggestProfile("Galaxy Watch Ultra"),
 assert.strictEqual(panel._suggestProfile("Apple Watch"),
   "Heart Sensor");
 
+// Device-kind setup checklists: native attempt first for Wear OS.
+const wear = panel._setupChecklist("wearos-watch").join(" ");
+assert(wear.indexOf("Native attempt first") < wear.indexOf("Gear Tracker II"));
+assert(wear.includes("LimeGreenV"));
+assert(wear.includes("bonds the phone, not the watch"));
+assert(panel._setupChecklist("apple-watch").join(" ").includes("No install"));
+assert(panel._setupChecklist("android-phone").join(" ").includes("Logitech K380"));
+assert.strictEqual(panel._profileForKind("wearos-watch"), "Heart Sensor");
+assert.strictEqual(panel._profileForKind("android-phone"), "Keyboard");
+assert(panel._pairingInstructions("", "Heart Sensor", "wearos-watch")
+  .includes("Native attempt first"));
+
 console.log("guided panel harness ok");

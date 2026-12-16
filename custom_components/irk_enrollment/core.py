@@ -77,6 +77,8 @@ def normalize_irk(value: object) -> str:
         raise CaptureError("irk missing or not a string")
     text = value.strip()
     if _HEX_RE.match(text):
+        if set(text) == {"0"}:
+            raise CaptureError("irk is all zero (no identity key distributed)")
         return text.lower()
     try:
         decoded = base64.b64decode(text, validate=True)
@@ -84,7 +86,56 @@ def normalize_irk(value: object) -> str:
         raise CaptureError("irk is neither 32-char hex nor valid base64") from None
     if len(decoded) != 16:
         raise CaptureError("irk does not decode to 16 bytes")
+    if not any(decoded):
+        raise CaptureError("irk is all zero (no identity key distributed)")
     return text
+
+
+def irk_byte_variants(value: str) -> list[str]:
+    """Captured form first, byte-reversed hex second.
+
+    Some stacks report identity keys little-endian. The reversed
+    form is only ever offered to Private BLE validation, which
+    accepts it only if it resolves a device Home Assistant can
+    currently see, so trying it cannot enroll the wrong device.
+    """
+    variants = [value]
+    try:
+        raw = bytes.fromhex(value) if _HEX_RE.match(value) else base64.b64decode(value, validate=True)
+    except (ValueError, binascii.Error):
+        return variants
+    if len(raw) == 16:
+        reversed_hex = raw[::-1].hex()
+        if reversed_hex not in variants:
+            variants.append(reversed_hex)
+    return variants
+
+
+def private_ble_error_summary(errors: object) -> tuple[str, bool]:
+    """Return (safe field=code summary, retryable) for flow errors.
+
+    Private BLE validates by checking the device is currently
+    broadcasting a resolvable address in range. A not-visible
+    failure is transient (wake the device, move near a proxy);
+    a format failure is not. Codes are safe to surface; values
+    are never key material.
+    """
+    if not isinstance(errors, dict) or not errors:
+        return "unknown error", True
+    parts = []
+    retryable = False
+    for field, code in sorted(errors.items()):
+        code_text = str(code)
+        parts.append(f"{field}={code_text}")
+        lowered = code_text.lower()
+        if any(token in lowered for token in (
+            "not_found", "no_match", "not_visible", "not_seen",
+            "unknown", "unavailable",
+        )):
+            retryable = True
+        if any(token in lowered for token in ("invalid", "format", "required")):
+            retryable = False
+    return ", ".join(parts), retryable
 
 
 def parse_capture_event(data: object) -> Capture:
@@ -435,7 +486,7 @@ def wizard_stage(
         return "wait"
     if outcome_is_new and last_outcome:
         if last_outcome in RETRY_OUTCOMES or last_outcome.startswith(
-            "private_ble_abort_"
+            ("private_ble_abort_", "private_ble_validation_failed")
         ):
             # already_configured abort means the device is enrolled.
             if last_outcome == "private_ble_abort_already_configured":

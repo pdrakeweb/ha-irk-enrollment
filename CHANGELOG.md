@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.11.0 — 2026-12-16
+
+- Enrollment wizard asks device kind first (Android phone,
+  iPhone/iPad, Galaxy/Wear OS watch, Apple Watch, other) and shows
+  a setup checklist for that kind before Start. Galaxy/Wear OS
+  presents the native Bluetooth-settings attempt first, then Gear
+  Tracker II install/pairing fallback with exact steps. Start
+  needs consent plus checklist done or explicitly skipped.
+- Private BLE validation: all-zero keys rejected; flow error codes
+  recorded in the outcome; not-visible failures retry for up to
+  2 minutes with a wake/move-near-proxy notification; a
+  byte-reversed key form is tried once, validation-gated.
+- Proxy health collapses duplicate stale scanner records by name
+  and labels heartbeat state unknown instead of offline when no
+  tracked device has been heard.
+- Watch enrollment paths documented in docs/watch-enrollment.md,
+  including native Samsung alternatives and Classic/CTKD as
+  experimental only.
+
 ## 0.10.1 — 2026-12-16
 
 - Panel tabs moved out of the header card into a dashboard-style

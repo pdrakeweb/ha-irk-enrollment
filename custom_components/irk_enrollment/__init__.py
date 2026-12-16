@@ -61,6 +61,8 @@ from .core import (
     ConsentRecord,
     Watchdog,
     derive_ceremony_state,
+    irk_byte_variants,
+    private_ble_error_summary,
     enrollment_rows,
     location_rows,
     parse_capture_event,
@@ -607,44 +609,85 @@ class EnrollmentManager:
         self.last_outcome = outcome
 
     async def _async_create_private_ble(self, irk: str) -> str:
-        """Drive the Private BLE Device config flow with the IRK in memory."""
-        result = await self.hass.config_entries.flow.async_init(
-            PRIVATE_BLE_DOMAIN,
-            context={"source": "user"},
-            data={"irk": irk},
-        )
-        result_type = result.get("type")
-        # FlowResultType is a StrEnum in current HA; compare by value.
-        if str(result_type) in ("create_entry", "FlowResultType.CREATE_ENTRY"):
-            bermuda_note = (
-                "Bermuda tracks Private BLE devices automatically; check "
-                "that area/distance sensors appear for the device."
-                if self.hass.config_entries.async_entries(BERMUDA_DOMAIN)
-                else "Install Bermuda and it will track this device "
-                "automatically."
+        """Drive the Private BLE Device config flow with the IRK in memory.
+
+        Private BLE validates by seeing the device broadcast a
+        resolvable address in range of a Bluetooth proxy. Watches
+        advertise infrequently and may be connected to a pairing
+        app, so a not-visible failure is retried for a bounded
+        window while the owner wakes the device and moves near a
+        proxy. A byte-reversed form is tried once, validation
+        gated. Key material stays in memory only.
+        """
+        variants = irk_byte_variants(irk)
+        deadline = time.monotonic() + 120
+        attempt = 0
+        last_summary = "unknown error"
+        notified = False
+        while True:
+            attempt += 1
+            # Original form mostly; reversed form on attempt 4.
+            candidate = variants[1] if attempt == 4 and len(variants) > 1 else variants[0]
+            result = await self.hass.config_entries.flow.async_init(
+                PRIVATE_BLE_DOMAIN,
+                context={"source": "user"},
+                data={"irk": candidate},
             )
-            self._notify(
-                "IRK Enrollment",
-                "Private BLE Device entry created. Forget the pairing on "
-                f"the device. {bermuda_note}",
-            )
-            return "enrolled"
-        if str(result_type) in ("abort", "FlowResultType.ABORT"):
-            reason = result.get("reason", "unknown")
-            self._notify(
-                "IRK Enrollment",
-                f"Private BLE Device flow stopped: {reason}. If the "
-                "device is already enrolled, no action is needed.",
-            )
-            return f"private_ble_abort_{reason}"
-        errors = result.get("errors") or {}
+            result_type = str(result.get("type"))
+            if result_type in ("create_entry", "FlowResultType.CREATE_ENTRY"):
+                bermuda_note = (
+                    "Bermuda tracks Private BLE devices automatically; check "
+                    "that area/distance sensors appear for the device."
+                    if self.hass.config_entries.async_entries(BERMUDA_DOMAIN)
+                    else "Install Bermuda and it will track this device "
+                    "automatically."
+                )
+                self._notify(
+                    "IRK Enrollment",
+                    "Private BLE Device entry created. Forget the pairing on "
+                    f"the device. {bermuda_note}",
+                )
+                return "enrolled"
+            if result_type in ("abort", "FlowResultType.ABORT"):
+                reason = result.get("reason", "unknown")
+                self._notify(
+                    "IRK Enrollment",
+                    f"Private BLE Device flow stopped: {reason}. If the "
+                    "device is already enrolled, no action is needed.",
+                )
+                return f"private_ble_abort_{reason}"
+            summary, retryable = private_ble_error_summary(result.get("errors"))
+            last_summary = summary
+            flow_id = result.get("flow_id")
+            abort = getattr(self.hass.config_entries.flow, "async_abort", None)
+            if flow_id and abort is not None:
+                try:
+                    abort(flow_id)
+                except Exception:  # noqa: BLE001 - cleanup only
+                    pass
+            if not retryable or time.monotonic() >= deadline:
+                break
+            if not notified:
+                notified = True
+                self._notify(
+                    "IRK Enrollment",
+                    "Capture received. Private BLE cannot see the device "
+                    f"broadcasting yet ({summary}). Wake the device, remove "
+                    "the sensor from any pairing app (for example Gear "
+                    "Tracker II), and move near a Bluetooth proxy. "
+                    "Retrying for up to 2 minutes.",
+                )
+            await asyncio.sleep(10)
         self._notify(
             "IRK Enrollment",
             "Private BLE Device could not validate the capture "
-            f"({', '.join(errors) or 'unknown error'}). Keep the device "
-            "awake and near a Bluetooth proxy, then capture again.",
+            f"({last_summary}). This usually means Home Assistant cannot "
+            "see the device broadcasting a resolvable address: wake it, "
+            "remove the sensor from Gear Tracker II if used, move near a "
+            "Bluetooth proxy (the capture station is not a proxy), then "
+            "capture again.",
         )
-        return "private_ble_validation_failed"
+        return f"private_ble_validation_failed:{last_summary}"
 
 
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:

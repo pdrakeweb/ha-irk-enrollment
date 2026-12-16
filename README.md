@@ -14,7 +14,7 @@ hand, and records consent and outcome without storing the key.
 | `custom_components/irk_enrollment/` | HACS integration: admin panel (device locations, calibration, guided calibration/transitions, Setup Wizard, enrollments, enrollment wizard), ceremony + room-triangulation services, capture handling, advertising watchdog, consent records |
 | `esphome/atom-lite-irk-capture.yaml` | Capture station firmware config, M5Stack ATOM Lite |
 | `esphome/atoms3-lite-irk-capture.yaml` | Capture station firmware config, M5Stack AtomS3 Lite |
-| `blueprints/automation/irk_enrollment/` | 6 shadow-mode automation blueprints (notify/log/helper only). HACS does not install blueprints; copy into HA config — see `docs/automation-examples.md` §4 |
+| `blueprints/automation/irk_enrollment/` | 6 shadow-mode automation blueprints (notify/log/helper only). HACS does not install blueprints; copy into HA config — see `docs/watch-enrollment.md, docs/automation-examples.md` §4 |
 | `docs/ceremony.md` | Enrollment ceremony and consent script |
 | `docs/security-model.md` | Security model and residual recorder risk |
 | `docs/automation-examples.md` | Shadow sensor/event/service contract, automation examples, blueprint import |
