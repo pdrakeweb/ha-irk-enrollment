@@ -1,3 +1,16 @@
+## 0.16.2 — 2026-12-16
+
+- Preserve floor-corrected distance metadata through panel payload
+  sanitization so Find Devices/Locations detail tables show the
+  corrected cross-floor distance, not only the raw debounced value.
+
+## v0.16.1
+
+- Fix Diagram/Details device-detail tabs doing nothing (device key contains `|`; tab parsing now splits on last separator).
+- Mobile device detail containment: stacked signal bars with visible RSSI/distance labels, 2-column KPI blocks, no horizontal overflow, compact instrument table.
+- Weak classifier reads Location uncertain / last confirmed instead of presenting last confirmed room as current.
+- Adjustment profiles are their own Setup section.
+
 # Changelog
 
 ## 0.16.0 — 2026-12-16

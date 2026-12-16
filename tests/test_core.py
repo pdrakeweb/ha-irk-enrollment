@@ -16,6 +16,7 @@ from core import (  # noqa: E402
     Watchdog,
     irk_byte_variants,
     normalize_irk,
+    location_rows,
     private_ble_error_summary,
     parse_capture_event,
     redact,
@@ -127,3 +128,41 @@ class TestWatchdog(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFloorCorrectedPayload(unittest.TestCase):
+    def test_location_rows_preserve_floor_correction(self):
+        rows = location_rows([
+            {
+                "person_label": "Peter",
+                "device_label": "Pixel",
+                "area": "Upstairs",
+                "debounced_distances": [{
+                    "proxy": "Ble Proxy Tablet",
+                    "distance_ft": 10.0,
+                    "raw_distance_ft": 4.0,
+                    "proxy_floor_id": "first_floor",
+                    "distance_floor_id": "second_floor",
+                    "vertical_attenuation_db": 12.0,
+                    "mac": FAKE_MAC,
+                }],
+                "device_detection": [{
+                    "proxy": "Ble Proxy Tablet",
+                    "proxy_id": "proxy_tablet",
+                    "detection": "heard",
+                    "distance_available": True,
+                    "raw_ft": 4.0,
+                    "debounced_ft": 4.0,
+                    "floor_corrected_ft": 10.0,
+                    "proxy_floor_id": "first_floor",
+                    "distance_floor_id": "second_floor",
+                    "vertical_attenuation_db": 12.0,
+                    "mac": FAKE_MAC,
+                }],
+            }
+        ])
+        self.assertEqual(rows[0]["debounced_distances"][0]["distance_ft"], 10.0)
+        self.assertEqual(rows[0]["debounced_distances"][0]["raw_distance_ft"], 4.0)
+        self.assertEqual(rows[0]["device_detection"][0]["floor_corrected_ft"], 10.0)
+        self.assertEqual(rows[0]["device_detection"][0]["vertical_attenuation_db"], 12.0)
+        self.assertNotIn(FAKE_MAC, str(rows))

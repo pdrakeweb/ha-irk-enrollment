@@ -570,6 +570,16 @@ def _clean_device_detection(value: object) -> list[dict]:
                 ),
                 "raw_ft": _clean_float(item.get("raw_ft"), 1),
                 "debounced_ft": _clean_float(item.get("debounced_ft"), 1),
+                "floor_corrected_ft": _clean_float(
+                    item.get("floor_corrected_ft"), 1
+                ),
+                "proxy_floor_id": _clean_str(item.get("proxy_floor_id")),
+                "distance_floor_id": _clean_str(
+                    item.get("distance_floor_id")
+                ),
+                "vertical_attenuation_db": _clean_float(
+                    item.get("vertical_attenuation_db"), 1
+                ),
                 "confidence": _clean_float(item.get("confidence"), 3),
                 "last_detected_age_s": _clean_float(
                     item.get("last_detected_age_s"), 1
@@ -843,8 +853,9 @@ def apply_tracking_verification(
 def _debounced_rows(value: object) -> list[dict]:
     """Shape per-proxy debounced distances for the panel.
 
-    Input: list of {"proxy": name, "distance_ft": float}. Names and
-    rounded distances only; proxy addresses never reach the panel.
+    Input: list of {"proxy": name, "distance_ft": float}. Names,
+    rounded distances, and floor-correction metadata only; proxy
+    addresses never reach the panel.
     """
     if not isinstance(value, list):
         return []
@@ -859,7 +870,20 @@ def _debounced_rows(value: object) -> list[dict]:
         if not isinstance(feet, (int, float)) or isinstance(feet, bool):
             continue
         rows.append(
-            {"proxy": proxy[:MAX_LABEL_LENGTH], "distance_ft": round(float(feet), 1)}
+            {
+                "proxy": proxy[:MAX_LABEL_LENGTH],
+                "distance_ft": round(float(feet), 1),
+                "raw_distance_ft": _clean_float(
+                    item.get("raw_distance_ft"), 1
+                ),
+                "proxy_floor_id": _clean_str(item.get("proxy_floor_id")),
+                "distance_floor_id": _clean_str(
+                    item.get("distance_floor_id")
+                ),
+                "vertical_attenuation_db": _clean_float(
+                    item.get("vertical_attenuation_db"), 1
+                ),
+            }
         )
     rows.sort(key=lambda r: r["distance_ft"])
     return rows

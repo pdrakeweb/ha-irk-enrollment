@@ -65,3 +65,22 @@ assert(html.includes("Distance by proxy"));
 assert(!html.includes("dBm"));
 assert(html.includes('data-signal-pct="76.1"')); // 3 ft log scale
 console.log("device detail panel harness ok");
+// Tab value embeds device key containing |; click must parse last segment.
+global.CSS = { escape: (v) => v };
+let rerendered = 0;
+const container = { querySelector: () => null };
+assert(panel._setDeviceDetailTab("Peter|Pixel 10 Pro|diagram", container,
+  () => { rerendered += 1; }));
+assert.strictEqual(panel._deviceDetailTabs["Peter|Pixel 10 Pro"], "diagram");
+assert.strictEqual(rerendered, 1);
+html = panel._deviceDetailHtml(device, 0);
+assert(html.includes("Schematic room grouping"));
+// Weak classifier: last confirmed is not current location.
+const weak = { ...device, confirmed_room: "Upstairs Bedroom",
+  classifier_room: "Upstairs Bedroom", classifier_confidence: 0.055,
+  status: "unknown", bermuda_area: "Office" };
+panel._deviceDetailTabs["Peter|Pixel 10 Pro"] = "signal";
+html = panel._deviceDetailHtml(weak, 0);
+assert(html.includes("Location uncertain"));
+assert(html.includes("last confirmed, current uncertain"));
+console.log("tab click + uncertain location ok");

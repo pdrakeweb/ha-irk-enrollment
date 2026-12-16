@@ -570,7 +570,10 @@ class IrkEnrollmentPanel extends HTMLElement {
 
 
   _setDeviceDetailTab(value, container, rerender) {
-    const [key, tab] = String(value || "").split("|");
+    const raw = String(value || "");
+    const cut = raw.lastIndexOf("|");
+    const key = cut < 0 ? "" : raw.slice(0, cut);
+    const tab = cut < 0 ? "" : raw.slice(cut + 1);
     if (!key || !["signal", "diagram", "details"].includes(tab)) return false;
     this._deviceDetailTabs[key] = tab;
     rerender();
@@ -586,8 +589,10 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (!current) return;
     const tabs = [...container.querySelectorAll(
       "[data-device-detail-tab]")].filter((el) =>
-      el.dataset.deviceDetailTab.split("|")[0] ===
-        current.dataset.deviceDetailTab.split("|")[0]);
+      el.dataset.deviceDetailTab.slice(0,
+        el.dataset.deviceDetailTab.lastIndexOf("|")) ===
+        current.dataset.deviceDetailTab.slice(0,
+          current.dataset.deviceDetailTab.lastIndexOf("|")));
     const index = tabs.indexOf(current);
     let next = null;
     if (event.key === "ArrowRight") next = tabs[(index + 1) % tabs.length];
@@ -843,7 +848,41 @@ class IrkEnrollmentPanel extends HTMLElement {
           background: var(--card-background-color); }
         .instrument-gauge .gv { font-size: 30px; font-weight: 750;
           font-variant-numeric: tabular-nums; }
+        .device-detail, .signal-chart, .signal-row, .signal-kpis,
+        .room-diagram, .instrument-grid { min-width: 0; max-width: 100%;
+          box-sizing: border-box; }
+        .device-detail-title, .device-detail-sub, .signal-kpi .v,
+        .signal-val { overflow-wrap: anywhere; }
+        .find-table { table-layout: fixed; }
+        .find-table td, .find-table th { min-width: 0;
+          overflow-wrap: anywhere; }
+        .setup-section { border: 1px solid var(--divider-color);
+          border-radius: 10px; padding: 12px; margin: 12px 0;
+          background: var(--secondary-background-color); }
+        .setup-section h3 { margin-top: 0; }
         @media (max-width: 620px) {
+          .content { padding: 8px; }
+          .card { padding: 10px; box-sizing: border-box; }
+          .device-detail-title { font-size: 24px; }
+          .signal-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+          .signal-kpi { padding: 8px; min-width: 0; }
+          .signal-kpi .v { font-size: 18px; }
+          .signal-row { grid-template-columns: minmax(0, 1fr) auto;
+            grid-template-areas: "who val" "track track"; gap: 4px 8px; }
+          .signal-who { grid-area: who; }
+          .signal-val { grid-area: val; }
+          .signal-track { grid-area: track; width: 100%; }
+          .signal-axis { grid-template-columns: 1fr; }
+          .signal-axis > div:first-child, .signal-axis > div:last-child {
+            display: none; }
+          .instrument-table th:nth-child(4),
+          .instrument-table td:nth-child(4),
+          .instrument-table th:nth-child(6),
+          .instrument-table td:nth-child(6),
+          .instrument-table th:nth-child(8),
+          .instrument-table td:nth-child(8) { display: none; }
+          .room-section .find-table > tbody > tr:not(.find-detail)
+            > td:first-child { white-space: normal; }
           /* Proxy Health: primary separate signals fit the phone;
              diagnostics columns return on wider screens. */
           .table-wrap table.proxy-table { min-width: 0; font-size: 12px; }
@@ -2193,6 +2232,18 @@ class IrkEnrollmentPanel extends HTMLElement {
   }
 
   _deviceRoom(device) {
+    const pct = device.classifier_confidence == null ||
+        device.classifier_confidence === ""
+      ? null : this._pct(device.classifier_confidence);
+    const weak = device.status === "unknown" ||
+      device.status === "between" ||
+      device.classifier_status === "unknown" ||
+      device.classifier_status === "between" ||
+      (pct != null && pct < 50);
+    if (device.confirmed_room && weak) {
+      return { room: device.confirmed_room,
+        source: "last confirmed, current uncertain" };
+    }
     if (device.confirmed_room) {
       return { room: device.confirmed_room, source: "confirmed" };
     }
@@ -2368,7 +2419,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       readout(ratio, "#2 distance / nearest") +
       readout(`${loc.calibration_windows || 0}`, "Calibration signal samples") +
       `</div></div>` +
-      `<div class="table-wrap"><table class="find-table" aria-label="Instrument proxy detail"><thead><tr>` +
+      `<div class="table-wrap"><table class="find-table instrument-table" aria-label="Instrument proxy detail"><thead><tr>` +
       `<th>#</th><th>Proxy</th><th>RSSI</th><th>Delta dB</th><th>Est ft</th><th>Raw ft</th><th>Last detected</th><th>Detection</th>` +
       `</tr></thead><tbody>${rows}</tbody></table></div>` +
       detail.extraHtml;
@@ -2450,9 +2501,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     };
     const name = [loc.person_label, loc.device_label]
       .filter(Boolean).join(" / ") || "Device";
+    const uncertain = source.includes("uncertain");
     const title = room === "Unknown"
       ? `${this._esc(name)} · <span class="room">Location unknown</span>`
-      : `${this._esc(name)} · In the <span class="room">${this._esc(room)}</span>`;
+      : uncertain
+        ? `${this._esc(name)} · <span class="room">Location uncertain</span>`
+        : `${this._esc(name)} · In the <span class="room">${this._esc(room)}</span>`;
     const tabs = [["signal", "Signal"], ["diagram", "Diagram"],
       ["details", "Details"]].map(([id, label]) =>
       `<button role="tab" data-device-detail-tab="${this._esc(key)}|${id}" ` +
@@ -5457,7 +5511,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<td><button class="secondary" data-action="profile-remove" ` +
         `data-index="${i}" aria-label="Remove profile ${this._esc(profile.name)}">Remove</button></td></tr>`).join("");
       const profilesHtml =
-        `<h3>Device-type RSSI adjustment profiles</h3>` +
+        `<section class="setup-section" aria-labelledby="adjustment-profiles-heading"><h3 id="adjustment-profiles-heading">Adjustment profiles</h3>` +
         `<p class="hint">Horizontal offset is added to RSSI in Bermuda. ` +
         `Vertical attenuation applies only cross-floor in IRK distance ` +
         `and room scoring; positive increases cross-floor distance. ` +
@@ -5466,7 +5520,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           profileRows ||
           '<tr><td colspan="5">No profiles yet.</td></tr>'}</table></div>` +
         `<div><button class="secondary" data-action="profile-add-atom">` +
-        `Add ATOM profile</button></div>`;
+        `Add ATOM profile</button></div></section>`;
       const placed = s.proxies.filter(
         (p) => this._proxyPlacementState(p) === "Placed").length;
       const online = s.proxies.filter((p) => p.online === true).length;
