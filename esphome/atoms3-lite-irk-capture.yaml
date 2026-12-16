@@ -1,0 +1,53 @@
+# IRK capture station - M5Stack AtomS3 Lite (ESP32-S3FN8, 8 MB flash)
+# Dedicated capture spare. This firmware can NOT act as a Bluetooth proxy.
+# Package pinned: DerekSeaman/irk-capture v1.7.12 (ESPHome 2026.9.0+).
+# Secrets live in secrets.yaml next to this file - see secrets.example.yaml.
+# Advertising starts OFF. The IRK Enrollment integration turns it on
+# only during an enrollment ceremony.
+
+substitutions:
+  irk_component_ref: v1.7.12
+
+esphome:
+  name: irk-capture
+  friendly_name: IRK Capture
+
+esp32:
+  variant: esp32s3
+  flash_size: 8MB
+  framework:
+    type: esp-idf
+
+logger:
+
+api:
+  encryption:
+    key: !secret irk_capture_api_key
+
+ota:
+  - platform: esphome
+    password: !secret irk_capture_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "IRK Capture Fallback"
+    password: !secret irk_capture_ap_password
+
+captive_portal:
+
+# Profile is selected in HA via the "BLE Profile" select:
+#   Heart Sensor = Apple devices and Android watches (advertises "IRK Capture")
+#   Keyboard     = Android phones (advertises "Logitech K380")
+# Changing profile reboots the device.
+irk_capture:
+  id: irk
+  start_on_boot: false
+
+packages:
+  device:
+    url: https://github.com/DerekSeaman/irk-capture
+    ref: v1.7.12
+    file: ESPHome Devices/irk-capture-base.yaml
+    refresh: never

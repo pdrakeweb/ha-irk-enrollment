@@ -1,0 +1,19 @@
+{
+  "codeowners": [
+    "@pdrakeweb"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "panel_custom",
+    "websocket_api"
+  ],
+  "documentation": "https://github.com/pdrakeweb/ha-irk-enrollment",
+  "domain": "irk_enrollment",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/pdrakeweb/ha-irk-enrollment/issues",
+  "name": "IRK Enrollment",
+  "requirements": [],
+  "version": "0.2.0"
+}

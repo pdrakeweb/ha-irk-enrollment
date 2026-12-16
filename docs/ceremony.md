@@ -1,0 +1,58 @@
+# Enrollment ceremony
+
+## Consent script
+
+Read this to the device owner before starting, and only proceed on a
+clear yes:
+
+> Pairing your device with this station once lets Home Assistant
+> recognize it as it rotates its Bluetooth address. That gives
+> room-level presence in this house through Bermuda. The key is
+> stored in Home Assistant's Private BLE Device integration. Home
+> Assistant admins and backups can recover it. You can revoke at any
+> time by asking for the entry to be deleted; tracking stops
+> immediately, although the key itself stays valid until your device
+> identity rotates, for example with new hardware.
+
+Record: person, device, date, profile, outcome. The integration
+stores this record without the key and without the device address.
+
+## Steps
+
+1. Power the capture station. Confirm BLE Advertising is off.
+2. Open **IRK Enrollment** in the sidebar (admin only), enter person
+   and device labels, pick the profile, tick consent, and press
+   **Start ceremony**.
+   - Heart Sensor: Apple devices, Android watches. Advertises
+     `IRK Capture`.
+   - Keyboard: Android phones. Advertises `Logitech K380`.
+   Changing profile reboots the station. The panel shows "Waiting
+   for station" and turns advertising on when it returns; no manual
+   timing needed. Fallback: call `irk_enrollment.start_ceremony`
+   with person label, device label, profile, and
+   `consent_confirmed: true`.
+3. Owner opens Bluetooth settings, taps the advertised name, and
+   confirms pairing. Name missing: toggle Bluetooth off and on.
+   Paired before: forget the old pairing first.
+4. Watch the panel status, or wait for the outcome notification.
+   - Enrolled: Private BLE Device entry created.
+   - Mismatch: forget the pairing and capture again.
+   - Validation failed: keep the device awake near a Bluetooth
+     proxy and capture again. Some Android devices advertise rarely;
+     the Companion app BLE Transmitter at high power / low latency
+     increases advertisement frequency during validation.
+   - Already configured: the device is already enrolled.
+5. Owner forgets the pairing on their device.
+6. Verify Bermuda area and distance sensors for the device. Bermuda
+   tracks Private BLE devices automatically; there is no selection
+   step.
+7. Unplug the station. Advertising also turns itself off after the
+   configured timeout if left on.
+
+## Sacrificial test
+
+Run the ceremony first with your own phone. Verify the Private BLE
+entry resolves near a proxy and Bermuda sensors appear. Then either
+keep it, or delete the Private BLE entry and forget the pairing.
+Do not track the same phone by both Companion iBeacon and IRK
+without a reason.

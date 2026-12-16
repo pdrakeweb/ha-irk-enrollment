@@ -1,0 +1,39 @@
+start_ceremony:
+  name: Start ceremony
+  description: >-
+    Record consent, set the capture profile, and turn BLE advertising on.
+    The device owner then pairs from Bluetooth settings.
+  fields:
+    person_label:
+      name: Person
+      description: Who owns the device.
+      required: true
+      selector:
+        text:
+    device_label:
+      name: Device
+      description: Which device is being enrolled.
+      required: true
+      selector:
+        text:
+    profile:
+      name: Profile
+      description: Heart Sensor for Apple devices and watches, Keyboard for Android phones.
+      required: true
+      selector:
+        select:
+          options:
+            - Heart Sensor
+            - Keyboard
+    consent_confirmed:
+      name: Consent confirmed
+      description: >-
+        The owner agreed to room-level presence tracking in this home,
+        with the IRK held in Private BLE Device.
+      required: true
+      selector:
+        boolean:
+
+stop_ceremony:
+  name: Stop ceremony
+  description: Turn BLE advertising off and close the pending record.

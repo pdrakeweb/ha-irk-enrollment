@@ -1,0 +1,463 @@
+"""IRK Enrollment: consent-based IRK capture ceremony for Bermuda.
+
+Listens for esphome.irk_captured events from an ESP32 capture station,
+creates the Private BLE Device entry from the event payload in memory
+only, and keeps key material out of logs, notifications, storage and
+diagnostics.
+
+Recorder note: a custom integration cannot add recorder exclusions.
+This integration disables the key-bearing ESPHome entities in the
+entity registry (disabled entities produce no state history) and
+purges their recorded history after each capture. The capture event
+itself is recorded by the recorder by default and cannot be purged
+by entity; see README "Security model" for the residual risk and the
+optional configuration.yaml exclusion that removes it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+import voluptuous as vol
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_state_change_event,
+)
+from homeassistant.helpers.storage import Store
+
+from .const import (
+    BERMUDA_DOMAIN,
+    CONF_ADVERTISING_SWITCH,
+    CONF_ADVERTISING_TIMEOUT_MINUTES,
+    CONF_AUTO_CREATE_PRIVATE_BLE,
+    CONF_AUTO_DISABLE_KEY_ENTITIES,
+    CONF_DEVICE_ID,
+    CONF_KEY_ENTITIES,
+    CONF_PROFILE_SELECT,
+    CONF_PURGE_AFTER_CAPTURE,
+    DEFAULT_ADVERTISING_SWITCH,
+    DEFAULT_KEY_ENTITIES,
+    DEFAULT_PROFILE_SELECT,
+    DEFAULT_TIMEOUT_MINUTES,
+    DOMAIN,
+    EVENT_CAPTURED,
+    PRIVATE_BLE_DOMAIN,
+    SERVICE_START_CEREMONY,
+    SERVICE_STOP_CEREMONY,
+    STATION_WAIT_POLL_SECONDS,
+    STATION_WAIT_TIMEOUT_SECONDS,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
+from .core import (
+    CaptureError,
+    ConsentRecord,
+    Watchdog,
+    derive_ceremony_state,
+    enrollment_rows,
+    parse_capture_event,
+    status_payload,
+    validate_start_request,
+)
+from .panel import async_register_panel, async_remove_panel
+from .websocket import async_register_websocket
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _option(entry: ConfigEntry, key: str, default):
+    return entry.options.get(key, entry.data.get(key, default))
+
+
+class EnrollmentManager:
+    """Runtime state for one config entry."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self.records: list[dict] = []
+        self.pending: ConsentRecord | None = None
+        timeout = float(
+            _option(
+                entry, CONF_ADVERTISING_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES
+            )
+        )
+        self.watchdog = Watchdog(timeout_seconds=timeout * 60)
+        self._watchdog_cancel = None
+        self.last_outcome: str | None = None
+        self.waiting_for_station = False
+        self._station_wait_task: asyncio.Task | None = None
+
+    @property
+    def advertising_switch(self) -> str:
+        return _option(
+            self.entry, CONF_ADVERTISING_SWITCH, DEFAULT_ADVERTISING_SWITCH
+        )
+
+    @property
+    def profile_select(self) -> str:
+        return _option(self.entry, CONF_PROFILE_SELECT, DEFAULT_PROFILE_SELECT)
+
+    @property
+    def key_entities(self) -> list[str]:
+        return list(_option(self.entry, CONF_KEY_ENTITIES, DEFAULT_KEY_ENTITIES))
+
+    async def async_load(self) -> None:
+        data = await self.store.async_load()
+        if data and isinstance(data.get("records"), list):
+            self.records = data["records"]
+
+    async def _async_save(self) -> None:
+        await self.store.async_save({"records": self.records})
+
+    def disable_key_entities(self) -> list[str]:
+        """Disable key-bearing entities so they produce no state history."""
+        registry = er.async_get(self.hass)
+        disabled = []
+        for entity_id in self.key_entities:
+            reg_entry = registry.async_get(entity_id)
+            if reg_entry is None or reg_entry.disabled:
+                continue
+            registry.async_update_entity(
+                entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION
+            )
+            disabled.append(entity_id)
+        if disabled:
+            _LOGGER.info(
+                "Disabled %d key-bearing capture entities", len(disabled)
+            )
+        return disabled
+
+    async def async_purge_key_history(self) -> None:
+        """Purge recorded history for key-bearing entities, if recorder runs."""
+        if not self.hass.services.has_service("recorder", "purge_entities"):
+            return
+        await self.hass.services.async_call(
+            "recorder",
+            "purge_entities",
+            {"entity_id": self.key_entities, "keep_days": 0},
+            blocking=False,
+        )
+
+    def _notify(self, title: str, message: str) -> None:
+        self.hass.async_create_task(
+            self.hass.services.async_call(
+                "persistent_notification",
+                "create",
+                {
+                    "title": title,
+                    "message": message,
+                    "notification_id": f"{DOMAIN}_{self.entry.entry_id}",
+                },
+            )
+        )
+
+    async def async_start_ceremony(
+        self, person_label: str, device_label: str, profile: str
+    ) -> None:
+        if self.pending is not None:
+            raise ValueError("a ceremony is already pending")
+        self.pending = ConsentRecord.start(person_label, device_label, profile)
+        current = self.hass.states.get(self.profile_select)
+        profile_changed = current is None or current.state != profile
+        if profile_changed:
+            await self.hass.services.async_call(
+                "select",
+                "select_option",
+                {"entity_id": self.profile_select, "option": profile},
+                blocking=True,
+            )
+            # Profile change reboots the station. Advertising is turned
+            # on by a bounded poll once the switch reports a real state
+            # again; panel status shows waiting_for_station meanwhile.
+            self.waiting_for_station = True
+            self._station_wait_task = self.hass.async_create_task(
+                self._async_enable_advertising_when_ready()
+            )
+        else:
+            await self._async_turn_advertising_on()
+        _LOGGER.info("Ceremony started for %s", device_label)
+
+    async def _async_turn_advertising_on(self) -> None:
+        await self.hass.services.async_call(
+            "switch",
+            "turn_on",
+            {"entity_id": self.advertising_switch},
+            blocking=True,
+        )
+
+    async def _async_enable_advertising_when_ready(self) -> None:
+        """Wait out the profile-change reboot, then enable advertising."""
+        deadline = time.monotonic() + STATION_WAIT_TIMEOUT_SECONDS
+        try:
+            while time.monotonic() < deadline:
+                state = self.hass.states.get(self.advertising_switch)
+                if state is not None and state.state in (STATE_ON, STATE_OFF):
+                    if state.state == STATE_OFF:
+                        await self._async_turn_advertising_on()
+                    self.waiting_for_station = False
+                    return
+                await asyncio.sleep(STATION_WAIT_POLL_SECONDS)
+            _LOGGER.warning(
+                "Capture station did not come back after profile change"
+            )
+            self.waiting_for_station = False
+            self._notify(
+                "IRK Enrollment",
+                "The capture station did not come back after the "
+                "profile change. Check its power and Wi-Fi, then start "
+                "the ceremony again.",
+            )
+            await self.async_stop_ceremony(outcome="station_unavailable")
+        except asyncio.CancelledError:
+            self.waiting_for_station = False
+            raise
+
+    def _cancel_station_wait(self) -> None:
+        if self._station_wait_task is not None:
+            self._station_wait_task.cancel()
+            self._station_wait_task = None
+        self.waiting_for_station = False
+
+    def status_payload(self) -> dict:
+        """Panel status. Labels and states only, no key material."""
+        switch = self.hass.states.get(self.advertising_switch)
+        select = self.hass.states.get(self.profile_select)
+        advertising = None
+        if switch is not None and switch.state in (STATE_ON, STATE_OFF):
+            advertising = switch.state == STATE_ON
+        station_available = (
+            switch is not None
+            and switch.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        )
+        return status_payload(
+            ceremony_state=derive_ceremony_state(
+                pending=self.pending is not None,
+                waiting_for_station=self.waiting_for_station,
+                advertising=advertising,
+            ),
+            advertising=advertising,
+            profile=select.state if select is not None else None,
+            station_available=station_available,
+            pending_person=(
+                self.pending.person_label if self.pending else None
+            ),
+            pending_device=(
+                self.pending.device_label if self.pending else None
+            ),
+            last_outcome=self.last_outcome,
+            timeout_seconds_remaining=self.watchdog.seconds_remaining(
+                time.monotonic()
+            ),
+        )
+
+    def enrollment_rows(self) -> list[dict]:
+        return enrollment_rows(self.records)
+
+    async def async_stop_ceremony(self, outcome: str = "stopped") -> None:
+        self._cancel_station_wait()
+        await self.hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": self.advertising_switch},
+            blocking=False,
+        )
+        if self.pending is not None:
+            self.pending.finish(outcome)
+            self.records.append(self.pending.as_dict())
+            self.pending = None
+            await self._async_save()
+
+    @callback
+    def async_advertising_changed(self, event: Event) -> None:
+        new_state = event.data.get("new_state")
+        is_on = new_state is not None and new_state.state == STATE_ON
+        self.watchdog.advertising_changed(is_on, time.monotonic())
+        if self._watchdog_cancel is not None:
+            self._watchdog_cancel()
+            self._watchdog_cancel = None
+        if is_on and self.watchdog.timeout_seconds > 0:
+            self._watchdog_cancel = async_call_later(
+                self.hass,
+                self.watchdog.timeout_seconds,
+                self._async_watchdog_fired,
+            )
+
+    async def _async_watchdog_fired(self, _now) -> None:
+        if not self.watchdog.expired(time.monotonic()):
+            return
+        _LOGGER.warning("Advertising timeout reached; turning advertising off")
+        await self.async_stop_ceremony(outcome="advertising_timeout")
+        self._notify(
+            "IRK Enrollment",
+            "BLE advertising was left on past the timeout and has been "
+            "turned off. Start a new ceremony when ready.",
+        )
+
+    async def async_handle_capture(self, event: Event) -> None:
+        try:
+            capture = parse_capture_event(event.data)
+        except CaptureError as err:
+            _LOGGER.warning("Ignoring malformed capture event: %s", err)
+            return
+        configured_device = _option(self.entry, CONF_DEVICE_ID, None)
+        if (
+            configured_device
+            and capture.device_id
+            and capture.device_id != configured_device
+        ):
+            _LOGGER.info("Ignoring capture from a different station")
+            return
+        _LOGGER.info("Capture received: %s", capture.redacted())
+
+        outcome = "captured"
+        if capture.verification == "mismatch":
+            outcome = "mismatch_recapture"
+            self._notify(
+                "IRK Enrollment",
+                "The captured key did not verify against the connecting "
+                "address. Forget the pairing on the device and capture "
+                "again.",
+            )
+        elif _option(self.entry, CONF_AUTO_CREATE_PRIVATE_BLE, True):
+            outcome = await self._async_create_private_ble(capture.irk)
+
+        self._cancel_station_wait()
+        if _option(self.entry, CONF_PURGE_AFTER_CAPTURE, True):
+            await self.async_purge_key_history()
+        await self.hass.services.async_call(
+            "switch",
+            "turn_off",
+            {"entity_id": self.advertising_switch},
+            blocking=False,
+        )
+
+        if self.pending is not None:
+            self.pending.finish(outcome, verification=capture.verification)
+            self.records.append(self.pending.as_dict())
+            self.pending = None
+            await self._async_save()
+        self.last_outcome = outcome
+
+    async def _async_create_private_ble(self, irk: str) -> str:
+        """Drive the Private BLE Device config flow with the IRK in memory."""
+        result = await self.hass.config_entries.flow.async_init(
+            PRIVATE_BLE_DOMAIN,
+            context={"source": "user"},
+            data={"irk": irk},
+        )
+        result_type = result.get("type")
+        # FlowResultType is a StrEnum in current HA; compare by value.
+        if str(result_type) in ("create_entry", "FlowResultType.CREATE_ENTRY"):
+            bermuda_note = (
+                "Bermuda tracks Private BLE devices automatically; check "
+                "that area/distance sensors appear for the device."
+                if self.hass.config_entries.async_entries(BERMUDA_DOMAIN)
+                else "Install Bermuda and it will track this device "
+                "automatically."
+            )
+            self._notify(
+                "IRK Enrollment",
+                "Private BLE Device entry created. Forget the pairing on "
+                f"the device. {bermuda_note}",
+            )
+            return "enrolled"
+        if str(result_type) in ("abort", "FlowResultType.ABORT"):
+            reason = result.get("reason", "unknown")
+            self._notify(
+                "IRK Enrollment",
+                f"Private BLE Device flow stopped: {reason}. If the "
+                "device is already enrolled, no action is needed.",
+            )
+            return f"private_ble_abort_{reason}"
+        errors = result.get("errors") or {}
+        self._notify(
+            "IRK Enrollment",
+            "Private BLE Device could not validate the capture "
+            f"({', '.join(errors) or 'unknown error'}). Keep the device "
+            "awake and near a Bluetooth proxy, then capture again.",
+        )
+        return "private_ble_validation_failed"
+
+
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    manager = EnrollmentManager(hass, entry)
+    await manager.async_load()
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = manager
+
+    if _option(entry, CONF_AUTO_DISABLE_KEY_ENTITIES, True):
+        manager.disable_key_entities()
+
+    entry.async_on_unload(
+        hass.bus.async_listen(EVENT_CAPTURED, manager.async_handle_capture)
+    )
+    entry.async_on_unload(
+        async_track_state_change_event(
+            hass, [manager.advertising_switch], manager.async_advertising_changed
+        )
+    )
+    entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+
+    _register_services(hass)
+    async_register_websocket(hass)
+    await async_register_panel(hass)
+    return True
+
+
+async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    manager = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    if manager is not None:
+        if manager._watchdog_cancel is not None:
+            manager._watchdog_cancel()
+        manager._cancel_station_wait()
+    if not hass.data.get(DOMAIN):
+        hass.services.async_remove(DOMAIN, SERVICE_START_CEREMONY)
+        hass.services.async_remove(DOMAIN, SERVICE_STOP_CEREMONY)
+        async_remove_panel(hass)
+    return True
+
+
+def _manager(hass: HomeAssistant) -> EnrollmentManager:
+    managers = hass.data.get(DOMAIN, {})
+    if not managers:
+        raise ValueError("IRK Enrollment is not set up")
+    return next(iter(managers.values()))
+
+
+def _register_services(hass: HomeAssistant) -> None:
+    if hass.services.has_service(DOMAIN, SERVICE_START_CEREMONY):
+        return
+
+    async def _start(call: ServiceCall) -> None:
+        person, device, profile = validate_start_request(dict(call.data))
+        await _manager(hass).async_start_ceremony(person, device, profile)
+
+    async def _stop(call: ServiceCall) -> None:
+        await _manager(hass).async_stop_ceremony()
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_START_CEREMONY,
+        _start,
+        schema=vol.Schema(
+            {
+                vol.Required("person_label"): cv.string,
+                vol.Required("device_label"): cv.string,
+                vol.Required("profile"): vol.In(["Heart Sensor", "Keyboard"]),
+                vol.Required("consent_confirmed"): cv.boolean,
+            }
+        ),
+    )
+    hass.services.async_register(DOMAIN, SERVICE_STOP_CEREMONY, _stop)
