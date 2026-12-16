@@ -6,13 +6,14 @@ Read this to the device owner before starting, and only proceed on a
 clear yes:
 
 > Pairing your device with this station once lets Home Assistant
-> recognize it as it rotates its Bluetooth address. That gives
-> room-level presence in this house through Bermuda. The key is
-> stored in Home Assistant's Private BLE Device integration. Home
-> Assistant admins and backups can recover it. You can revoke at any
-> time by asking for the entry to be deleted; tracking stops
-> immediately, although the key itself stays valid until your device
-> identity rotates, for example with new hardware.
+> recognize it as it rotates its Bluetooth address. Home Assistant
+> will store your device's IRK (Identity Resolving Key) in Private
+> BLE Device so Bermuda can detect which room the device is in, in
+> this home only. Home Assistant admins and backups can recover
+> the IRK. You can revoke at any time by asking for the entry to be
+> deleted; tracking stops immediately, but deleting the entry does
+> not rotate your device's IRK. The key itself stays valid until
+> your device identity rotates, for example with new hardware.
 
 Record: person, device, date, profile, outcome. The integration
 stores this record without the key and without the device address.
@@ -21,7 +22,9 @@ stores this record without the key and without the device address.
 
 1. Power the capture station. Confirm BLE Advertising is off.
 2. Open **IRK Enrollment** in the sidebar (admin only), enter person
-   and device labels, pick the profile, tick consent, and press
+   and device labels, pick the profile, tick **Owner consent (required)**
+   ("The device owner agreed to this enrollment."; Start stays
+   disabled until it is checked), and press
    **Start ceremony**.
    - Heart Sensor: Apple devices, Android watches. Advertises
      `IRK Capture`.

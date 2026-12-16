@@ -241,10 +241,13 @@ class IrkEnrollmentPanel extends HTMLElement {
           <option value="Keyboard">Keyboard - Android phones</option>
           <option value="Heart Sensor">Heart Sensor - Apple devices and watches</option>
         </select>
+        <label>Owner consent (required)</label>
         <div class="consent">
           <input id="consent" type="checkbox">
-          <label for="consent" id="consent-scope" style="margin:0"></label>
+          <label for="consent" id="consent-label" style="margin:0">The device owner agreed to this enrollment.</label>
         </div>
+        <p class="hint" id="consent-scope"></p>
+        <p class="hint">Start stays disabled until consent is checked.</p>
         <button class="primary" id="start">Start ceremony</button>
         <button class="secondary" id="stop" disabled>Stop</button>
         <p class="hint">After Start, the owner pairs from Bluetooth settings
@@ -256,6 +259,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         <h2>Enrollments</h2>
         <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
       </div>`;
+    root.getElementById("consent").addEventListener("change", () => this._update());
     root.getElementById("start").addEventListener("click", () => this._start());
     root.getElementById("stop").addEventListener("click", () => this._stop());
     this._update();
@@ -296,9 +300,18 @@ class IrkEnrollmentPanel extends HTMLElement {
     setText("st-outcome", s.last_outcome || "-");
     setText("st-timeout", timeout);
     setText(
+      "consent-label",
+      s.consent_label || "The device owner agreed to this enrollment."
+    );
+    setText(
       "consent-scope",
       s.consent_scope ||
-        "The device owner consents to room-level presence tracking in this home."
+        "Home Assistant will store the device's IRK (Identity Resolving " +
+          "Key) in Private BLE Device so Bermuda can detect which room " +
+          "the device is in, in this home only. Home Assistant admins " +
+          "and backups can recover the IRK. Deleting the Private BLE " +
+          "Device entry stops tracking immediately, but does not rotate " +
+          "the device's IRK."
     );
     const errorEl = root.getElementById("error");
     if (errorEl) {
@@ -307,7 +320,9 @@ class IrkEnrollmentPanel extends HTMLElement {
     }
     const startBtn = root.getElementById("start");
     const stopBtn = root.getElementById("stop");
-    if (startBtn) startBtn.disabled = active || this._busy;
+    const consentEl = root.getElementById("consent");
+    if (startBtn)
+      startBtn.disabled = active || this._busy || !(consentEl && consentEl.checked);
     if (stopBtn) stopBtn.disabled = !active || this._busy;
     const rows = this._enrollments
       .map(

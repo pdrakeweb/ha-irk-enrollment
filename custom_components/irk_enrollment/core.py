@@ -115,13 +115,16 @@ def redact(value: object) -> object:
     return value
 
 
+CONSENT_CHECKBOX_LABEL = "The device owner agreed to this enrollment."
+
 CONSENT_SCOPE = (
-    "Room-level presence in this home via Bermuda. The IRK is held in "
-    "Home Assistant's Private BLE Device integration. Home Assistant "
-    "admins and backups can recover it. Revocation: delete the Private "
-    "BLE Device entry to stop tracking; the IRK itself stays valid "
-    "until the device identity rotates (new hardware, possibly a "
-    "factory reset)."
+    "Home Assistant will store the device's IRK (Identity Resolving "
+    "Key) in Private BLE Device so Bermuda can detect which room the "
+    "device is in, in this home only. Home Assistant admins and "
+    "backups can recover the IRK. Deleting the Private BLE Device "
+    "entry stops tracking immediately, but does not rotate the "
+    "device's IRK; the key itself stays valid until the device "
+    "identity rotates (new hardware, possibly a factory reset)."
 )
 
 
@@ -216,8 +219,8 @@ def validate_start_request(data: object) -> tuple[str, str, str]:
         raise ValueError("request must be a mapping")
     if data.get("consent_confirmed") is not True:
         raise ValueError(
-            "consent_confirmed must be true: the device owner agreed to "
-            "room-level presence tracking in this home"
+            "consent_confirmed must be true: the device owner agreed "
+            "to this enrollment"
         )
     person = data.get("person_label")
     device = data.get("device_label")
@@ -271,6 +274,7 @@ def status_payload(
             if timeout_seconds_remaining is None
             else round(max(0.0, timeout_seconds_remaining))
         ),
+        "consent_label": CONSENT_CHECKBOX_LABEL,
         "consent_scope": CONSENT_SCOPE,
         "profiles": list(PROFILES),
     }

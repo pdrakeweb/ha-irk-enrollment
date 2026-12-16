@@ -66,11 +66,18 @@ spare, powered only during enrollment.
 
 ## Enroll a device
 
-1. Get the owner's consent first. The exact scope is in
-   `docs/ceremony.md`.
+1. Get the owner's consent first. The panel's **Owner consent
+   (required)** checkbox records that the device owner agreed to
+   this enrollment: Home Assistant stores the device's IRK
+   (Identity Resolving Key) in Private BLE Device so Bermuda can
+   detect which room the device is in, in this home only. Home
+   Assistant admins and backups can recover the IRK. Deleting the
+   Private BLE Device entry stops tracking immediately, but does
+   not rotate the device's IRK. Start stays disabled until the
+   checkbox is checked. Full consent script: `docs/ceremony.md`.
 2. Open **IRK Enrollment** in the sidebar (admin users only). Fill in
    person, device, and profile (Heart Sensor for Apple devices and
-   watches, Keyboard for Android phones), tick the consent checkbox,
+   watches, Keyboard for Android phones), tick **Owner consent (required)**,
    and press **Start ceremony**. This sets the profile and turns
    advertising on. A profile change reboots the station; the panel
    shows "Waiting for station" and enables advertising automatically

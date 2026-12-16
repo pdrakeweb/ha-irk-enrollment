@@ -26,10 +26,14 @@ start_ceremony:
             - Heart Sensor
             - Keyboard
     consent_confirmed:
-      name: Consent confirmed
+      name: Owner consent (required)
       description: >-
-        The owner agreed to room-level presence tracking in this home,
-        with the IRK held in Private BLE Device.
+        The device owner agreed to this enrollment. Home Assistant
+        stores the device's IRK (Identity Resolving Key) in Private
+        BLE Device so Bermuda can detect which room the device is in,
+        in this home only. Home Assistant admins and backups can
+        recover the IRK. Deleting the Private BLE Device entry stops
+        tracking but does not rotate the device's IRK.
       required: true
       selector:
         boolean:

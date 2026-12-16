@@ -14,6 +14,8 @@ sys.path.insert(
 )
 
 from core import (  # noqa: E402
+    CONSENT_CHECKBOX_LABEL,
+    CONSENT_SCOPE,
     derive_ceremony_state,
     enrollment_rows,
     status_payload,
@@ -150,7 +152,10 @@ class PanelFocusRegressionTest(unittest.TestCase):
         update = js.split("_update() {", 1)[1]
         self.assertNotIn('getElementById("person")', update)
         self.assertNotIn('getElementById("device")', update)
-        self.assertNotIn('getElementById("consent")', update)
+        # Consent checked state may be read to gate Start; the input
+        # itself is never replaced or rewritten by the poll path.
+        self.assertIn("consentEl.checked", update)
+        self.assertNotIn('getElementById("consent").checked =', update)
 
     def test_pickers_searchable_with_manual_fallback(self):
         js = (
@@ -165,6 +170,22 @@ class PanelFocusRegressionTest(unittest.TestCase):
         self.assertIn("type manually", js)
         # Picker refresh never runs while a picker input is focused.
         self.assertIn('focused.id === "person"', js)
+
+
+class ConsentCopyTest(unittest.TestCase):
+    def test_consent_copy_clear_and_start_gated(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        js = (root / "custom_components/irk_enrollment/www/irk-enrollment-panel.js").read_text()
+        self.assertIn("Owner consent (required)", js)
+        self.assertIn("The device owner agreed to this enrollment.", js)
+        self.assertIn("Start stays disabled until consent is checked.", js)
+        self.assertIn("consentEl && consentEl.checked", js)
+        self.assertEqual(CONSENT_CHECKBOX_LABEL,
+                         "The device owner agreed to this enrollment.")
+        for phrase in ("Identity Resolving", "Private BLE Device",
+                       "which room", "admins and", "backups can recover",
+                       "stops tracking", "does not rotate"):
+            self.assertIn(phrase, CONSENT_SCOPE)
 
 
 if __name__ == "__main__":
