@@ -41,6 +41,7 @@ WS_STATUS = "irk_enrollment/status"
 WS_START = "irk_enrollment/start_ceremony"
 WS_STOP = "irk_enrollment/stop_ceremony"
 WS_ENROLLMENTS = "irk_enrollment/enrollments"
+WS_LOCATIONS = "irk_enrollment/locations"
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

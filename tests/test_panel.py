@@ -16,10 +16,15 @@ sys.path.insert(
 from core import (  # noqa: E402
     CONSENT_CHECKBOX_LABEL,
     CONSENT_SCOPE,
+    advertised_name,
     derive_ceremony_state,
     enrollment_rows,
+    location_rows,
     status_payload,
+    suggest_profile,
+    verification_label,
     validate_start_request,
+    wizard_stage,
 )
 
 FAKE_IRK_HEX = "00112233445566778899aabbccddeeff"
@@ -150,8 +155,10 @@ class PanelFocusRegressionTest(unittest.TestCase):
         # Poll path updates by id, never re-renders the form.
         self.assertNotIn("this._render()", js)
         update = js.split("_update() {", 1)[1]
-        self.assertNotIn('getElementById("person")', update)
-        self.assertNotIn('getElementById("device")', update)
+        # Poll path may read input values; it never assigns/replaces them.
+        self.assertNotIn('getElementById("person").value =', update)
+        self.assertNotIn('getElementById("device").value =', update)
+        self.assertNotIn('getElementById("profile").value =', update)
         # Consent checked state may be read to gate Start; the input
         # itself is never replaced or rewritten by the poll path.
         self.assertIn("consentEl.checked", update)
@@ -190,3 +197,78 @@ class ConsentCopyTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WizardLogicTest(unittest.TestCase):
+    def test_stage_transitions(self):
+        self.assertEqual(wizard_stage(ceremony_state="advertising",
+                                      last_outcome=None,
+                                      outcome_is_new=False), "wait")
+        self.assertEqual(wizard_stage(ceremony_state="waiting_for_station",
+                                      last_outcome="enrolled",
+                                      outcome_is_new=True), "wait")
+        self.assertEqual(wizard_stage(ceremony_state="idle",
+                                      last_outcome="enrolled",
+                                      outcome_is_new=True), "verify")
+        self.assertEqual(
+            wizard_stage(ceremony_state="idle",
+                         last_outcome="private_ble_abort_already_configured",
+                         outcome_is_new=True), "verify")
+        for outcome in ("advertising_timeout", "station_unavailable",
+                        "stopped", "mismatch_recapture"):
+            self.assertEqual(wizard_stage(ceremony_state="idle",
+                                          last_outcome=outcome,
+                                          outcome_is_new=True), "retry")
+        self.assertEqual(wizard_stage(ceremony_state="idle",
+                                      last_outcome="enrolled",
+                                      outcome_is_new=False), "select")
+
+    def test_profile_suggestion_and_advertised_name(self):
+        self.assertEqual(suggest_profile("Example iPhone"), "Heart Sensor")
+        self.assertEqual(suggest_profile("Galaxy Watch"), "Heart Sensor")
+        self.assertEqual(suggest_profile("Pixel Phone"), "Keyboard")
+        self.assertEqual(advertised_name("Keyboard"), "Logitech K380")
+        self.assertEqual(advertised_name("Heart Sensor"), "IRK Capture")
+        self.assertIsNone(advertised_name("bogus"))
+
+    def test_unverified_wording_not_failure(self):
+        self.assertIn("not a failure", verification_label("unverified"))
+
+    def test_panel_has_wizard_pages_and_locations(self):
+        js = (pathlib.Path(__file__).resolve().parent.parent
+              / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
+              ).read_text()
+        for marker in ('id="page-1"', 'id="page-2"', 'id="page-3"',
+                       'id="page-4"', "Confirm authorization",
+                       "Verify connection", "Device locations",
+                       "irk_enrollment/locations", "_autoAdvance",
+                       "Awaiting Bermuda"):
+            self.assertIn(marker, js)
+
+
+class LocationRowsTest(unittest.TestCase):
+    def test_grouping_sort_and_redaction(self):
+        rows = location_rows([
+            {"person_label": "B", "device_label": "Phone B", "area": None,
+             "tracker_state": "home", "bermuda_present": False,
+             "irk": FAKE_IRK_HEX, "mac": FAKE_MAC},
+            {"person_label": "A", "device_label": "Phone A",
+             "area": "Kitchen", "floor": "First Floor", "distance": 12.34,
+             "distance_unit": "ft", "nearest_scanner": "Kitchen Gateway",
+             "tracker_state": "home", "bermuda_present": True,
+             "last_updated": "2026-01-01T00:00:00+00:00"},
+            {"person_label": "C", "device_label": "Watch C",
+             "area": "unknown", "distance": "bogus",
+             "tracker_state": "bogus"},
+            "garbage",
+        ])
+        self.assertEqual([r["person_label"] for r in rows], ["A", "B", "C"])
+        self.assertEqual(rows[0]["distance"], 12.3)
+        self.assertIsNone(rows[1]["area"])
+        self.assertIsNone(rows[2]["distance"])
+        self.assertIsNone(rows[2]["tracker_state"])
+        self.assertNotIn(FAKE_IRK_HEX, str(rows))
+        self.assertNotIn(FAKE_MAC, str(rows))
+
+    def test_non_list(self):
+        self.assertEqual(location_rows(None), [])

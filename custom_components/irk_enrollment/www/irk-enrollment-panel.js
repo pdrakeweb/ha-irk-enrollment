@@ -3,10 +3,12 @@
 // admin-only websocket commands irk_enrollment/*. The panel never
 // receives or displays an IRK, a device address, or any key material.
 //
-// The form is rendered exactly once. Status polls update only the
-// status/enrollment DOM nodes by id and never replace form inputs:
-// replacing the focused input drops keyboard focus to the HA frontend,
-// whose global key handler then opens quick search while typing.
+// Ceremony wizard: 1 Select, 2 Confirm authorization, 3 Start/wait,
+// 4 Verify connection. Pages auto-advance on status changes. The shell
+// is rendered exactly once; polls update only status/locations/
+// enrollment nodes by id and toggle page visibility, never replacing
+// form inputs: replacing the focused input drops keyboard focus to the
+// HA frontend, whose global key handler then opens quick search.
 class IrkEnrollmentPanel extends HTMLElement {
   constructor() {
     super();
@@ -14,12 +16,16 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._hass = null;
     this._status = null;
     this._enrollments = [];
+    this._locations = [];
     this._error = null;
     this._pollTimer = null;
     this._busy = false;
     this._shellRendered = false;
     this._pickerSignature = "";
     this._deviceLabels = [];
+    this._step = 1;
+    this._seenOutcomeKey = null;
+    this._profileTouched = false;
   }
 
   set hass(hass) {
@@ -50,9 +56,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       const labels = new Set();
       for (const d of devices || []) {
         const ids = (d.identifiers || []).map((i) => String(i[0] || ""));
-        const isMobile = ids.includes("mobile_app");
-        const isBluetooth = ids.includes("bluetooth");
-        if (!isMobile && !isBluetooth) continue;
+        if (!ids.includes("mobile_app") && !ids.includes("bluetooth")) continue;
         const name = d.name_by_user || d.name;
         if (!name) continue;
         const detail = [d.manufacturer, d.model].filter(Boolean).join(" ");
@@ -65,9 +69,6 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._updatePickers(true);
   }
 
-  // Datalist options are display labels only: no entity ids, addresses,
-  // or key material. Options refresh only when the label set changes and
-  // never while a picker input is focused, so search typing keeps focus.
   _updatePickers(force) {
     if (!this._shellRendered) return;
     const root = this.shadowRoot;
@@ -100,37 +101,64 @@ class IrkEnrollmentPanel extends HTMLElement {
   async _refresh() {
     if (!this._hass) return;
     try {
-      const [status, enrollments] = await Promise.all([
+      const [status, enrollments, locations] = await Promise.all([
         this._hass.callWS({ type: "irk_enrollment/status" }),
         this._hass.callWS({ type: "irk_enrollment/enrollments" }),
+        this._hass.callWS({ type: "irk_enrollment/locations" }),
       ]);
       this._status = status;
       this._enrollments = enrollments.enrollments || [];
+      this._locations = locations.locations || [];
       this._error = null;
     } catch (err) {
       this._error = (err && err.message) || "Could not load status";
     }
+    this._autoAdvance();
     this._update();
     this._updatePickers(false);
   }
 
+  // Mirror of core.wizard_stage: auto-advance only on transitions.
+  _autoAdvance() {
+    const s = this._status || {};
+    const active = s.ceremony_state && s.ceremony_state !== "idle";
+    if (active) {
+      if (this._step < 3) this._step = 3;
+      return;
+    }
+    const key = s.last_outcome
+      ? `${s.last_finished_at || ""}|${s.last_outcome}`
+      : null;
+    if (key && key !== this._seenOutcomeKey) {
+      const firstLoad = this._seenOutcomeKey === null && this._step === 1;
+      this._seenOutcomeKey = key;
+      if (!firstLoad && this._step === 3) this._step = 4;
+    }
+  }
+
+  _suggestProfile(device) {
+    const text = (device || "").toLowerCase();
+    return ["iphone", "ipad", "apple", "watch", "airpods"].some((w) =>
+      text.includes(w)
+    )
+      ? "Heart Sensor"
+      : "Keyboard";
+  }
+
   async _start() {
     const root = this.shadowRoot;
-    const person = root.getElementById("person").value.trim();
-    const device = root.getElementById("device").value.trim();
-    const profile = root.getElementById("profile").value;
-    const consent = root.getElementById("consent").checked;
     this._busy = true;
     this._error = null;
     this._update();
     try {
       this._status = await this._hass.callWS({
         type: "irk_enrollment/start_ceremony",
-        person_label: person,
-        device_label: device,
-        profile,
-        consent_confirmed: consent,
+        person_label: root.getElementById("person").value.trim(),
+        device_label: root.getElementById("device").value.trim(),
+        profile: root.getElementById("profile").value,
+        consent_confirmed: root.getElementById("consent").checked,
       });
+      this._step = 3;
     } catch (err) {
       this._error = (err && err.message) || "Start failed";
     }
@@ -208,6 +236,14 @@ class IrkEnrollmentPanel extends HTMLElement {
         .error { color: var(--error-color, #db4437); margin-top: 10px;
           font-size: 13px; }
         .hint { color: var(--secondary-text-color); font-size: 13px; }
+        .steps { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 12px;
+          font-size: 12px; }
+        .steps span { padding: 4px 10px; border-radius: 999px;
+          border: 1px solid var(--divider-color);
+          color: var(--secondary-text-color); }
+        .steps span.current { background: var(--primary-color);
+          color: var(--text-primary-color, #fff); border-color: transparent; }
+        .big { font-size: 18px; font-weight: 600; }
       </style>
       <div class="card">
         <h1>IRK Enrollment</h1>
@@ -218,56 +254,167 @@ class IrkEnrollmentPanel extends HTMLElement {
               <th>Profile</th><td id="st-profile">-</td></tr>
           <tr><th>Pending</th><td id="st-pending">-</td>
               <th>Last outcome</th><td id="st-outcome">-</td></tr>
-          <tr><th>Advertising timeout</th><td id="st-timeout">-</td>
-              <th></th><td></td></tr>
         </table>
         <div class="error" id="error" hidden></div>
       </div>
       <div class="card">
+        <h2>Device locations</h2>
+        <div id="locations"><p class="hint">Loading locations.</p></div>
+      </div>
+      <div class="card">
         <h2>Capture and load an IRK</h2>
-        <label for="person">Person</label>
-        <input id="person" type="text" maxlength="80" autocomplete="off"
-          list="person-options" placeholder="Search people or type a name">
-        <datalist id="person-options"></datalist>
-        <label for="device">Device</label>
-        <input id="device" type="text" maxlength="80" autocomplete="off"
-          list="device-options" placeholder="Search phones/watches or type a label">
-        <datalist id="device-options"></datalist>
-        <p class="hint">Pick from the search list or type manually (Other).
-          Labels are consent-record text only; a device that does not exist
-          in Home Assistant yet can still be enrolled.</p>
-        <label for="profile">Profile</label>
-        <select id="profile">
-          <option value="Keyboard">Keyboard - Android phones</option>
-          <option value="Heart Sensor">Heart Sensor - Apple devices and watches</option>
-        </select>
-        <label>Owner consent (required)</label>
-        <div class="consent">
-          <input id="consent" type="checkbox">
-          <label for="consent" id="consent-label" style="margin:0">The device owner agreed to this enrollment.</label>
+        <div class="steps" id="steps">
+          <span data-step="1">1 Select</span>
+          <span data-step="2">2 Confirm authorization</span>
+          <span data-step="3">3 Start and pair</span>
+          <span data-step="4">4 Verify connection</span>
         </div>
-        <p class="hint" id="consent-scope"></p>
-        <p class="hint">Start stays disabled until consent is checked.</p>
-        <button class="primary" id="start">Start ceremony</button>
-        <button class="secondary" id="stop" disabled>Stop</button>
-        <p class="hint">After Start, the owner pairs from Bluetooth settings
-          (advertised as Logitech K380 or IRK Capture), then forgets the
-          pairing. The key is loaded into Private BLE Device automatically
-          and is never shown here.</p>
+        <div id="page-1">
+          <label for="person">Person</label>
+          <input id="person" type="text" maxlength="80" autocomplete="off"
+            list="person-options" placeholder="Search people or type a name">
+          <datalist id="person-options"></datalist>
+          <label for="device">Device</label>
+          <input id="device" type="text" maxlength="80" autocomplete="off"
+            list="device-options" placeholder="Search phones/watches or type a label">
+          <datalist id="device-options"></datalist>
+          <p class="hint">Pick from the search list or type manually (Other).
+            Labels are consent-record text only; a device that does not exist
+            in Home Assistant yet can still be enrolled.</p>
+          <label for="profile">Profile</label>
+          <select id="profile">
+            <option value="Keyboard">Keyboard - Android phones</option>
+            <option value="Heart Sensor">Heart Sensor - Apple devices and watches</option>
+          </select>
+          <p class="hint" id="profile-hint"></p>
+          <button class="primary" id="next-1">Next</button>
+        </div>
+        <div id="page-2" hidden>
+          <table>
+            <tr><th>Person</th><td id="sum-person">-</td></tr>
+            <tr><th>Device</th><td id="sum-device">-</td></tr>
+            <tr><th>Profile</th><td id="sum-profile">-</td></tr>
+            <tr><th>Pairs as</th><td id="sum-advertised">-</td></tr>
+          </table>
+          <label>Owner consent (required)</label>
+          <div class="consent">
+            <input id="consent" type="checkbox">
+            <label for="consent" id="consent-label" style="margin:0">The device owner agreed to this enrollment.</label>
+          </div>
+          <p class="hint" id="consent-scope"></p>
+          <p class="hint">Start stays disabled until consent is checked.</p>
+          <button class="secondary" id="back-2">Back</button>
+          <button class="primary" id="start">Start ceremony</button>
+        </div>
+        <div id="page-3" hidden>
+          <p class="big" id="wait-title">Preparing station</p>
+          <p id="wait-detail" class="hint"></p>
+          <table>
+            <tr><th>Pair with</th><td id="wait-advertised">-</td></tr>
+            <tr><th>For</th><td id="wait-pending">-</td></tr>
+            <tr><th>Advertising timeout</th><td id="st-timeout">-</td></tr>
+          </table>
+          <p class="hint" id="wait-instructions"></p>
+          <button class="secondary" id="stop">Stop ceremony</button>
+        </div>
+        <div id="page-4" hidden>
+          <p class="big" id="verify-title">Result</p>
+          <p id="verify-detail" class="hint"></p>
+          <table>
+            <tr><th>Outcome</th><td id="verify-outcome">-</td></tr>
+            <tr><th>Verification</th><td id="verify-verification">-</td></tr>
+            <tr><th>Private BLE entry</th><td id="verify-private">-</td></tr>
+            <tr><th>Tracker</th><td id="verify-tracker">-</td></tr>
+            <tr><th>Bermuda sensors</th><td id="verify-bermuda">-</td></tr>
+          </table>
+          <p class="hint" id="verify-guidance"></p>
+          <button class="secondary" id="retry">Capture again</button>
+          <button class="primary" id="done">Done</button>
+        </div>
       </div>
       <div class="card">
         <h2>Enrollments</h2>
         <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
       </div>`;
+    const onFormInput = () => {
+      const device = root.getElementById("device").value;
+      if (!this._profileTouched) {
+        root.getElementById("profile").value = this._suggestProfile(device);
+      }
+      this._update();
+    };
+    root.getElementById("person").addEventListener("input", onFormInput);
+    root.getElementById("device").addEventListener("input", onFormInput);
+    root.getElementById("profile").addEventListener("change", () => {
+      this._profileTouched = true;
+      this._update();
+    });
     root.getElementById("consent").addEventListener("change", () => this._update());
+    root.getElementById("next-1").addEventListener("click", () => {
+      this._step = 2;
+      this._update();
+    });
+    root.getElementById("back-2").addEventListener("click", () => {
+      this._step = 1;
+      this._update();
+    });
     root.getElementById("start").addEventListener("click", () => this._start());
     root.getElementById("stop").addEventListener("click", () => this._stop());
+    root.getElementById("retry").addEventListener("click", () => {
+      this._step = 1;
+      root.getElementById("consent").checked = false;
+      this._update();
+    });
+    root.getElementById("done").addEventListener("click", () => {
+      this._step = 1;
+      root.getElementById("consent").checked = false;
+      this._update();
+    });
     this._update();
   }
 
-  // Poll/start/stop updates touch only status, error, enrollment, and
-  // button nodes. Form inputs are never replaced, so focus, selection,
-  // and typed values survive indefinitely across polls.
+  _locationsHtml() {
+    if (!this._locations.length) {
+      return '<p class="hint">No IRK devices yet. Enroll a device below ' +
+        "and its room location will appear here.</p>";
+    }
+    const groups = new Map();
+    for (const loc of this._locations) {
+      const key = loc.area || "Awaiting Bermuda";
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(loc);
+    }
+    let html = "";
+    for (const [area, locs] of groups) {
+      const rows = locs
+        .map((loc) => {
+          const who = [loc.person_label, loc.device_label]
+            .filter(Boolean)
+            .join(" / ");
+          const dist =
+            loc.distance == null
+              ? "-"
+              : `${loc.distance} ${loc.distance_unit || ""}`.trim();
+          const updated = loc.last_updated
+            ? new Date(loc.last_updated).toLocaleTimeString()
+            : "-";
+          return `<tr><td>${this._esc(who)}</td>
+            <td>${this._esc(loc.floor || "-")}</td>
+            <td>${this._esc(dist)}</td>
+            <td>${this._esc(loc.nearest_scanner || "-")}</td>
+            <td>${this._esc(loc.tracker_state || "-")}</td>
+            <td>${this._esc(updated)}</td></tr>`;
+        })
+        .join("");
+      html += `<h3>${this._esc(area)}</h3>
+        <table><tr><th>Device</th><th>Floor</th><th>Distance</th>
+        <th>Nearest scanner</th><th>Tracker</th><th>Updated</th></tr>${rows}</table>`;
+    }
+    return html;
+  }
+
+  // Poll updates touch only status/locations/enrollment/button/page
+  // nodes. Form inputs are never replaced, so focus survives polls.
   _update() {
     if (!this._shellRendered) return;
     const root = this.shadowRoot;
@@ -318,12 +465,141 @@ class IrkEnrollmentPanel extends HTMLElement {
       errorEl.hidden = !this._error;
       if (this._error) errorEl.textContent = this._error;
     }
-    const startBtn = root.getElementById("start");
-    const stopBtn = root.getElementById("stop");
+    // Wizard pages + step indicator.
+    for (let page = 1; page <= 4; page++) {
+      const el = root.getElementById(`page-${page}`);
+      if (el) el.hidden = page !== this._step;
+    }
+    root.querySelectorAll("#steps span").forEach((span) => {
+      span.classList.toggle(
+        "current",
+        Number(span.dataset.step) === this._step
+      );
+    });
+    const person = root.getElementById("person").value.trim();
+    const device = root.getElementById("device").value.trim();
+    const profile = root.getElementById("profile").value;
     const consentEl = root.getElementById("consent");
-    if (startBtn)
-      startBtn.disabled = active || this._busy || !(consentEl && consentEl.checked);
-    if (stopBtn) stopBtn.disabled = !active || this._busy;
+    const advertised =
+      profile === "Heart Sensor" ? "IRK Capture" : "Logitech K380";
+    setText(
+      "profile-hint",
+      device
+        ? `Suggested for this device: ${this._suggestProfile(device)}. ` +
+            `Station will advertise as ${advertised}.`
+        : ""
+    );
+    root.getElementById("next-1").disabled =
+      !(person && device && profile) || active || this._busy;
+    setText("sum-person", person || "-");
+    setText("sum-device", device || "-");
+    setText("sum-profile", profile);
+    setText("sum-advertised", advertised);
+    root.getElementById("start").disabled =
+      active || this._busy || !(consentEl && consentEl.checked);
+    root.getElementById("stop").disabled = !active || this._busy;
+    // Wait page.
+    const waiting = s.ceremony_state === "waiting_for_station";
+    setText(
+      "wait-title",
+      waiting ? "Waiting for station" : "Pair the device now"
+    );
+    setText(
+      "wait-detail",
+      waiting
+        ? "Profile change reboots the capture station. Advertising " +
+            "turns on automatically when it comes back."
+        : "Station is advertising. This page advances automatically " +
+            "when the capture lands."
+    );
+    setText("wait-advertised", s.advertised_name || advertised);
+    setText(
+      "wait-pending",
+      s.pending_person ? `${s.pending_person} / ${s.pending_device}` : "-"
+    );
+    setText(
+      "wait-instructions",
+      (s.pending_profile || profile) === "Heart Sensor"
+        ? "On the device, open Bluetooth settings and pair with " +
+            "IRK Capture. Confirm pairing, then forget the pairing " +
+            "after capture."
+        : "On the phone, open Bluetooth settings, Pair new device, " +
+            "and tap Logitech K380. Confirm pairing; showing not " +
+            "connected afterward is normal. Forget the pairing after " +
+            "capture."
+    );
+    // Verify page.
+    const outcome = s.last_outcome || "";
+    const retryOutcomes = [
+      "advertising_timeout",
+      "station_unavailable",
+      "stopped",
+      "mismatch_recapture",
+      "private_ble_validation_failed",
+    ];
+    const failed =
+      retryOutcomes.includes(outcome) ||
+      (outcome.startsWith("private_ble_abort_") &&
+        outcome !== "private_ble_abort_already_configured");
+    setText(
+      "verify-title",
+      failed ? "Capture did not complete" : "Device enrolled"
+    );
+    setText(
+      "verify-detail",
+      s.last_person
+        ? `${s.last_person} / ${s.last_device || ""}`
+        : "No ceremony result yet."
+    );
+    setText("verify-outcome", outcome || "-");
+    setText(
+      "verify-verification",
+      {
+        verified:
+          "Verified: the station confirmed the key resolves the " +
+          "connecting address.",
+        unverified:
+          "Paired, unverified: the station could not confirm during " +
+          "pairing. Not a failure; a home tracker is evidence the " +
+          "key is valid.",
+        mismatch:
+          "Mismatch: forget the pairing on the device and capture again.",
+      }[s.last_verification] || s.last_verification || "-"
+    );
+    setText(
+      "verify-private",
+      s.private_ble_loaded ? "created and loaded" : "not loaded"
+    );
+    setText(
+      "verify-tracker",
+      s.tracker_home === null || s.tracker_home === undefined
+        ? "unknown"
+        : s.tracker_home
+          ? "home"
+          : "not home yet"
+    );
+    setText(
+      "verify-bermuda",
+      s.bermuda_sensors_present ? "present" : "not yet"
+    );
+    setText(
+      "verify-guidance",
+      failed
+        ? "Check station power and Wi-Fi, forget any partial pairing " +
+            "on the device, then capture again."
+        : s.bermuda_sensors_present
+          ? "Bermuda is tracking this device; see Device locations " +
+              "above. Forget the pairing on the device."
+          : "Bermuda area/distance sensors may take a few minutes to " +
+              "appear. If they do not, select the device in Bermuda " +
+              "Configure. Forget the pairing on the device."
+    );
+    // Locations + enrollments (targeted innerHTML, no form inputs).
+    const locationsEl = root.getElementById("locations");
+    if (locationsEl) {
+      const html = this._locationsHtml();
+      if (locationsEl.innerHTML !== html) locationsEl.innerHTML = html;
+    }
     const rows = this._enrollments
       .map(
         (r) => `<tr>

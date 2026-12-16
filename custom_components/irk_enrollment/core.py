@@ -259,6 +259,14 @@ def status_payload(
     pending_device: str | None,
     last_outcome: str | None,
     timeout_seconds_remaining: float | None,
+    pending_profile: str | None = None,
+    last_verification: str | None = None,
+    last_person: str | None = None,
+    last_device: str | None = None,
+    last_finished_at: str | None = None,
+    private_ble_loaded: bool = False,
+    tracker_home: bool | None = None,
+    bermuda_sensors_present: bool = False,
 ) -> dict:
     """Shape the panel status response. Labels and states only."""
     return {
@@ -277,6 +285,19 @@ def status_payload(
         "consent_label": CONSENT_CHECKBOX_LABEL,
         "consent_scope": CONSENT_SCOPE,
         "profiles": list(PROFILES),
+        "pending_profile": (
+            pending_profile if pending_profile in PROFILES else None
+        ),
+        "advertised_name": advertised_name(pending_profile or profile),
+        "last_verification": (
+            last_verification if last_verification in VERIFICATIONS else None
+        ),
+        "last_person": last_person,
+        "last_device": last_device,
+        "last_finished_at": last_finished_at,
+        "private_ble_loaded": bool(private_ble_loaded),
+        "tracker_home": tracker_home,
+        "bermuda_sensors_present": bool(bermuda_sensors_present),
     }
 
 
@@ -313,4 +334,147 @@ def enrollment_rows(records: object) -> list[dict]:
             }
         )
     rows.reverse()
+    return rows
+
+
+# --- Wizard + locations shaping (pure, testable) ---------------------------
+
+ADVERTISED_NAMES = {"Keyboard": "Logitech K380", "Heart Sensor": "IRK Capture"}
+
+# Outcomes that end a ceremony without a usable enrollment. The wizard
+# shows a retry page for these instead of the verify page.
+RETRY_OUTCOMES = (
+    "advertising_timeout",
+    "station_unavailable",
+    "stopped",
+    "mismatch_recapture",
+    "private_ble_validation_failed",
+)
+
+
+def advertised_name(profile: str | None) -> str | None:
+    """Exact BLE name the station advertises for a profile."""
+    return ADVERTISED_NAMES.get(profile or "")
+
+
+def suggest_profile(device_label: str) -> str:
+    """Suggest a capture profile from a device label.
+
+    Android phones pair as Keyboard; Apple devices and watches pair as
+    Heart Sensor. Unknown labels default to Keyboard; the operator can
+    always change it in the wizard.
+    """
+    text = (device_label or "").lower()
+    apple = ("iphone", "ipad", "apple", "watch", "airpods")
+    if any(word in text for word in apple):
+        return "Heart Sensor"
+    return "Keyboard"
+
+
+def wizard_stage(
+    *,
+    ceremony_state: str,
+    last_outcome: str | None,
+    outcome_is_new: bool,
+) -> str:
+    """Wizard page the panel should show for a ceremony state.
+
+    Returns "wait" while a ceremony runs, "verify" when a fresh outcome
+    enrolled (or already existed), "retry" for a fresh failure outcome,
+    and "select" when idle with nothing new to show. The panel only
+    auto-advances on these transitions; manual Back/Next stays local.
+    """
+    if ceremony_state in (CEREMONY_WAITING, CEREMONY_ADVERTISING):
+        return "wait"
+    if outcome_is_new and last_outcome:
+        if last_outcome in RETRY_OUTCOMES or last_outcome.startswith(
+            "private_ble_abort_"
+        ):
+            # already_configured abort means the device is enrolled.
+            if last_outcome == "private_ble_abort_already_configured":
+                return "verify"
+            return "retry"
+        return "verify"
+    return "select"
+
+
+def verification_label(verification: str | None) -> str:
+    """Plain-words verification result for the verify page."""
+    return {
+        "verified": "Verified: the station confirmed the key resolves "
+        "the address the device connected from.",
+        "unverified": "Paired, unverified: the station could not confirm "
+        "during pairing that the key resolves the connecting address. "
+        "That is a verification gap, not a failure; a home tracker "
+        "below is evidence the key is valid.",
+        "mismatch": "Mismatch: the captured key did not verify against "
+        "the connecting address. Forget the pairing and capture again.",
+    }.get(verification or "", "Verification result not recorded.")
+
+
+def location_rows(devices: object) -> list[dict]:
+    """Shape IRK device locations for the panel, grouped by area.
+
+    Input dicts come from the manager's registry join. Only display
+    labels, area, distance, scanner, tracker state and timestamps are
+    exposed; any other field (ids, addresses, keys) is dropped.
+    Devices without Bermuda sensors sort last under "awaiting Bermuda".
+    """
+    if not isinstance(devices, list):
+        return []
+    rows = []
+    for device in devices:
+        if not isinstance(device, dict):
+            continue
+        area = device.get("area")
+        if not isinstance(area, str) or area in ("unknown", "unavailable", ""):
+            area = None
+        distance = device.get("distance")
+        if not isinstance(distance, (int, float)) or isinstance(distance, bool):
+            distance = None
+        rows.append(
+            {
+                "person_label": str(device.get("person_label") or ""),
+                "device_label": str(device.get("device_label") or "IRK device"),
+                "area": area,
+                "floor": (
+                    device.get("floor")
+                    if isinstance(device.get("floor"), str)
+                    and device.get("floor") not in ("unknown", "unavailable")
+                    else None
+                ),
+                "distance": None if distance is None else round(float(distance), 1),
+                "distance_unit": (
+                    device.get("distance_unit")
+                    if isinstance(device.get("distance_unit"), str)
+                    else None
+                ),
+                "nearest_scanner": (
+                    device.get("nearest_scanner")
+                    if isinstance(device.get("nearest_scanner"), str)
+                    and device.get("nearest_scanner")
+                    not in ("unknown", "unavailable")
+                    else None
+                ),
+                "tracker_state": (
+                    device.get("tracker_state")
+                    if device.get("tracker_state") in ("home", "not_home")
+                    else None
+                ),
+                "bermuda_present": bool(device.get("bermuda_present")),
+                "last_updated": (
+                    device.get("last_updated")
+                    if isinstance(device.get("last_updated"), str)
+                    else None
+                ),
+            }
+        )
+    rows.sort(
+        key=lambda r: (
+            r["area"] is None,
+            (r["area"] or "").lower(),
+            r["person_label"].lower(),
+            r["device_label"].lower(),
+        )
+    )
     return rows

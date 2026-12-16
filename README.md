@@ -11,7 +11,7 @@ hand, and records consent and outcome without storing the key.
 
 | Part | What it does |
 |---|---|
-| `custom_components/irk_enrollment/` | HACS integration: admin panel, ceremony services, capture handling, advertising watchdog, consent records |
+| `custom_components/irk_enrollment/` | HACS integration: admin panel with ceremony wizard and device locations, ceremony services, capture handling, advertising watchdog, consent records |
 | `esphome/atom-lite-irk-capture.yaml` | Capture station firmware config, M5Stack ATOM Lite |
 | `esphome/atoms3-lite-irk-capture.yaml` | Capture station firmware config, M5Stack AtomS3 Lite |
 | `docs/ceremony.md` | Enrollment ceremony and consent script |
@@ -149,3 +149,19 @@ terms.
 
 
 Panel Person and Device fields are searchable selectors: people come from Home Assistant `person.*` entities and devices from mobile-app/Bluetooth device-registry entries, shown by display name only. Typing a label manually always works for a person or device that does not exist in Home Assistant yet.
+
+## Panel wizard and locations
+
+The admin panel runs enrollment as a four-page wizard that advances
+automatically: **1 Select** (person/device pickers, profile suggested
+from the device), **2 Confirm authorization** (owner consent, Start
+disabled until checked), **3 Start and pair** (waiting-for-station on
+profile-change reboot, then the exact advertised name, pairing
+instructions, and timeout countdown), **4 Verify connection**
+(verified vs paired-unverified in plain words, Private BLE entry,
+tracker, and Bermuda sensor checks; failures get a retry page).
+
+The **Device locations** section lists every IRK device grouped by
+Bermuda area, with floor, distance, nearest scanner, tracker state,
+and last update. Devices Bermuda has not picked up yet show under
+"Awaiting Bermuda".

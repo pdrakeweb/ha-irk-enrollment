@@ -25,6 +25,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_call_later,
@@ -62,6 +63,7 @@ from .core import (
     Watchdog,
     derive_ceremony_state,
     enrollment_rows,
+    location_rows,
     parse_capture_event,
     status_payload,
     validate_start_request,
@@ -74,6 +76,13 @@ _LOGGER = logging.getLogger(__name__)
 
 def _option(entry: ConfigEntry, key: str, default):
     return entry.options.get(key, entry.data.get(key, default))
+
+
+def _as_float(value: object) -> float | None:
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
 
 
 class EnrollmentManager:
@@ -114,6 +123,8 @@ class EnrollmentManager:
         data = await self.store.async_load()
         if data and isinstance(data.get("records"), list):
             self.records = data["records"]
+            if self.records:
+                self.last_outcome = self.records[-1].get("outcome")
 
     async def _async_save(self) -> None:
         await self.store.async_save({"records": self.records})
@@ -238,6 +249,7 @@ class EnrollmentManager:
             switch is not None
             and switch.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
         )
+        loaded, tracker_home, bermuda_present = self._verify_checks()
         return status_payload(
             ceremony_state=derive_ceremony_state(
                 pending=self.pending is not None,
@@ -257,10 +269,125 @@ class EnrollmentManager:
             timeout_seconds_remaining=self.watchdog.seconds_remaining(
                 time.monotonic()
             ),
+            pending_profile=self.pending.profile if self.pending else None,
+            last_verification=(
+                self.records[-1].get("verification") if self.records else None
+            ),
+            last_person=(
+                self.records[-1].get("person_label") if self.records else None
+            ),
+            last_device=(
+                self.records[-1].get("device_label") if self.records else None
+            ),
+            last_finished_at=(
+                self.records[-1].get("finished_at") if self.records else None
+            ),
+            private_ble_loaded=loaded,
+            tracker_home=tracker_home,
+            bermuda_sensors_present=bermuda_present,
         )
 
     def enrollment_rows(self) -> list[dict]:
         return enrollment_rows(self.records)
+
+    def _private_ble_devices(self) -> list[dict]:
+        """Join Private BLE entries, Bermuda entities, enrollment labels.
+
+        Server-side only: ids and addresses never leave this method.
+        Bermuda creates its sensors on the same registry device as the
+        Private BLE entities, classified here by unique-id suffix.
+        Enrollment labels match by creation order (records store no key
+        or address to match on).
+        """
+        entries = [
+            entry
+            for entry in self.hass.config_entries.async_entries(
+                PRIVATE_BLE_DOMAIN
+            )
+        ]
+        entries.sort(key=lambda e: str(getattr(e, "created_at", "") or ""))
+        enrolled = [
+            r
+            for r in self.records
+            if isinstance(r, dict)
+            and str(r.get("outcome", "")).startswith(
+                ("enrolled", "private_ble_abort_already_configured")
+            )
+        ]
+        device_reg = dr.async_get(self.hass)
+        entity_reg = er.async_get(self.hass)
+        devices = []
+        for index, entry in enumerate(entries):
+            record = enrolled[index] if index < len(enrolled) else {}
+            device_ids = {
+                device.id
+                for device in device_reg.devices.values()
+                if entry.entry_id in device.config_entries
+            }
+            found: dict[str, object] = {}
+            bermuda_present = False
+            last_updated = None
+            for reg in entity_reg.entities.values():
+                if reg.device_id not in device_ids:
+                    continue
+                state = self.hass.states.get(reg.entity_id)
+                if state is None:
+                    continue
+                uid = str(reg.unique_id or "")
+                if reg.platform == PRIVATE_BLE_DOMAIN and reg.domain == "device_tracker":
+                    found["tracker_state"] = state.state
+                elif reg.platform == BERMUDA_DOMAIN:
+                    if uid.endswith("_floor"):
+                        found["floor"] = state.state
+                    elif uid.endswith("_range") and "_distance_to_" not in reg.entity_id and "unfiltered" not in reg.entity_id:
+                        # Bermuda distance unique id ends _range; the
+                        # per-scanner ones embed a scanner address.
+                        if uid.count(":") == 0:
+                            found["distance"] = _as_float(state.state)
+                            found["distance_unit"] = state.attributes.get(
+                                "unit_of_measurement"
+                            )
+                    elif uid.endswith("_scanner"):
+                        found["nearest_scanner"] = state.state
+                    elif reg.domain == "sensor" and ":" not in uid and "_" not in uid.rsplit("_", 1)[-1]:
+                        found["area"] = state.state
+                        bermuda_present = True
+                    if reg.domain == "sensor":
+                        bermuda_present = bermuda_present or "area" in found
+                stamp = state.last_updated.isoformat() if state.last_updated else None
+                if stamp and (last_updated is None or stamp > last_updated):
+                    last_updated = stamp
+            devices.append(
+                {
+                    "person_label": record.get("person_label", ""),
+                    "device_label": record.get("device_label")
+                    or f"IRK device {index + 1}",
+                    "area": found.get("area"),
+                    "floor": found.get("floor"),
+                    "distance": found.get("distance"),
+                    "distance_unit": found.get("distance_unit"),
+                    "nearest_scanner": found.get("nearest_scanner"),
+                    "tracker_state": found.get("tracker_state"),
+                    "bermuda_present": bermuda_present,
+                    "last_updated": last_updated,
+                    "_loaded": str(entry.state) in ("loaded", "ConfigEntryState.LOADED"),
+                }
+            )
+        return devices
+
+    def locations_payload(self) -> dict:
+        return {"locations": location_rows(self._private_ble_devices())}
+
+    def _verify_checks(self) -> tuple[bool, bool | None, bool]:
+        devices = self._private_ble_devices()
+        if not devices:
+            return False, None, False
+        loaded = any(d.pop("_loaded", False) for d in devices)
+        tracker_home = any(
+            d.get("tracker_state") == "home" for d in devices
+        ) or None
+        bermuda = any(d.get("bermuda_present") for d in devices)
+        return loaded, tracker_home, bermuda
 
     async def async_stop_ceremony(self, outcome: str = "stopped") -> None:
         self._cancel_station_wait()

@@ -21,11 +21,16 @@ stores this record without the key and without the device address.
 ## Steps
 
 1. Power the capture station. Confirm BLE Advertising is off.
-2. Open **IRK Enrollment** in the sidebar (admin only), enter person
-   and device labels, pick the profile, tick **Owner consent (required)**
-   ("The device owner agreed to this enrollment."; Start stays
-   disabled until it is checked), and press
-   **Start ceremony**.
+2. Open **IRK Enrollment** in the sidebar (admin only) and follow the
+   wizard: **1 Select** person, device, and profile (suggested from
+   the device), **2 Confirm authorization** — tick **Owner consent
+   (required)** ("The device owner agreed to this enrollment."; Start
+   stays disabled until it is checked) — then **Start ceremony**.
+   **3 Start and pair** shows the advertised name and countdown and
+   advances automatically; **4 Verify connection** reports verified
+   vs paired-unverified, Private BLE entry, tracker, and Bermuda
+   sensors, with a retry page on failure. The panel's **Device
+   locations** section shows every IRK device grouped by room.
    - Heart Sensor: Apple devices, Android watches. Advertises
      `IRK Capture`.
    - Keyboard: Android phones. Advertises `Logitech K380`.
