@@ -888,8 +888,11 @@ class IrkEnrollmentPanel extends HTMLElement {
           .table-wrap table.proxy-table { min-width: 0; font-size: 12px; }
           .proxy-table th, .proxy-table td { padding: 6px 4px; }
           .proxy-table .col-secondary { display: none; }
-          .signal-row, .signal-axis { grid-template-columns: minmax(82px, 1fr) 1.5fr minmax(76px, auto); gap: 6px; }
           .instrument-grid { grid-template-columns: 1fr; }
+          .profile-table { font-size: 12px; }
+          .profile-table th, .profile-table td { padding: 6px 3px; }
+          .profile-table input { width: 52px; min-width: 0; }
+          .profile-table button { padding: 5px 6px; }
           .device-detail-tabs button { padding: 9px 12px; }
         }
         .table-wrap button { margin: 0; padding: 5px 10px; }
@@ -958,8 +961,10 @@ class IrkEnrollmentPanel extends HTMLElement {
           min-width: 0; overflow-wrap: anywhere; }
         .room-section-head .badge { flex: none; }
         .room-empty { color: var(--secondary-text-color); margin: 4px 0; }
-        .room-section .find-table > tbody > tr:not(.find-detail)
-          > td:first-child { white-space: nowrap; }
+        @media (min-width: 621px) {
+          .room-section .find-table > tbody > tr:not(.find-detail)
+            > td:first-child { white-space: nowrap; }
+        }
         .room-section button[data-loc-toggle] { min-width: 40px;
           min-height: 40px; }
         @media (max-width: 620px) {
@@ -5527,7 +5532,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `Vertical attenuation applies only cross-floor in IRK distance ` +
         `and room scoring; positive increases cross-floor distance. ` +
         `Per-proxy overrides win over the profile.</p>` +
-        `<div class="setup-table-wrap"><table><tr><th>Profile</th><th>Horizontal dB</th><th>Vertical dB</th><th>Assigned</th><th></th></tr>${
+        `<div class="setup-table-wrap"><table class="profile-table"><tr><th>Profile</th><th>Horizontal dB</th><th>Vertical dB</th><th>Assigned</th><th></th></tr>${
           profileRows ||
           '<tr><td colspan="5">No profiles yet.</td></tr>'}</table></div>` +
         `<div><button class="secondary" data-action="profile-add-atom">` +

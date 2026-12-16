@@ -1,3 +1,7 @@
+## 0.16.7 — 2026-12-16
+
+- Mobile CSS fixes: signal axis labels, Locations device row overlap, Adjustment profiles table fit.
+
 ## 0.16.6 — 2026-12-16
 
 - Details tab room belief is a top-5 bar chart; other rooms collapsed aggregate. Uniform belief labeled no evidence. Credible-set narrative removed.
