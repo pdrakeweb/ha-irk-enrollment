@@ -1,5 +1,7 @@
 # Dual-mode capture image - M5Stack ATOM Lite (ESP32-PICO-D4)
-# Install FIRST (lands in the inactive OTA slot), then atom-lite-dual-proxy.yaml.
+# Install SECOND, after atom-lite-dual-proxy.yaml. Its OTA boot
+# has no capture flag, so it returns to the new proxy image at once,
+# leaving this image in the inactive slot for button toggles.
 # Button press in proxy image boots this image: red LED, advertising on,
 # 5-minute window. Button press, capture success, or expiry boots back
 # to the proxy image. See docs/dual-mode-custom-proxy.md.
@@ -11,7 +13,7 @@ substitutions:
 
 esphome:
   name: irk-capture
-  friendly_name: IRK Capture
+  friendly_name: Office Proxy
   on_boot:
     - priority: 200
       then:
@@ -30,13 +32,26 @@ esp32:
       enable_lwip_assert: false
 
 logger:
-  level: INFO
+  level: DEBUG
+  logs:
+    api: DEBUG
+    wifi: DEBUG
+    ota: DEBUG
+    bluetooth_proxy: DEBUG
+    esp32_ble_tracker: DEBUG
+    dual_mode: DEBUG
   task_log_buffer_size: 2048
+
+debug:
+  update_interval: 30s
 
 api:
   encryption:
     key: !secret irk_capture_api_key
-  reboot_timeout: 0s
+  # Official ESPHome default. Capture window (5min) expires first;
+  # this is only a wedged-stack backstop.
+  reboot_timeout: 15min
+  max_connections: 8
 
 ota:
   - platform: esphome
@@ -80,11 +95,17 @@ irk_capture:
   continuous_mode: false
   max_captures: 1
   on_capture:
-    - light.turn_on:
-        id: mode_led
-        effect: "Blink Green"
-    - delay: 15s
-    - lambda: 'id(dual)->return_to_proxy_and_reboot();'
+    - if:
+        condition:
+          lambda: 'return !id(dual)->capture_success_return_allowed();'
+        then:
+          - logger.log: "Ignoring capture event in first 20s of window"
+        else:
+          - light.turn_on:
+              id: mode_led
+              effect: "Blink Green"
+          - delay: 15s
+          - lambda: 'id(dual)->return_to_proxy_and_reboot();'
 
 packages:
   device:
@@ -104,7 +125,11 @@ binary_sensor:
       - delayed_on: 50ms
     on_press:
       then:
-        - script.execute: switch_mode
+        - if:
+            condition:
+              lambda: 'return id(dual)->button_toggle_allowed();'
+            then:
+              - script.execute: switch_mode
   - platform: template
     name: "Capture Window Active"
     id: capture_window_active
@@ -150,6 +175,17 @@ text_sensor:
     id: firmware_mode
     lambda: 'return {"capture"};'
     update_interval: 10s
+  - platform: template
+    name: "Last Mode Switch Reason"
+    id: last_mode_switch_reason
+    lambda: 'return id(dual)->last_switch_reason();'
+    update_interval: 30s
+
+  - platform: template
+    name: "Reset Reason"
+    lambda: 'return id(dual)->reset_reason();'
+    update_interval: 60s
+    entity_category: diagnostic
 
 sensor:
   - platform: template
@@ -159,6 +195,34 @@ sensor:
     accuracy_decimals: 0
     update_interval: 1s
     lambda: 'return id(dual)->capture_remaining_s();'
+
+  - platform: template
+    name: "Boot Count"
+    lambda: 'return id(dual)->boot_count();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "API Disconnect Count"
+    lambda: 'return id(dual)->api_disconnect_count();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Watchdog Nudge Count"
+    lambda: 'return id(dual)->watchdog_nudge_count();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Free"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_free();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Min Free"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_min_free();'
+    update_interval: 30s
+    entity_category: diagnostic
 
 button:
   - platform: template

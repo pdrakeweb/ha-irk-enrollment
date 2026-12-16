@@ -1,8 +1,10 @@
 # ============================================================
 # ATOM Lite dual-mode firmware: install both images by OTA
 # Run in Windows PowerShell 5.1 on Prometheus or laptop.
-# Order matters: capture image first, proxy second
-# (boots to proxy). Each compile can take several
+# Order matters: proxy image first, capture second.
+# Capture's flagless OTA boot returns to proxy at once,
+# leaving the pair intact. Capture-first would leave two
+# proxy images. Each compile can take several
 # minutes with long quiet stretches - wait, do not interrupt.
 # Expected end state: green LED, Firmware Mode proxy in HA.
 # Button press then opens the 5-minute capture window.
@@ -30,15 +32,15 @@ Write-Host '[3/6] Copying local secrets next to ESPHome configs. Values are not 
 Copy-Item -LiteralPath $secretsSource -Destination (Join-Path $root 'esphome\secrets.yaml') -Force
 
 Set-Location (Join-Path $root 'esphome')
-Write-Host '[4/6] Compiling CAPTURE image and OTA to irk-capture.local (lands).'
+Write-Host '[4/6] Compiling PROXY image and OTA to irk-capture.local (lands).'
 Write-Host 'Long quiet stretches during compile are normal. Do not interrupt.'
-esphome.exe run atom-lite-dual-capture.yaml --device irk-capture.local
-if ($LASTEXITCODE -ne 0) { throw "Capture image OTA failed with exit code $LASTEXITCODE" }
-
-Write-Host '[5/6] Compiling PROXY image and OTA to irk-capture.local (lands).'
-Write-Host 'Device is in capture mode until this lands; that is expected.'
 esphome.exe run atom-lite-dual-proxy.yaml --device irk-capture.local
-if ($LASTEXITCODE -ne 0) { throw "Proxy image OTA failed with exit code $LASTEXITCODE. Device remains in capture mode; rerun this script." }
+if ($LASTEXITCODE -ne 0) { throw "Proxy image OTA failed with exit code $LASTEXITCODE" }
+
+Write-Host '[5/6] Compiling CAPTURE image and OTA to irk-capture.local (lands).'
+Write-Host 'Capture install boot returns to proxy at once; that is expected.'
+esphome.exe run atom-lite-dual-capture.yaml --device irk-capture.local
+if ($LASTEXITCODE -ne 0) { throw "Capture image OTA failed with exit code $LASTEXITCODE. Device is proxy-only; rerun this script." }
 
 Write-Host '[6/6] Done. ATOM should reboot green (proxy mode).'
 Write-Host 'Press button: red LED, 5-minute capture window. Press again: back to proxy.'

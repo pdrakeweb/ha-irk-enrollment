@@ -1,5 +1,8 @@
 # Dual-mode proxy image - M5Stack ATOM Lite (ESP32-PICO-D4)
-# Install SECOND (boots as normal duty): green LED,
+# Install FIRST, then the capture image (see docs: capture OTA
+# boot auto-returns to proxy, so capture must land second).
+# Normal duty: solid green LED with live HA session, yellow blink
+# disconnected,
 # Bluetooth proxy 3 active slots, Bermuda scanner. Button press boots
 # the capture image for a 5-minute IRK capture window.
 # See docs/dual-mode-custom-proxy.md.
@@ -9,13 +12,13 @@
 
 esphome:
   name: irk-capture
-  friendly_name: IRK Capture
+  friendly_name: Office Proxy
   on_boot:
     - priority: 200
       then:
         - light.turn_on:
             id: mode_led
-            effect: "Blink Green"
+            effect: "Blink Yellow"
 
 esp32:
   variant: esp32
@@ -28,13 +31,30 @@ esp32:
       enable_lwip_assert: false
 
 logger:
-  level: INFO
+  level: DEBUG
+  logs:
+    api: DEBUG
+    wifi: DEBUG
+    ota: DEBUG
+    bluetooth_proxy: DEBUG
+    esp32_ble_tracker: DEBUG
+    dual_mode: DEBUG
   task_log_buffer_size: 2048
+
+debug:
+  update_interval: 30s
 
 api:
   encryption:
     key: !secret irk_capture_api_key
-  reboot_timeout: 0s
+  # Official ESPHome recovery stage (default 15min): reboot if no
+  # authenticated API client for 5min. Watchdog nudges come first.
+  reboot_timeout: 5min
+  max_connections: 8
+  # No per-client hooks for LED/watchdog state: any authenticated
+  # client (log/OTA probe) fired them while the HA session was gone.
+  # dual_mode polls the authoritative HA state-subscription session;
+  # the interval below drives the LED from that.
 
 ota:
   - platform: esphome
@@ -45,15 +65,9 @@ wifi:
   password: !secret wifi_password
   power_save_mode: NONE
   fast_connect: true
-  on_connect:
-    - delay: 3s
-    - light.turn_on:
-        id: mode_led
-        effect: none
-        red: 0%
-        green: 100%
-        blue: 0%
-        brightness: 40%
+  # Solid green only with a verified HA API session; otherwise blink
+  # yellow. Driven by the interval below from dual_mode's authoritative
+  # poll, not by connect/disconnect hooks.
   ap:
     ssid: "IRK Capture Fallback"
     password: !secret irk_capture_ap_password
@@ -69,6 +83,36 @@ external_components:
 dual_mode:
   id: dual
   role: proxy
+
+globals:
+  - id: led_shows_connected
+    type: bool
+    restore_value: false
+    initial_value: 'false'
+
+interval:
+  - interval: 1s
+    then:
+      - if:
+          condition:
+            lambda: 'return id(dual)->ha_connected() != id(led_shows_connected);'
+          then:
+            - lambda: 'id(led_shows_connected) = id(dual)->ha_connected();'
+            - if:
+                condition:
+                  lambda: 'return id(dual)->ha_connected();'
+                then:
+                  - light.turn_on:
+                      id: mode_led
+                      effect: none
+                      red: 0%
+                      green: 100%
+                      blue: 0%
+                      brightness: 40%
+                else:
+                  - light.turn_on:
+                      id: mode_led
+                      effect: "Blink Yellow"
 
 esp32_ble_tracker:
 
@@ -87,7 +131,11 @@ binary_sensor:
       - delayed_on: 50ms
     on_press:
       then:
-        - script.execute: switch_mode
+        - if:
+            condition:
+              lambda: 'return id(dual)->button_toggle_allowed();'
+            then:
+              - script.execute: switch_mode
   - platform: template
     name: "Capture Window Active"
     id: capture_window_active
@@ -116,12 +164,12 @@ light:
             - state: false
               duration: 250ms
       - strobe:
-          name: "Blink Green"
+          name: "Blink Yellow"
           colors:
             - state: true
               brightness: 40%
-              red: 0%
-              green: 100%
+              red: 100%
+              green: 60%
               blue: 0%
               duration: 250ms
             - state: false
@@ -133,6 +181,11 @@ text_sensor:
     id: firmware_mode
     lambda: 'return {"proxy"};'
     update_interval: 10s
+  - platform: template
+    name: "Last Mode Switch Reason"
+    id: last_mode_switch_reason
+    lambda: 'return id(dual)->last_switch_reason();'
+    update_interval: 30s
   # Same entity names as the capture image so HA keeps one device and
   # the ceremony integration reads a clear state instead of unavailable.
   - platform: template
@@ -152,6 +205,12 @@ text_sensor:
       name: "SSID"
       entity_category: diagnostic
 
+  - platform: template
+    name: "Reset Reason"
+    lambda: 'return id(dual)->reset_reason();'
+    update_interval: 60s
+    entity_category: diagnostic
+
 sensor:
   - platform: template
     name: "Capture Window Remaining"
@@ -170,6 +229,34 @@ sensor:
 
 # Physical-presence gate: HA cannot start capture advertising from
 # proxy mode. Turning this on only logs; press the button.
+  - platform: template
+    name: "Boot Count"
+    lambda: 'return id(dual)->boot_count();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "API Disconnect Count"
+    lambda: 'return id(dual)->api_disconnect_count();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Watchdog Nudge Count"
+    lambda: 'return id(dual)->watchdog_nudge_count();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Free"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_free();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Min Free"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_min_free();'
+    update_interval: 30s
+    entity_category: diagnostic
+
 switch:
   - platform: template
     name: "BLE Advertising"
