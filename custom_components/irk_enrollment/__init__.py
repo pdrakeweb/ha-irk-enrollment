@@ -319,10 +319,24 @@ class EnrollmentManager:
         devices = []
         for index, entry in enumerate(entries):
             record = enrolled[index] if index < len(enrolled) else {}
+            # Bermuda registers its own device entry for the same
+            # physical device, linked by a shared identifier rather
+            # than a shared device id. Join on identifiers.
+            own_devices = [
+                device
+                for device in device_reg.devices.values()
+                if entry.entry_id in device.config_entries
+            ]
+            identifiers = {
+                identifier
+                for device in own_devices
+                for identifier in device.identifiers
+            }
             device_ids = {
                 device.id
                 for device in device_reg.devices.values()
-                if entry.entry_id in device.config_entries
+                if device.id in {d.id for d in own_devices}
+                or identifiers.intersection(device.identifiers)
             }
             found: dict[str, object] = {}
             bermuda_present = False
