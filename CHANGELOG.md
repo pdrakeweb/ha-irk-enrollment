@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.1 — 2026-12-15
+
+- Calibration session summaries sent to the panel carry a proxy count,
+  not proxy addresses.
+
 ## 0.5.0 — 2026-12-15
 
 Room classifier shadow mode, complementing Bermuda:

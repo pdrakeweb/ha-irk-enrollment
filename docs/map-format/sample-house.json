@@ -1,0 +1,1326 @@
+{
+  "format": "irk-house-map",
+  "schema_version": "1.0.0",
+  "metadata": {
+    "map_id": "00000000-0000-4000-8000-000000000001",
+    "name": "Pete's house (PLACEHOLDER sample)",
+    "revision": 1,
+    "created_at": "2026-12-15T22:12:57-05:00",
+    "updated_at": "2026-12-15T22:12:57-05:00",
+    "placeholder": true,
+    "source": {
+      "app": "placeholder-sample",
+      "app_version": null,
+      "device": null,
+      "method": "placeholder"
+    },
+    "notes": "ALL geometry, elevations, adjacency and positions in this file are PLACEHOLDER (placeholder:true on every object). Room and proxy names are real; shapes, sizes and layout are invented rectangles. ha_area_id / ha_scanner_id are null because the exact HA registry ids were not read for this sample - fill them from HA, never guess. Replace map_id/frame_id UUIDs when a real scan is emitted."
+  },
+  "coordinate_system": {
+    "units": "m",
+    "handedness": "right",
+    "axes": {
+      "x": "plan_right",
+      "y": "plan_up",
+      "z": "up"
+    },
+    "origin": {
+      "description": "PLACEHOLDER origin: inside face of the SW corner of the main floor at finished-floor surface. A real scan must re-describe and re-anchor this.",
+      "anchor_room_id": "living_room",
+      "placeholder": true
+    },
+    "frame_id": "00000000-0000-4000-8000-000000000002",
+    "north_offset_deg": null,
+    "notes": "PLACEHOLDER frame. +x right on plan, +y up on plan, +z up. North unknown, hence null."
+  },
+  "floors": [
+    {
+      "id": "basement",
+      "name": "Basement",
+      "level": -1,
+      "elevation_m": -2.7,
+      "ceiling_height_m": 2.4,
+      "ha_floor_id": null,
+      "slab_attenuation_class": "wood_floor",
+      "slab_attenuation_db_estimate": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER elevation."
+    },
+    {
+      "id": "main",
+      "name": "Main floor",
+      "level": 0,
+      "elevation_m": 0.0,
+      "ceiling_height_m": 2.7,
+      "ha_floor_id": null,
+      "slab_attenuation_class": "wood_floor",
+      "slab_attenuation_db_estimate": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER elevation/ceiling."
+    },
+    {
+      "id": "upper",
+      "name": "Upper floor",
+      "level": 1,
+      "elevation_m": 2.9,
+      "ceiling_height_m": 2.7,
+      "ha_floor_id": null,
+      "slab_attenuation_class": "wood_floor",
+      "slab_attenuation_db_estimate": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER floor - existence/layout of upstairs rooms not verified for this sample."
+    },
+    {
+      "id": "attic",
+      "name": "Attic",
+      "level": 2,
+      "elevation_m": 5.8,
+      "ceiling_height_m": 2.2,
+      "ha_floor_id": null,
+      "slab_attenuation_class": "wood_floor",
+      "slab_attenuation_db_estimate": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER elevation."
+    }
+  ],
+  "rooms": [
+    {
+      "id": "living_room",
+      "name": "Living Room",
+      "floor_id": "main",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": "Living Room",
+      "polygon": {
+        "exterior": [
+          [
+            0,
+            0
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER geometry - rectangle invented for format demonstration, not measured.",
+      "label_position": [
+        3,
+        2.5
+      ]
+    },
+    {
+      "id": "kitchen",
+      "name": "Kitchen",
+      "floor_id": "main",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": "Kitchen",
+      "polygon": {
+        "exterior": [
+          [
+            6,
+            0
+          ],
+          [
+            12,
+            0
+          ],
+          [
+            12,
+            5
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            0
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER geometry - rectangle invented for format demonstration, not measured.",
+      "label_position": [
+        9,
+        2.5
+      ]
+    },
+    {
+      "id": "dining_room_placeholder",
+      "name": "Dining Room (placeholder)",
+      "floor_id": "main",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": null,
+      "polygon": {
+        "exterior": [
+          [
+            6,
+            5
+          ],
+          [
+            12,
+            5
+          ],
+          [
+            12,
+            8
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            6,
+            5
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER generic room - not confirmed to exist in this position/shape.",
+      "label_position": [
+        9,
+        6.5
+      ]
+    },
+    {
+      "id": "hallway_placeholder",
+      "name": "Hallway (placeholder)",
+      "floor_id": "main",
+      "kind": "corridor",
+      "ha_area_id": null,
+      "ha_area_name_hint": null,
+      "polygon": {
+        "exterior": [
+          [
+            0,
+            5
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            5
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER generic room - stairs/hall layout invented.",
+      "label_position": [
+        3,
+        6.5
+      ]
+    },
+    {
+      "id": "bedroom_1_placeholder",
+      "name": "Bedroom 1 (placeholder)",
+      "floor_id": "upper",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": null,
+      "polygon": {
+        "exterior": [
+          [
+            0,
+            0
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER generic room.",
+      "label_position": [
+        3,
+        2.5
+      ]
+    },
+    {
+      "id": "bedroom_2_placeholder",
+      "name": "Bedroom 2 (placeholder)",
+      "floor_id": "upper",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": null,
+      "polygon": {
+        "exterior": [
+          [
+            6,
+            0
+          ],
+          [
+            12,
+            0
+          ],
+          [
+            12,
+            5
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            0
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER generic room.",
+      "label_position": [
+        9,
+        2.5
+      ]
+    },
+    {
+      "id": "bathroom_placeholder",
+      "name": "Bathroom (placeholder)",
+      "floor_id": "upper",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": null,
+      "polygon": {
+        "exterior": [
+          [
+            0,
+            5
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            5
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER generic room.",
+      "label_position": [
+        2,
+        6.5
+      ]
+    },
+    {
+      "id": "upper_hallway_placeholder",
+      "name": "Upper Hallway (placeholder)",
+      "floor_id": "upper",
+      "kind": "corridor",
+      "ha_area_id": null,
+      "ha_area_name_hint": null,
+      "polygon": {
+        "exterior": [
+          [
+            4,
+            5
+          ],
+          [
+            12,
+            5
+          ],
+          [
+            12,
+            8
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            4,
+            5
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER generic room.",
+      "label_position": [
+        8,
+        6.5
+      ]
+    },
+    {
+      "id": "basement",
+      "name": "Basement",
+      "floor_id": "basement",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": "Basement",
+      "polygon": {
+        "exterior": [
+          [
+            0,
+            0
+          ],
+          [
+            12,
+            0
+          ],
+          [
+            12,
+            8
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER geometry - rectangle invented for format demonstration, not measured.",
+      "label_position": [
+        6,
+        4
+      ]
+    },
+    {
+      "id": "attic",
+      "name": "Attic",
+      "floor_id": "attic",
+      "kind": "enclosed",
+      "ha_area_id": null,
+      "ha_area_name_hint": "Attic",
+      "polygon": {
+        "exterior": [
+          [
+            0,
+            0
+          ],
+          [
+            12,
+            0
+          ],
+          [
+            12,
+            6
+          ],
+          [
+            0,
+            6
+          ],
+          [
+            0,
+            0
+          ]
+        ]
+      },
+      "placeholder": true,
+      "notes": "PLACEHOLDER geometry - rectangle invented for format demonstration, not measured.",
+      "label_position": [
+        6,
+        3
+      ]
+    }
+  ],
+  "walls": [
+    {
+      "id": "wall_living_kitchen_s",
+      "floor_id": "main",
+      "start": [
+        6,
+        0
+      ],
+      "end": [
+        6,
+        2
+      ],
+      "kind": "partition",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "living_room",
+      "side_b_room_id": "kitchen",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER. Split around the living/kitchen opening."
+    },
+    {
+      "id": "wall_living_kitchen_n",
+      "floor_id": "main",
+      "start": [
+        6,
+        3
+      ],
+      "end": [
+        6,
+        5
+      ],
+      "kind": "partition",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "living_room",
+      "side_b_room_id": "kitchen",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_kitchen_dining_w",
+      "floor_id": "main",
+      "start": [
+        6,
+        5
+      ],
+      "end": [
+        8.5,
+        5
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "kitchen",
+      "side_b_room_id": "dining_room_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_kitchen_dining_e",
+      "floor_id": "main",
+      "start": [
+        9.5,
+        5
+      ],
+      "end": [
+        12,
+        5
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "kitchen",
+      "side_b_room_id": "dining_room_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_living_hall_w",
+      "floor_id": "main",
+      "start": [
+        0,
+        5
+      ],
+      "end": [
+        2.5,
+        5
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "living_room",
+      "side_b_room_id": "hallway_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_living_hall_e",
+      "floor_id": "main",
+      "start": [
+        3.5,
+        5
+      ],
+      "end": [
+        6,
+        5
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "living_room",
+      "side_b_room_id": "hallway_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_hall_dining_s",
+      "floor_id": "main",
+      "start": [
+        6,
+        5
+      ],
+      "end": [
+        6,
+        6
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "hallway_placeholder",
+      "side_b_room_id": "dining_room_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_hall_dining_n",
+      "floor_id": "main",
+      "start": [
+        6,
+        7
+      ],
+      "end": [
+        6,
+        8
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "hallway_placeholder",
+      "side_b_room_id": "dining_room_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_main_south",
+      "floor_id": "main",
+      "start": [
+        0,
+        0
+      ],
+      "end": [
+        12,
+        0
+      ],
+      "kind": "exterior",
+      "attenuation_class": "insulated_drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.2,
+      "side_a_room_id": "living_room",
+      "side_b_room_id": null,
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER exterior wall (side rooms simplified to one room)."
+    },
+    {
+      "id": "wall_main_north",
+      "floor_id": "main",
+      "start": [
+        0,
+        8
+      ],
+      "end": [
+        12,
+        8
+      ],
+      "kind": "exterior",
+      "attenuation_class": "insulated_drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.2,
+      "side_a_room_id": "hallway_placeholder",
+      "side_b_room_id": null,
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER exterior wall."
+    },
+    {
+      "id": "wall_upper_bedrooms",
+      "floor_id": "upper",
+      "start": [
+        6,
+        0
+      ],
+      "end": [
+        6,
+        5
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "bedroom_1_placeholder",
+      "side_b_room_id": "bedroom_2_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER. No door: wall-adjacent but not traversable - deliberately no transition edge."
+    },
+    {
+      "id": "wall_bathroom_hall_s",
+      "floor_id": "upper",
+      "start": [
+        4,
+        5
+      ],
+      "end": [
+        4,
+        6
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "bathroom_placeholder",
+      "side_b_room_id": "upper_hallway_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "wall_bathroom_hall_n",
+      "floor_id": "upper",
+      "start": [
+        4,
+        7
+      ],
+      "end": [
+        4,
+        8
+      ],
+      "kind": "interior",
+      "attenuation_class": "drywall",
+      "attenuation_db_estimate": null,
+      "thickness_m": 0.12,
+      "side_a_room_id": "bathroom_placeholder",
+      "side_b_room_id": "upper_hallway_placeholder",
+      "material": null,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    }
+  ],
+  "openings": [
+    {
+      "id": "opening_living_kitchen",
+      "floor_id": "main",
+      "kind": "open",
+      "start": [
+        6,
+        2
+      ],
+      "end": [
+        6,
+        3
+      ],
+      "connects_room_ids": [
+        "living_room",
+        "kitchen"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": false,
+      "attenuation_class": "open",
+      "placeholder": true,
+      "notes": "PLACEHOLDER opening; tablet proxy sits on this boundary."
+    },
+    {
+      "id": "opening_kitchen_dining",
+      "floor_id": "main",
+      "kind": "open",
+      "start": [
+        8.5,
+        5
+      ],
+      "end": [
+        9.5,
+        5
+      ],
+      "connects_room_ids": [
+        "kitchen",
+        "dining_room_placeholder"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": false,
+      "attenuation_class": "open",
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "door_living_hall",
+      "floor_id": "main",
+      "kind": "door",
+      "start": [
+        2.5,
+        5
+      ],
+      "end": [
+        3.5,
+        5
+      ],
+      "connects_room_ids": [
+        "living_room",
+        "hallway_placeholder"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": false,
+      "attenuation_class": "light_partition",
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "door_hall_dining",
+      "floor_id": "main",
+      "kind": "door",
+      "start": [
+        6,
+        6
+      ],
+      "end": [
+        6,
+        7
+      ],
+      "connects_room_ids": [
+        "hallway_placeholder",
+        "dining_room_placeholder"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": false,
+      "attenuation_class": "light_partition",
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "door_upper_hall_bedroom1",
+      "floor_id": "upper",
+      "kind": "door",
+      "start": [
+        4.5,
+        5
+      ],
+      "end": [
+        5.5,
+        5
+      ],
+      "connects_room_ids": [
+        "upper_hallway_placeholder",
+        "bedroom_1_placeholder"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": true,
+      "attenuation_class": "light_partition",
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "door_upper_hall_bedroom2",
+      "floor_id": "upper",
+      "kind": "door",
+      "start": [
+        8,
+        5
+      ],
+      "end": [
+        9,
+        5
+      ],
+      "connects_room_ids": [
+        "upper_hallway_placeholder",
+        "bedroom_2_placeholder"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": true,
+      "attenuation_class": "light_partition",
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "door_upper_hall_bathroom",
+      "floor_id": "upper",
+      "kind": "door",
+      "start": [
+        4,
+        6
+      ],
+      "end": [
+        4,
+        7
+      ],
+      "connects_room_ids": [
+        "upper_hallway_placeholder",
+        "bathroom_placeholder"
+      ],
+      "exterior": false,
+      "wall_id": null,
+      "normally_closed": true,
+      "attenuation_class": "light_partition",
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    }
+  ],
+  "transitions": [
+    {
+      "id": "tr_living_kitchen",
+      "from_room_id": "living_room",
+      "to_room_id": "kitchen",
+      "kind": "open",
+      "bidirectional": true,
+      "opening_id": "opening_living_kitchen",
+      "traversal_cost": 0.5,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_kitchen_dining",
+      "from_room_id": "kitchen",
+      "to_room_id": "dining_room_placeholder",
+      "kind": "open",
+      "bidirectional": true,
+      "opening_id": "opening_kitchen_dining",
+      "traversal_cost": 0.5,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_living_hall",
+      "from_room_id": "living_room",
+      "to_room_id": "hallway_placeholder",
+      "kind": "door",
+      "bidirectional": true,
+      "opening_id": "door_living_hall",
+      "traversal_cost": 1.0,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_hall_dining",
+      "from_room_id": "hallway_placeholder",
+      "to_room_id": "dining_room_placeholder",
+      "kind": "door",
+      "bidirectional": true,
+      "opening_id": "door_hall_dining",
+      "traversal_cost": 1.0,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_hall_basement_stair",
+      "from_room_id": "hallway_placeholder",
+      "to_room_id": "basement",
+      "kind": "stair",
+      "bidirectional": true,
+      "opening_id": null,
+      "traversal_cost": 3.0,
+      "waypoints": [
+        [
+          1,
+          6.5,
+          0.0
+        ],
+        [
+          1,
+          6.5,
+          -2.7
+        ]
+      ],
+      "placeholder": true,
+      "notes": "PLACEHOLDER stair adjacency - real stair location unknown."
+    },
+    {
+      "id": "tr_hall_upper_stair",
+      "from_room_id": "hallway_placeholder",
+      "to_room_id": "upper_hallway_placeholder",
+      "kind": "stair",
+      "bidirectional": true,
+      "opening_id": null,
+      "traversal_cost": 3.0,
+      "waypoints": [
+        [
+          5,
+          6.5,
+          0.0
+        ],
+        [
+          5,
+          6.5,
+          2.9
+        ]
+      ],
+      "placeholder": true,
+      "notes": "PLACEHOLDER stair adjacency."
+    },
+    {
+      "id": "tr_upper_bedroom1",
+      "from_room_id": "upper_hallway_placeholder",
+      "to_room_id": "bedroom_1_placeholder",
+      "kind": "door",
+      "bidirectional": true,
+      "opening_id": "door_upper_hall_bedroom1",
+      "traversal_cost": 1.0,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_upper_bedroom2",
+      "from_room_id": "upper_hallway_placeholder",
+      "to_room_id": "bedroom_2_placeholder",
+      "kind": "door",
+      "bidirectional": true,
+      "opening_id": "door_upper_hall_bedroom2",
+      "traversal_cost": 1.0,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_upper_bathroom",
+      "from_room_id": "upper_hallway_placeholder",
+      "to_room_id": "bathroom_placeholder",
+      "kind": "door",
+      "bidirectional": true,
+      "opening_id": "door_upper_hall_bathroom",
+      "traversal_cost": 1.0,
+      "placeholder": true,
+      "notes": "PLACEHOLDER adjacency."
+    },
+    {
+      "id": "tr_upper_attic_hatch",
+      "from_room_id": "upper_hallway_placeholder",
+      "to_room_id": "attic",
+      "kind": "hatch",
+      "bidirectional": true,
+      "opening_id": null,
+      "traversal_cost": 4.0,
+      "waypoints": [
+        [
+          8,
+          6.5,
+          2.9
+        ],
+        [
+          8,
+          6.5,
+          5.8
+        ]
+      ],
+      "placeholder": true,
+      "notes": "PLACEHOLDER attic access adjacency."
+    }
+  ],
+  "proxies": [
+    {
+      "id": "ble_proxy_tablet",
+      "name": "BLE Proxy Tablet",
+      "aliases": [],
+      "ha_scanner_id": null,
+      "ha_device_id": null,
+      "ha_area_id": null,
+      "room_id": null,
+      "floor_id": "main",
+      "position": [
+        6,
+        2.5,
+        1.2
+      ],
+      "boundary": true,
+      "boundary_room_ids": [
+        "living_room",
+        "kitchen"
+      ],
+      "orientation": {
+        "yaw_deg": null,
+        "pitch_deg": null,
+        "notes": "PLACEHOLDER orientation unknown."
+      },
+      "mount": "unknown",
+      "antenna": {
+        "type": null,
+        "gain_dbi": null,
+        "notes": "Tablet internal antenna; exact spot is the living room/kitchen boundary - nearest-room attribution is ambiguous by design."
+      },
+      "placeholder": true,
+      "notes": "Real proxy, PLACEHOLDER position on the placeholder living/kitchen boundary. Fill ha_scanner_id from HA."
+    },
+    {
+      "id": "kitchen_gl_s10_058978",
+      "name": "Kitchen GL-S10 058978",
+      "aliases": [
+        "Bluetooth Proxy 058978"
+      ],
+      "ha_scanner_id": null,
+      "ha_device_id": null,
+      "ha_area_id": null,
+      "room_id": "kitchen",
+      "floor_id": "main",
+      "position": [
+        9,
+        1,
+        2.2
+      ],
+      "boundary": false,
+      "boundary_room_ids": [],
+      "orientation": {
+        "yaw_deg": null,
+        "pitch_deg": null,
+        "notes": "PLACEHOLDER."
+      },
+      "mount": "unknown",
+      "antenna": {
+        "type": "GL-S10 internal",
+        "gain_dbi": null,
+        "notes": "PLACEHOLDER mount/orientation."
+      },
+      "placeholder": true,
+      "notes": "Real proxy (kitchen GL-S10), PLACEHOLDER position."
+    },
+    {
+      "id": "kitchen_gateway_868420",
+      "name": "Kitchen Gateway 868420",
+      "aliases": [
+        "Bluetooth Proxy 868420",
+        "Kitchen Bluetooth Gateway"
+      ],
+      "ha_scanner_id": null,
+      "ha_device_id": null,
+      "ha_area_id": null,
+      "room_id": "kitchen",
+      "floor_id": "main",
+      "position": [
+        11,
+        4.5,
+        2.2
+      ],
+      "boundary": false,
+      "boundary_room_ids": [],
+      "orientation": {
+        "yaw_deg": null,
+        "pitch_deg": null,
+        "notes": "PLACEHOLDER."
+      },
+      "mount": "unknown",
+      "antenna": {
+        "type": "GL-S10 internal",
+        "gain_dbi": null,
+        "notes": "PLACEHOLDER mount/orientation."
+      },
+      "placeholder": true,
+      "notes": "Real proxy (kitchen GL-S10 gateway), PLACEHOLDER position."
+    },
+    {
+      "id": "attic_s10",
+      "name": "Attic S10",
+      "aliases": [
+        "attic-s10-bt-proxy-d084ec"
+      ],
+      "ha_scanner_id": null,
+      "ha_device_id": null,
+      "ha_area_id": null,
+      "room_id": "attic",
+      "floor_id": "attic",
+      "position": [
+        6,
+        3,
+        7.3
+      ],
+      "boundary": false,
+      "boundary_room_ids": [],
+      "orientation": {
+        "yaw_deg": null,
+        "pitch_deg": null,
+        "notes": "PLACEHOLDER."
+      },
+      "mount": "unknown",
+      "antenna": {
+        "type": "GL-S10 internal",
+        "gain_dbi": null,
+        "notes": "PLACEHOLDER mount/orientation."
+      },
+      "placeholder": true,
+      "notes": "Real proxy (attic GL-S10), PLACEHOLDER position."
+    },
+    {
+      "id": "basement_usb",
+      "name": "Basement USB",
+      "aliases": [
+        "Basement Bluetooth Adapter",
+        "HA Bluetooth Adapter"
+      ],
+      "ha_scanner_id": null,
+      "ha_device_id": null,
+      "ha_area_id": null,
+      "room_id": "basement",
+      "floor_id": "basement",
+      "position": [
+        6,
+        4,
+        -1.2
+      ],
+      "boundary": false,
+      "boundary_room_ids": [],
+      "orientation": {
+        "yaw_deg": null,
+        "pitch_deg": null,
+        "notes": "PLACEHOLDER."
+      },
+      "mount": "usb_host",
+      "antenna": {
+        "type": "USB adapter, big external antenna",
+        "gain_dbi": null,
+        "notes": "External antenna orientation/gain not recorded - PLACEHOLDER."
+      },
+      "placeholder": true,
+      "notes": "Real proxy (basement USB adapter), PLACEHOLDER position."
+    }
+  ],
+  "calibration_spots": [
+    {
+      "id": "cal_living_couch",
+      "room_id": "living_room",
+      "floor_id": "main",
+      "position": [
+        2,
+        2.5,
+        1.0
+      ],
+      "label": "Living room couch (placeholder)",
+      "kind": "occupied",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER spot; couch arm is the regression fixture spot - re-place on the real couch."
+    },
+    {
+      "id": "cal_living_center",
+      "room_id": "living_room",
+      "floor_id": "main",
+      "position": [
+        3,
+        2.5,
+        1.1
+      ],
+      "label": "Living room center (placeholder)",
+      "kind": "center",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "cal_kitchen_counter",
+      "room_id": "kitchen",
+      "floor_id": "main",
+      "position": [
+        9,
+        2.5,
+        1.1
+      ],
+      "label": "Kitchen counter (placeholder)",
+      "kind": "occupied",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "cal_kitchen_boundary",
+      "room_id": "kitchen",
+      "floor_id": "main",
+      "position": [
+        6.5,
+        2.5,
+        1.1
+      ],
+      "label": "Kitchen side of tablet boundary (placeholder)",
+      "kind": "boundary",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER boundary spot near the tablet proxy."
+    },
+    {
+      "id": "cal_basement_center",
+      "room_id": "basement",
+      "floor_id": "basement",
+      "position": [
+        6,
+        4,
+        -1.6
+      ],
+      "label": "Basement center (placeholder)",
+      "kind": "center",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "cal_attic_center",
+      "room_id": "attic",
+      "floor_id": "attic",
+      "position": [
+        6,
+        3,
+        6.9
+      ],
+      "label": "Attic center (placeholder)",
+      "kind": "center",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    },
+    {
+      "id": "cal_bedroom1_center",
+      "room_id": "bedroom_1_placeholder",
+      "floor_id": "upper",
+      "position": [
+        3,
+        2.5,
+        4.0
+      ],
+      "label": "Bedroom 1 center (placeholder)",
+      "kind": "center",
+      "dwell_seconds": 60,
+      "placeholder": true,
+      "notes": "PLACEHOLDER."
+    }
+  ]
+}

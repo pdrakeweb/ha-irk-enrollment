@@ -103,6 +103,7 @@ def test_summaries_hide_device_key():
     assert all(s["device_index"] == 0 for s in summaries)
     assert "entry-1" not in str(summaries)
     assert summaries[0]["windows"] == 12
+    assert summaries[0]["proxy_count"] == 3
 
 
 def test_no_sessions_no_model():

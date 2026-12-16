@@ -184,7 +184,8 @@ def session_summaries(store: dict, device_keys: list[str]) -> list[dict]:
                 "started_at": session["started_at"],
                 "finished_at": session["finished_at"],
                 "windows": len(session["windows"]),
-                "proxies": sorted(
+                # Count only: proxy addresses stay server-side.
+                "proxy_count": len(
                     {
                         proxy
                         for w in session["windows"]
