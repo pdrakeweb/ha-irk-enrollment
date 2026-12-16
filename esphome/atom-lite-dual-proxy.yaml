@@ -1,7 +1,7 @@
 # Dual-mode proxy image - M5Stack ATOM Lite (ESP32-PICO-D4)
-# Install SECOND (lands in ota_1, boots as normal duty): green LED,
+# Install SECOND (boots as normal duty): green LED,
 # Bluetooth proxy 3 active slots, Bermuda scanner. Button press boots
-# the capture image (ota_0) for a 5-minute IRK capture window.
+# the capture image for a 5-minute IRK capture window.
 # See docs/dual-mode-custom-proxy.md.
 # Secrets in secrets.yaml next to this file - see secrets.example.yaml.
 # Same device name/API key/Wi-Fi as the capture image: one HA entry,
@@ -58,7 +58,6 @@ external_components:
 dual_mode:
   id: dual
   role: proxy
-  other_partition: ota_0
 
 esp32_ble_tracker:
 

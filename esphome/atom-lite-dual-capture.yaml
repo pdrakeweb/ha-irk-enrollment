@@ -1,5 +1,5 @@
 # Dual-mode capture image - M5Stack ATOM Lite (ESP32-PICO-D4)
-# Install FIRST (lands in ota_0), then atom-lite-dual-proxy.yaml (ota_1).
+# Install FIRST (lands in the inactive OTA slot), then atom-lite-dual-proxy.yaml.
 # Button press in proxy image boots this image: red LED, advertising on,
 # 5-minute window. Button press, capture success, or expiry boots back
 # to the proxy image. See docs/dual-mode-custom-proxy.md.
@@ -60,7 +60,6 @@ external_components:
 dual_mode:
   id: dual
   role: capture
-  other_partition: ota_1
   capture_window: ${capture_window}
 
 # Advertising on for the window. One capture, then return to proxy.
