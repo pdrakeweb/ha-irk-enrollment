@@ -2,6 +2,11 @@
 // build step, no external requests. Talks to the integration over the
 // admin-only websocket commands irk_enrollment/*. The panel never
 // receives or displays an IRK, a device address, or any key material.
+//
+// The form is rendered exactly once. Status polls update only the
+// status/enrollment DOM nodes by id and never replace form inputs:
+// replacing the focused input drops keyboard focus to the HA frontend,
+// whose global key handler then opens quick search while typing.
 class IrkEnrollmentPanel extends HTMLElement {
   constructor() {
     super();
@@ -12,13 +17,14 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._error = null;
     this._pollTimer = null;
     this._busy = false;
+    this._shellRendered = false;
   }
 
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
     if (first) {
-      this._render();
+      this._renderShell();
       this._refresh();
     }
   }
@@ -45,7 +51,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     } catch (err) {
       this._error = (err && err.message) || "Could not load status";
     }
-    this._render();
+    this._update();
   }
 
   async _start() {
@@ -56,7 +62,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const consent = root.getElementById("consent").checked;
     this._busy = true;
     this._error = null;
-    this._render();
+    this._update();
     try {
       this._status = await this._hass.callWS({
         type: "irk_enrollment/start_ceremony",
@@ -69,13 +75,13 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._error = (err && err.message) || "Start failed";
     }
     this._busy = false;
-    this._render();
+    this._update();
     this._refresh();
   }
 
   async _stop() {
     this._busy = true;
-    this._render();
+    this._update();
     try {
       this._status = await this._hass.callWS({
         type: "irk_enrollment/stop_ceremony",
@@ -84,7 +90,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._error = (err && err.message) || "Stop failed";
     }
     this._busy = false;
-    this._render();
+    this._update();
     this._refresh();
   }
 
@@ -104,41 +110,10 @@ class IrkEnrollmentPanel extends HTMLElement {
     }[state] || state || "Unknown";
   }
 
-  _render() {
-    // Preserve form values across status polls.
+  _renderShell() {
+    if (this._shellRendered) return;
+    this._shellRendered = true;
     const root = this.shadowRoot;
-    const prev = {
-      person: root.getElementById("person")?.value || "",
-      device: root.getElementById("device")?.value || "",
-      profile: root.getElementById("profile")?.value || "Keyboard",
-      consent: root.getElementById("consent")?.checked || false,
-    };
-    const s = this._status || {};
-    const active = s.ceremony_state && s.ceremony_state !== "idle";
-    const advertising =
-      s.advertising === null || s.advertising === undefined
-        ? "unknown"
-        : s.advertising
-          ? "on"
-          : "off";
-    const timeout =
-      s.timeout_seconds_remaining == null
-        ? "-"
-        : `${Math.floor(s.timeout_seconds_remaining / 60)}:${String(
-            s.timeout_seconds_remaining % 60
-          ).padStart(2, "0")}`;
-    const rows = this._enrollments
-      .map(
-        (r) => `<tr>
-          <td>${this._esc(r.person_label)}</td>
-          <td>${this._esc(r.device_label)}</td>
-          <td>${this._esc(r.profile || "-")}</td>
-          <td>${this._esc((r.finished_at || r.started_at || "").slice(0, 10))}</td>
-          <td>${this._esc(r.outcome)}</td>
-          <td>${this._esc(r.verification || "-")}</td>
-        </tr>`
-      )
-      .join("");
     root.innerHTML = `
       <style>
         :host { display: block; padding: 16px; color: var(--primary-text-color);
@@ -177,17 +152,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       <div class="card">
         <h1>IRK Enrollment</h1>
         <table>
-          <tr><th>Status</th><td>${this._esc(this._stateLabel(s.ceremony_state))}</td>
-              <th>Station</th><td>${s.station_available ? "available" : "unavailable"}</td></tr>
-          <tr><th>Advertising</th><td>${advertising}</td>
-              <th>Profile</th><td>${this._esc(s.profile || "-")}</td></tr>
-          <tr><th>Pending</th><td>${this._esc(
-            s.pending_person ? `${s.pending_person} / ${s.pending_device}` : "-"
-          )}</td>
-              <th>Last outcome</th><td>${this._esc(s.last_outcome || "-")}</td></tr>
-          <tr><th>Advertising timeout</th><td>${timeout}</td><th></th><td></td></tr>
+          <tr><th>Status</th><td id="st-state">-</td>
+              <th>Station</th><td id="st-station">-</td></tr>
+          <tr><th>Advertising</th><td id="st-advertising">-</td>
+              <th>Profile</th><td id="st-profile">-</td></tr>
+          <tr><th>Pending</th><td id="st-pending">-</td>
+              <th>Last outcome</th><td id="st-outcome">-</td></tr>
+          <tr><th>Advertising timeout</th><td id="st-timeout">-</td>
+              <th></th><td></td></tr>
         </table>
-        ${this._error ? `<div class="error">${this._esc(this._error)}</div>` : ""}
+        <div class="error" id="error" hidden></div>
       </div>
       <div class="card">
         <h2>Capture and load an IRK</h2>
@@ -202,15 +176,10 @@ class IrkEnrollmentPanel extends HTMLElement {
         </select>
         <div class="consent">
           <input id="consent" type="checkbox">
-          <label for="consent" style="margin:0">${this._esc(
-            s.consent_scope ||
-              "The device owner consents to room-level presence tracking in this home."
-          )}</label>
+          <label for="consent" id="consent-scope" style="margin:0"></label>
         </div>
-        <button class="primary" id="start" ${active || this._busy ? "disabled" : ""}>
-          Start ceremony</button>
-        <button class="secondary" id="stop" ${!active || this._busy ? "disabled" : ""}>
-          Stop</button>
+        <button class="primary" id="start">Start ceremony</button>
+        <button class="secondary" id="stop" disabled>Stop</button>
         <p class="hint">After Start, the owner pairs from Bluetooth settings
           (advertised as Logitech K380 or IRK Capture), then forgets the
           pairing. The key is loaded into Private BLE Device automatically
@@ -218,19 +187,81 @@ class IrkEnrollmentPanel extends HTMLElement {
       </div>
       <div class="card">
         <h2>Enrollments</h2>
-        ${
-          rows
-            ? `<table><tr><th>Person</th><th>Device</th><th>Profile</th>
-               <th>Date</th><th>Outcome</th><th>Verification</th></tr>${rows}</table>`
-            : '<p class="hint">No enrollments recorded yet.</p>'
-        }
+        <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
       </div>`;
-    root.getElementById("person").value = prev.person;
-    root.getElementById("device").value = prev.device;
-    root.getElementById("profile").value = prev.profile;
-    root.getElementById("consent").checked = prev.consent;
     root.getElementById("start").addEventListener("click", () => this._start());
     root.getElementById("stop").addEventListener("click", () => this._stop());
+    this._update();
+  }
+
+  // Poll/start/stop updates touch only status, error, enrollment, and
+  // button nodes. Form inputs are never replaced, so focus, selection,
+  // and typed values survive indefinitely across polls.
+  _update() {
+    if (!this._shellRendered) return;
+    const root = this.shadowRoot;
+    const s = this._status || {};
+    const active = Boolean(s.ceremony_state && s.ceremony_state !== "idle");
+    const advertising =
+      s.advertising === null || s.advertising === undefined
+        ? "unknown"
+        : s.advertising
+          ? "on"
+          : "off";
+    const timeout =
+      s.timeout_seconds_remaining == null
+        ? "-"
+        : `${Math.floor(s.timeout_seconds_remaining / 60)}:${String(
+            s.timeout_seconds_remaining % 60
+          ).padStart(2, "0")}`;
+    const setText = (id, value) => {
+      const el = root.getElementById(id);
+      if (el && el.textContent !== value) el.textContent = value;
+    };
+    setText("st-state", this._stateLabel(s.ceremony_state));
+    setText("st-station", s.station_available ? "available" : "unavailable");
+    setText("st-advertising", advertising);
+    setText("st-profile", s.profile || "-");
+    setText(
+      "st-pending",
+      s.pending_person ? `${s.pending_person} / ${s.pending_device}` : "-"
+    );
+    setText("st-outcome", s.last_outcome || "-");
+    setText("st-timeout", timeout);
+    setText(
+      "consent-scope",
+      s.consent_scope ||
+        "The device owner consents to room-level presence tracking in this home."
+    );
+    const errorEl = root.getElementById("error");
+    if (errorEl) {
+      errorEl.hidden = !this._error;
+      if (this._error) errorEl.textContent = this._error;
+    }
+    const startBtn = root.getElementById("start");
+    const stopBtn = root.getElementById("stop");
+    if (startBtn) startBtn.disabled = active || this._busy;
+    if (stopBtn) stopBtn.disabled = !active || this._busy;
+    const rows = this._enrollments
+      .map(
+        (r) => `<tr>
+          <td>${this._esc(r.person_label)}</td>
+          <td>${this._esc(r.device_label)}</td>
+          <td>${this._esc(r.profile || "-")}</td>
+          <td>${this._esc((r.finished_at || r.started_at || "").slice(0, 10))}</td>
+          <td>${this._esc(r.outcome)}</td>
+          <td>${this._esc(r.verification || "-")}</td>
+        </tr>`
+      )
+      .join("");
+    const enrollmentsEl = root.getElementById("enrollments");
+    if (enrollmentsEl) {
+      const html = rows
+        ? `<table><tr><th>Person</th><th>Device</th><th>Profile</th>
+             <th>Date</th><th>Outcome</th><th>Verification</th></tr>${rows}</table>`
+        : '<p class="hint">No enrollments recorded yet.</p>';
+      if (enrollmentsEl.innerHTML !== html) enrollmentsEl.innerHTML = html;
+    }
   }
 }
 

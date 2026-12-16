@@ -4,6 +4,7 @@ Run: python3 -m unittest discover tests
 """
 
 import sys
+import pathlib
 import unittest
 from pathlib import Path
 
@@ -130,6 +131,26 @@ class TestEnrollmentRows(unittest.TestCase):
     def test_non_list(self):
         self.assertEqual(enrollment_rows(None), [])
         self.assertEqual(enrollment_rows({}), [])
+
+
+class PanelFocusRegressionTest(unittest.TestCase):
+    """Poll refresh must never replace form inputs (focus-loss bug)."""
+
+    def test_shell_rendered_once_and_update_is_targeted(self):
+        js = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
+        ).read_text()
+        # innerHTML assigned exactly once, inside the one-time shell render.
+        self.assertEqual(js.count("root.innerHTML"), 1)
+        self.assertIn("_renderShell", js)
+        self.assertIn("_shellRendered", js)
+        # Poll path updates by id, never re-renders the form.
+        self.assertNotIn("this._render()", js)
+        update = js.split("_update() {", 1)[1]
+        self.assertNotIn('getElementById("person")', update)
+        self.assertNotIn('getElementById("device")', update)
+        self.assertNotIn('getElementById("consent")', update)
 
 
 if __name__ == "__main__":
