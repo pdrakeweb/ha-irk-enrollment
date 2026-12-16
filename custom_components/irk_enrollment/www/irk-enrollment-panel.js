@@ -65,6 +65,18 @@ class IrkEnrollmentPanel extends HTMLElement {
       optionsSignature: "", pendingRender: false,
     };
     this._ruleCounter = 0;
+    this._guided = {
+      payload: null, loaded: false, loading: false, error: null,
+      message: null, view: "calibration", signature: "",
+      pendingRender: false,
+      form: {
+        deviceIndex: 0, rooms: null,
+        spots: ["center", "far corner", "occupied"], customSpot: "",
+        duration: 60, settle: 10, carry: "pocket", door: "as_found",
+        passLabel: "Pass A", startArea: "", dwell: 30,
+        repeatReverse: false, readinessDevice: 0,
+      },
+    };
   }
 
   set hass(hass) {
@@ -167,6 +179,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     // active; each load isolates its own websocket errors.
     if (this._tab === "find-devices") this._loadFindDevices();
     if (this._tab === "notifications") this._loadNotifications();
+    if (this._tab === "guided") this._loadGuided();
   }
 
   // Mirror of core.wizard_stage: auto-advance only on transitions.
@@ -467,6 +480,24 @@ class IrkEnrollmentPanel extends HTMLElement {
           color: var(--secondary-text-color); }
         .status-line.is-error { color: var(--error-color, #db4437); }
         [hidden] { display: none !important; }
+        .guided-instruction { font-size: 22px; font-weight: 650;
+          line-height: 1.3; margin: 12px 0; }
+        .guided-countdown { font-size: 34px; font-weight: 700;
+          font-variant-numeric: tabular-nums; margin: 8px 0; }
+        .guided-actions { display: flex; gap: 10px; flex-wrap: wrap;
+          margin: 14px 0; }
+        .guided-actions button { min-height: 56px; min-width: 150px;
+          font-size: 16px; margin: 0; }
+        .guided-checks { display: flex; gap: 8px; flex-wrap: wrap;
+          margin: 6px 0; }
+        .guided-checks label { display: flex; gap: 7px; align-items: center;
+          border: 1px solid var(--divider-color); border-radius: 8px;
+          padding: 10px 12px; margin: 0; color: var(--primary-text-color);
+          font-size: 14px; }
+        .guided-checks input { width: 20px; height: 20px; }
+        .status-done { color: var(--success-color, #43a047); }
+        .status-current { font-weight: 700; }
+        .status-skipped, .status-error { color: var(--error-color, #db4437); }
       </style>
       <div class="card">
         <h1>IRK Enrollment</h1>
@@ -477,6 +508,8 @@ class IrkEnrollmentPanel extends HTMLElement {
             aria-controls="tab-find-devices" aria-selected="false" tabindex="-1">Find Devices</button>
           <button role="tab" id="tab-btn-calibration" data-tab="calibration"
             aria-controls="tab-calibration" aria-selected="false" tabindex="-1">Calibration</button>
+          <button role="tab" id="tab-btn-guided" data-tab="guided"
+            aria-controls="tab-guided" aria-selected="false" tabindex="-1">Guided Calibration</button>
           <button role="tab" id="tab-btn-setup" data-tab="setup"
             aria-controls="tab-setup" aria-selected="false" tabindex="-1">Setup Wizard</button>
           <button role="tab" id="tab-btn-notifications" data-tab="notifications"
@@ -573,6 +606,17 @@ class IrkEnrollmentPanel extends HTMLElement {
         <div id="walk-checklist"></div>
         <h3>Proxy health / debounce</h3>
         <div id="proxy-diagnostics"></div>
+      </div>
+      <div class="card wide" role="tabpanel" id="tab-guided"
+        aria-labelledby="tab-btn-guided" hidden>
+        <h2>Guided Calibration <span class="badge">Shadow mode</span></h2>
+        <div class="viewtoggle" role="group" aria-label="Guided wizard view">
+          <button data-guided-view="calibration" aria-pressed="true">Room calibration</button>
+          <button data-guided-view="transition" aria-pressed="false">Room transitions</button>
+          <button data-guided-view="readiness" aria-pressed="false">Readiness and results</button>
+        </div>
+        <p class="status-line" id="guided-status" role="status"></p>
+        <div id="guided-body"><p class="hint">Loading guided wizard.</p></div>
       </div>
       <div class="card" role="tabpanel" id="tab-setup"
         aria-labelledby="tab-btn-setup" hidden>
@@ -738,6 +782,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       }
       if (tab === "find-devices") this._loadFindDevices();
       if (tab === "notifications") this._loadNotifications();
+      if (tab === "guided") this._loadGuided();
       this._update();
       if (focus) {
         const btn = root.getElementById(`tab-btn-${tab}`);
@@ -827,6 +872,42 @@ class IrkEnrollmentPanel extends HTMLElement {
     root.getElementById("first-run").addEventListener("click", (event) => {
       const tab = event.target.dataset && event.target.dataset.gotoTab;
       if (tab) selectTab(tab, false);
+    });
+    root.getElementById("tab-guided").addEventListener("click", (event) => {
+      const viewBtn = event.target.closest
+        ? event.target.closest("[data-guided-view]") : null;
+      if (viewBtn) {
+        this._guided.view = viewBtn.dataset.guidedView;
+        this._updateGuided(true);
+        return;
+      }
+      const goto = event.target.closest
+        ? event.target.closest("[data-guided-goto-setup]") : null;
+      if (goto) { selectTab("setup", false); return; }
+      const actionBtn = event.target.closest
+        ? event.target.closest("[data-guided-action]") : null;
+      if (actionBtn) this._guidedAction(actionBtn.dataset.guidedAction);
+      const startBtn = event.target.closest
+        ? event.target.closest("[data-guided-start]") : null;
+      if (startBtn) this._guidedStart(startBtn.dataset.guidedStart);
+      const exportBtn = event.target.closest
+        ? event.target.closest("[data-guided-export]") : null;
+      if (exportBtn) this._guidedExport(exportBtn.dataset.guidedExport);
+      if (event.target.id === "guided-threshold-save") {
+        this._guidedSaveThresholds();
+      }
+    });
+    root.getElementById("tab-guided").addEventListener("change", (event) => {
+      this._guidedFormChange(event);
+    });
+    root.getElementById("tab-guided").addEventListener("input", (event) => {
+      this._guidedFormChange(event);
+    });
+    root.getElementById("tab-guided").addEventListener("focusout", (event) => {
+      if (this._guided.pendingRender &&
+          !event.currentTarget.contains(event.relatedTarget)) {
+        this._updateGuided(true);
+      }
     });
     root.querySelectorAll("[data-loc-view]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2058,6 +2139,513 @@ class IrkEnrollmentPanel extends HTMLElement {
       "Enable it in the list to arm it.");
   }
 
+  // ---- guided calibration / transition wizard ----------------------
+  async _loadGuided() {
+    if (!this._hass || this._guided.loading) return;
+    this._guided.loading = true;
+    try {
+      this._guided.payload = await this._hass.callWS({
+        type: "irk_enrollment/guided",
+      });
+      this._guided.loaded = true;
+      this._guided.error = null;
+    } catch (err) {
+      this._guided.error =
+        (err && err.message) || "Guided wizard unavailable";
+    }
+    this._guided.loading = false;
+    this._updateGuided(false);
+  }
+
+  async _guidedCall(payload, message) {
+    this._busy = true;
+    this._guided.error = null;
+    this._updateGuided(true);
+    try {
+      this._guided.payload = await this._hass.callWS(payload);
+      this._guided.loaded = true;
+      this._guided.message = message || null;
+    } catch (err) {
+      this._guided.error =
+        (err && err.message) || "Guided wizard request failed";
+    }
+    this._busy = false;
+    this._guided.signature = "";
+    this._updateGuided(true);
+    this._refresh();
+  }
+
+  _guidedFormChange(event) {
+    const form = this._guided.form;
+    const el = event.target;
+    if (!el || !el.id) {
+      if (el && el.dataset && el.dataset.guidedRoom) {
+        const rooms = new Set(
+          form.rooms || (this._guided.payload || {}).selected_area_ids || []
+        );
+        if (el.checked) rooms.add(el.dataset.guidedRoom);
+        else rooms.delete(el.dataset.guidedRoom);
+        form.rooms = [...rooms];
+      }
+      if (el && el.dataset && el.dataset.guidedSpot) {
+        const spots = new Set(form.spots);
+        if (el.checked) spots.add(el.dataset.guidedSpot);
+        else spots.delete(el.dataset.guidedSpot);
+        form.spots = [...spots];
+      }
+      return;
+    }
+    const map = {
+      "guided-device": ["deviceIndex", Number],
+      "guided-custom-spot": ["customSpot", String],
+      "guided-duration": ["duration", Number],
+      "guided-settle": ["settle", Number],
+      "guided-carry": ["carry", String],
+      "guided-door": ["door", String],
+      "guided-pass": ["passLabel", String],
+      "guided-start-area": ["startArea", String],
+      "guided-dwell": ["dwell", Number],
+      "guided-readiness-device": ["readinessDevice", Number],
+    };
+    if (el.id === "guided-reverse") form.repeatReverse = el.checked;
+    else if (map[el.id]) form[map[el.id][0]] = map[el.id][1](el.value);
+    if (el.id === "guided-readiness-device") this._updateGuided(true);
+  }
+
+  async _guidedStart(runType) {
+    const form = this._guided.form;
+    const payload = this._guided.payload || {};
+    const common = {
+      type: "irk_enrollment/guided_start",
+      run_type: runType,
+      device_index: Number(form.deviceIndex) || 0,
+      carry: form.carry,
+      door: form.door,
+      pass_label: form.passLabel || "Pass A",
+    };
+    if (runType === "calibration") {
+      const spots = [...form.spots];
+      if (form.customSpot.trim()) spots.push(form.customSpot.trim());
+      Object.assign(common, {
+        area_ids: form.rooms || payload.selected_area_ids || [],
+        spots,
+        duration_seconds: Number(form.duration) || 60,
+        settle_seconds: Number(form.settle) || 0,
+      });
+    } else {
+      Object.assign(common, {
+        start_area_id:
+          form.startArea || (payload.selected_area_ids || [])[0] || "",
+        dwell_seconds: Number(form.dwell) || 30,
+        repeat_reverse: Boolean(form.repeatReverse),
+      });
+    }
+    await this._guidedCall(common, "Guided run started.");
+  }
+
+  async _guidedAction(action) {
+    const run = (this._guided.payload || {}).active_run;
+    await this._guidedCall(
+      {
+        type: "irk_enrollment/guided_action",
+        action,
+        run_id: run ? run.id : undefined,
+      },
+      null
+    );
+  }
+
+  async _guidedExport(runId) {
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/guided_export",
+        run_id: runId || undefined,
+      });
+      const blob = new Blob([result.guided_json], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "irk-guided-wizard.json";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      this._guided.error = (err && err.message) || "Export failed";
+      this._updateGuided(true);
+    }
+  }
+
+  async _guidedSaveThresholds() {
+    const root = this.shadowRoot;
+    const thresholds = {};
+    root.querySelectorAll("[data-guided-threshold]").forEach((input) => {
+      thresholds[input.dataset.guidedThreshold] = Number(input.value);
+    });
+    await this._guidedCall(
+      {
+        type: "irk_enrollment/guided_thresholds",
+        thresholds,
+      },
+      "Readiness thresholds saved. Promotion remains a manual decision."
+    );
+  }
+
+  _guidedDeviceOptions(selected) {
+    const devices = (this._guided.payload || {}).devices || [];
+    return devices.map((device) =>
+      `<option value="${device.index}"${Number(selected) === device.index ? " selected" : ""}>` +
+      `${this._esc([device.person_label, device.device_label].filter(Boolean).join(" / "))}</option>`
+    ).join("");
+  }
+
+  _guidedPrechecksHtml() {
+    const payload = this._guided.payload || {};
+    const checks = payload.prechecks || {};
+    const device = (payload.devices || [])[Number(this._guided.form.deviceIndex) || 0];
+    const heard = device && device.proxies_heard > 0;
+    return `<div class="grid">` +
+      `<div class="tile"><div class="num">${checks.selected_areas || 0}</div><div class="lbl">Selected rooms</div></div>` +
+      `<div class="tile"><div class="num">${checks.confirmed_edges || 0}</div><div class="lbl">Confirmed connections</div></div>` +
+      `<div class="tile"><div class="num">${checks.unknown_pairs || 0}</div><div class="lbl">Unknown room pairs</div></div>` +
+      `<div class="tile"><div class="num">${checks.proxies_online || 0}/${checks.proxies_total || 0}</div><div class="lbl">Proxy records online</div></div>` +
+      `<div class="tile"><div class="num">${heard ? device.proxies_heard : 0}</div><div class="lbl">Proxies hearing device</div></div>` +
+      `</div>` +
+      (heard ? "" : `<p class="warn">Device is not currently heard. Check phone Bluetooth and proxy health before starting.</p>`) +
+      (checks.manual_capture_running
+        ? `<p class="warn">A manual calibration capture is running. Guided start is blocked until it finishes.</p>` : "");
+  }
+
+  _guidedSetupHtml() {
+    const payload = this._guided.payload || {};
+    const form = this._guided.form;
+    const view = this._guided.view;
+    if (view === "readiness") return this._guidedReadinessHtml();
+    const common =
+      `<label for="guided-device">Person / device</label>` +
+      `<select id="guided-device">${this._guidedDeviceOptions(form.deviceIndex)}</select>` +
+      `<div class="rowflex">` +
+      `<div><label for="guided-carry">Carry position</label><select id="guided-carry">` +
+      ["pocket", "hand", "desk", "charger", "other"].map((value) =>
+        `<option value="${value}"${form.carry === value ? " selected" : ""}>${value}</option>`).join("") +
+      `</select></div>` +
+      `<div><label for="guided-door">Door state</label><select id="guided-door">` +
+      [["as_found", "As found"], ["open", "Open"], ["closed", "Closed"],
+       ["not_applicable", "Not applicable"]].map(([value, label]) =>
+        `<option value="${value}"${form.door === value ? " selected" : ""}>${label}</option>`).join("") +
+      `</select></div>` +
+      `<div><label for="guided-pass">Pass / day label</label>` +
+      `<input id="guided-pass" type="text" maxlength="80" value="${this._esc(form.passLabel)}"></div>` +
+      `</div>`;
+    if (view === "calibration") {
+      const selectedRooms = new Set(form.rooms || payload.selected_area_ids || []);
+      const rooms = (payload.areas || []).map((area) =>
+        `<label><input type="checkbox" data-guided-room="${this._esc(area.area_id)}"` +
+        `${selectedRooms.has(area.area_id) ? " checked" : ""}> ${this._esc(area.name)}` +
+        `${area.floor_name ? ` <span class="sub">${this._esc(area.floor_name)}</span>` : ""}</label>`
+      ).join("");
+      const spots = ["center", "far corner", "occupied", "boundary"].map((spot) =>
+        `<label><input type="checkbox" data-guided-spot="${spot}"` +
+        `${form.spots.includes(spot) ? " checked" : ""}> ${spot}</label>`
+      ).join("");
+      return this._guidedPrechecksHtml() + common +
+        `<h3>Rooms</h3><div class="guided-checks">${rooms || '<span class="hint">No selected rooms. Use Setup Wizard first.</span>'}</div>` +
+        `<h3>Spots per room</h3><div class="guided-checks">${spots}</div>` +
+        `<div class="rowflex">` +
+        `<div><label for="guided-custom-spot">Custom spot</label>` +
+        `<input id="guided-custom-spot" type="text" maxlength="80" value="${this._esc(form.customSpot)}" placeholder="e.g. couch arm"></div>` +
+        `<div><label for="guided-duration">Capture seconds</label>` +
+        `<input id="guided-duration" type="number" min="15" max="300" value="${form.duration}"></div>` +
+        `<div><label for="guided-settle">Settle seconds</label>` +
+        `<input id="guided-settle" type="number" min="0" max="60" value="${form.settle}"></div>` +
+        `</div>` +
+        `<div class="guided-actions"><button class="primary" data-guided-start="calibration"` +
+        `${this._busy || !(payload.selected_area_ids || []).length ? " disabled" : ""}>Start guided calibration</button></div>` +
+        `<p class="hint">Sequence is room by room, spot by spot. Transit records nothing. Existing manual sessions remain unchanged.</p>`;
+    }
+    const edges = payload.confirmed_edges || [];
+    const unknown = payload.unknown_pairs || [];
+    const startArea = form.startArea || (payload.selected_area_ids || [])[0] || "";
+    return this._guidedPrechecksHtml() + common +
+      `<div class="rowflex">` +
+      `<div><label for="guided-start-area">Start room</label><select id="guided-start-area">` +
+      (payload.areas || []).map((area) =>
+        `<option value="${this._esc(area.area_id)}"${startArea === area.area_id ? " selected" : ""}>${this._esc(area.name)}</option>`).join("") +
+      `</select></div>` +
+      `<div><label for="guided-dwell">Dwell seconds at each end</label>` +
+      `<input id="guided-dwell" type="number" min="10" max="180" value="${form.dwell}"></div>` +
+      `<div><label class="consent"><input id="guided-reverse" type="checkbox"${form.repeatReverse ? " checked" : ""}> Repeat every connection in reverse</label></div>` +
+      `</div>` +
+      `<h3>Confirmed connections (${edges.length})</h3>` +
+      (edges.length
+        ? `<table><tr><th>Room A</th><th>Room B</th></tr>${edges.map((edge) =>
+            `<tr><td>${this._esc(edge.a_room)}</td><td>${this._esc(edge.b_room)}</td></tr>`).join("")}</table>`
+        : `<p class="warn">No confirmed room connections. Transition route is blocked; no connections will be invented.</p>`) +
+      `<h3>Unknown pairs blocked from route (${unknown.length})</h3>` +
+      (unknown.length
+        ? `<table><tr><th>Room A</th><th>Room B</th><th>Status</th></tr>${unknown.map((edge) =>
+            `<tr><td>${this._esc(edge.a_room)}</td><td>${this._esc(edge.b_room)}</td><td>Unknown</td></tr>`).join("")}</table>`
+        : `<p class="hint">No unknown selected-room pairs.</p>`) +
+      `<div class="guided-actions">` +
+      `<button class="primary" data-guided-start="transition"${this._busy || !edges.length ? " disabled" : ""}>Start guided transitions</button>` +
+      `<button class="secondary" data-guided-goto-setup="1">Open room connections</button></div>` +
+      `<p class="hint">Route covers each confirmed connection at least once where the graph allows. Tap threshold crossing and arrival on each leg.</p>`;
+  }
+
+  _guidedInstruction(run) {
+    const item = run.current_item || {};
+    const config = run.config || {};
+    if (run.status === "paused") return "Paused. Resume when ready.";
+    if (run.type === "calibration") {
+      if (run.phase === "move")
+        return `Go to ${item.room}, ${item.spot}. Carry: ${config.carry}. Door: ${config.door}.`;
+      if (run.phase === "settle") return `Stay at ${item.room}, ${item.spot}. Settling.`;
+      if (run.phase === "capture") return `Stay at ${item.room}, ${item.spot}. Capturing.`;
+      if (run.phase === "result") return "Spot result recorded.";
+    } else {
+      if (run.phase === "start_dwell")
+        return `Stay in ${item.from_room}. Next: ${item.to_room}.`;
+      if (run.phase === "walk")
+        return item.threshold_at
+          ? `Walk to ${item.to_room}. Tap Arrived at the destination.`
+          : `Walk from ${item.from_room} to ${item.to_room}. Tap Threshold crossed at the doorway or boundary.`;
+      if (run.phase === "target_dwell") return `Stay in ${item.to_room}.`;
+      if (run.phase === "relocate")
+        return `Move to ${item.to_room}. This relocation is not scored.`;
+      if (run.phase === "result") return "Transition leg recorded.";
+    }
+    return run.phase || "Guided run";
+  }
+
+  _guidedActiveHtml(run) {
+    const progress = run.progress || {};
+    const pct = progress.total
+      ? Math.round((progress.done / progress.total) * 1000) / 10 : 0;
+    const item = run.current_item || {};
+    const warnings = (run.config && run.config.warnings) || [];
+    const result = run.last_result;
+    let resultHtml = "";
+    if (run.phase === "result" && result) {
+      resultHtml = result.ok
+        ? `<div class="grid">` +
+          (result.windows != null
+            ? `<div class="tile"><div class="num">${result.windows}</div><div class="lbl">Windows</div></div>` +
+              `<div class="tile"><div class="num">${result.heard_windows}</div><div class="lbl">Heard windows</div></div>` +
+              `<div class="tile"><div class="num">${result.all_absent_windows}</div><div class="lbl">All-absent windows</div></div>` +
+              `<div class="tile"><div class="num">${result.proxies_heard}</div><div class="lbl">Proxies heard</div></div>`
+            : `<div class="tile"><div class="num">${result.latency_seconds == null ? "-" : result.latency_seconds + "s"}</div><div class="lbl">Threshold latency</div></div>` +
+              `<div class="tile"><div class="num">${result.arrival_latency_seconds == null ? "-" : result.arrival_latency_seconds + "s"}</div><div class="lbl">Arrival latency</div></div>`) +
+          `</div>`
+        : `<p class="warn">${this._esc(result.error || run.error || "Item incomplete")}</p>`;
+    }
+    const actions = [];
+    if (run.status === "paused") {
+      actions.push(["resume", "Resume", "primary"]);
+    } else if (run.phase === "move") {
+      actions.push(["arrived", "I am at the spot", "primary"]);
+    } else if (run.phase === "walk" && !item.threshold_at) {
+      actions.push(["threshold", "Threshold crossed", "primary"]);
+    } else if (run.phase === "walk" || run.phase === "relocate") {
+      actions.push(["arrived", "Arrived", "primary"]);
+    } else if (run.phase === "result") {
+      actions.push(["continue", "Continue", "primary"]);
+    }
+    if (run.status === "active") actions.push(["pause", "Pause", "secondary"]);
+    actions.push(["redo", "Redo item", "secondary"]);
+    actions.push(["skip", "Skip item", "secondary"]);
+    actions.push(["abandon", "Abandon run", "secondary"]);
+    const rows = (run.items || []).map((row, index) => {
+      const label = row.kind === "spot"
+        ? `${row.room} / ${row.spot}`
+        : `${row.from_room} to ${row.to_room}${row.kind === "relocate" ? " (relocate)" : ""}`;
+      const detail = row.kind === "spot"
+        ? `${row.windows || 0} windows, ${row.proxies_heard || 0} proxies`
+        : row.latency_seconds == null ? "-" : `${row.latency_seconds}s latency`;
+      return `<tr><td>${index + 1}</td><td>${this._esc(label)}</td>` +
+        `<td class="status-${this._esc(row.status)}">${this._esc(row.status)}</td>` +
+        `<td>${this._esc(detail)}</td></tr>`;
+    }).join("");
+    return `<div class="grid">` +
+      `<div class="tile"><div class="num">${progress.current || 0}/${progress.total || 0}</div><div class="lbl">Current item</div></div>` +
+      `<div class="tile"><div class="num">${progress.done || 0}</div><div class="lbl">Done</div></div>` +
+      `<div class="tile"><div class="num">${progress.skipped || 0}</div><div class="lbl">Skipped</div></div>` +
+      `<div class="tile"><div class="num">${this._esc(run.phase)}</div><div class="lbl">Phase</div></div></div>` +
+      `<div class="bar" role="img" aria-label="Guided progress ${pct}%">` +
+      `<div data-guided-progress-pct="${pct}" style="width:${pct}%"></div></div>` +
+      warnings.map((warning) => `<p class="warn">${this._esc(warning)}</p>`).join("") +
+      (run.error && run.phase !== "result" ? `<p class="warn">${this._esc(run.error)}</p>` : "") +
+      `<p class="guided-instruction">${this._esc(this._guidedInstruction(run))}</p>` +
+      `<p class="guided-countdown" id="guided-countdown">${run.seconds_remaining == null ? "" : run.seconds_remaining + "s"}</p>` +
+      resultHtml +
+      `<div class="guided-actions">${actions.map(([action, label, cls]) =>
+        `<button class="${cls}" data-guided-action="${action}"${this._busy ? " disabled" : ""}>${label}</button>`).join("")}</div>` +
+      `<h3>Plan</h3><div class="table-wrap"><table><tr><th>#</th><th>Item</th><th>Status</th><th>Result</th></tr>${rows}</table></div>`;
+  }
+
+  _guidedScoreHtml(run) {
+    if (!run || run.type !== "transition" || !run.score) return "";
+    const score = run.score;
+    const metrics = score.metrics || {};
+    const metricRows = [
+      ["Confirmed accuracy", metrics.confirmed_accuracy_pct],
+      ["Belief accuracy", metrics.belief_accuracy_pct],
+      ["Credible coverage", metrics.credible_coverage_pct],
+      ["Confident wrong", metrics.confident_wrong_pct],
+    ].map(([label, value]) =>
+      `<tr><td>${label}</td><td>${value == null ? "-" : value + "%"}</td><td>${this._bar(value, label)}</td></tr>`
+    ).join("");
+    const gates = (score.gates || []).map((gate) =>
+      `<tr><td>${this._esc(gate.label)}</td><td>${gate.value == null ? "-" : gate.value + gate.unit}</td>` +
+      `<td>${this._esc(gate.operator)} ${gate.threshold}${this._esc(gate.unit)}</td>` +
+      `<td>${gate.pass == null ? "No data" : gate.pass ? "Pass" : "Fail"}</td></tr>`
+    ).join("");
+    const rooms = (score.per_room || []).map((row) =>
+      `<tr><td>${this._esc(row.area_id)}</td><td>${row.samples}</td>` +
+      `<td>${row.confirmed_accuracy_pct == null ? "-" : row.confirmed_accuracy_pct + "%"}</td>` +
+      `<td>${this._bar(row.confirmed_accuracy_pct, row.area_id + " accuracy")}</td>` +
+      `<td>${row.credible_coverage_pct == null ? "-" : row.credible_coverage_pct + "%"}</td></tr>`
+    ).join("");
+    const edges = (score.per_edge || []).map((row) =>
+      `<tr><td>${this._esc(row.edge.join(" to "))}</td><td>${row.completed}/${row.legs}</td>` +
+      `<td>${row.median_latency_seconds == null ? "-" : row.median_latency_seconds + "s"}</td>` +
+      `<td>${row.latency_samples}</td></tr>`
+    ).join("");
+    const confusion = (score.confusion || []).map((row) =>
+      `<tr><td>${this._esc(row.truth_area_id)}</td><td>${this._esc(row.confirmed_area_id)}</td><td>${row.samples}</td></tr>`
+    ).join("");
+    return `<h3>Latest transition score</h3>` +
+      `<div class="grid">` +
+      `<div class="tile"><div class="num">${metrics.dwell_samples || 0}</div><div class="lbl">Dwell samples</div></div>` +
+      `<div class="tile"><div class="num">${metrics.transition_latency_median_seconds == null ? "-" : metrics.transition_latency_median_seconds + "s"}</div><div class="lbl">Median latency</div></div>` +
+      `<div class="tile"><div class="num">${metrics.transition_latency_p90_seconds == null ? "-" : metrics.transition_latency_p90_seconds + "s"}</div><div class="lbl">p90 latency</div></div>` +
+      `<div class="tile"><div class="num">${metrics.flap_per_hour == null ? "-" : metrics.flap_per_hour}</div><div class="lbl">Flaps / hour</div></div>` +
+      `<div class="tile"><div class="num">${metrics.impossible_transitions || 0}</div><div class="lbl">Impossible transitions</div></div></div>` +
+      `<table><tr><th>Metric</th><th>Value</th><th></th></tr>${metricRows}</table>` +
+      `<h3>Gates</h3><table><tr><th>Gate</th><th>Value</th><th>Threshold</th><th>Result</th></tr>${gates}</table>` +
+      (rooms ? `<h3>Per room</h3><table><tr><th>Room</th><th>Samples</th><th>Confirmed</th><th></th><th>Credible</th></tr>${rooms}</table>` : "") +
+      (edges ? `<h3>Per connection</h3><table><tr><th>Connection</th><th>Legs</th><th>Median latency</th><th>Samples</th></tr>${edges}</table>` : "") +
+      (confusion ? `<h3>Confusion</h3><table><tr><th>True room</th><th>Confirmed room</th><th>Samples</th></tr>${confusion}</table>` : "");
+  }
+
+  _guidedReadinessHtml() {
+    const payload = this._guided.payload || {};
+    const form = this._guided.form;
+    const readiness = (payload.readiness_by_device || [])
+      .find((row) => row.device_index === Number(form.readinessDevice)) ||
+      (payload.readiness_by_device || [])[0] || {};
+    const rooms = (readiness.rooms || []).map((room) => {
+      const pct = room.windows_pct_of_target;
+      const spots = (room.spots || []).map((spot) =>
+        `${spot.spot}: ${spot.windows}w/${spot.sessions}s`).join("; ") || "-";
+      const passes = (room.passes || []).map((pass) =>
+        `${pass.pass}: ${pass.windows}w/${pass.sessions}s`).join("; ") || "-";
+      return `<tr><td>${this._esc(room.room)}</td><td>${room.windows}/${room.windows_target}</td>` +
+        `<td>${this._bar(pct, room.room + " windows")}</td><td>${room.sessions}</td>` +
+        `<td>${this._esc((room.missing_spots || []).join(", ") || "None")}</td>` +
+        `<td>${this._esc(spots)}</td><td>${this._esc(passes)}</td></tr>`;
+    }).join("");
+    const edges = (readiness.edges || []).map((edge) =>
+      `<tr><td>${this._esc(edge.from_room)}</td><td>${this._esc(edge.to_room)}</td>` +
+      `<td>${edge.covered ? "Covered" : "Missing"}</td><td>${edge.directions_covered}/2</td></tr>`
+    ).join("");
+    const thresholds = payload.thresholds || {};
+    const thresholdLabels = {
+      windows_per_room_min: "Windows per room minimum",
+      confirmed_accuracy_min_pct: "Confirmed accuracy minimum %",
+      credible_coverage_min_pct: "Credible coverage minimum %",
+      credible_coverage_max_pct: "Credible coverage maximum %",
+      confident_wrong_max_pct: "Confident wrong maximum %",
+      flap_per_hour_max: "Flap per hour maximum",
+      transition_latency_median_max_seconds: "Latency median maximum s",
+      transition_latency_p90_max_seconds: "Latency p90 maximum s",
+      impossible_transitions_max: "Impossible transitions maximum",
+      edge_coverage_min_pct: "Edge coverage minimum %",
+    };
+    const thresholdInputs = Object.entries(thresholdLabels).map(([key, label]) =>
+      `<div><label for="threshold-${key}">${label}</label>` +
+      `<input id="threshold-${key}" data-guided-threshold="${key}" type="number" step="any" value="${thresholds[key] == null ? "" : thresholds[key]}"></div>`
+    ).join("");
+    const recent = (payload.recent_runs || []).map((run) =>
+      `<tr><td>${this._esc(run.type)}</td><td>${this._esc(run.status)}</td>` +
+      `<td>${run.progress ? run.progress.done + "/" + run.progress.total : "-"}</td>` +
+      `<td>${this._esc((run.created_at || "").slice(0, 16).replace("T", " "))}</td>` +
+      `<td><button class="secondary" data-guided-export="${this._esc(run.id)}">Export JSON</button></td></tr>`
+    ).join("");
+    const latestTransition = (payload.recent_runs || [])
+      .find((run) => run.type === "transition");
+    return `<label for="guided-readiness-device">Person / device</label>` +
+      `<select id="guided-readiness-device">${this._guidedDeviceOptions(form.readinessDevice)}</select>` +
+      `<h3>Calibration coverage</h3>` +
+      (rooms
+        ? `<div class="table-wrap"><table><tr><th>Room</th><th>Windows</th><th></th><th>Sessions</th><th>Missing spots</th><th>Spots</th><th>Passes</th></tr>${rooms}</table></div>`
+        : `<p class="hint">No selected rooms.</p>`) +
+      `<h3>Transition edge coverage ${readiness.edge_coverage_pct == null ? "" : readiness.edge_coverage_pct + "%"}</h3>` +
+      this._bar(readiness.edge_coverage_pct, "Transition edge coverage") +
+      (edges
+        ? `<table><tr><th>Room A</th><th>Room B</th><th>Status</th><th>Directions</th></tr>${edges}</table>`
+        : `<p class="warn">No confirmed connections.</p>`) +
+      this._guidedScoreHtml(latestTransition) +
+      `<h3>Thresholds</h3><div class="rowflex">${thresholdInputs}</div>` +
+      `<div class="guided-actions"><button class="primary" id="guided-threshold-save">Save thresholds</button></div>` +
+      `<p class="hint">Thresholds are explicit. Promotion is a manual decision; no automatic promotion.</p>` +
+      `<h3>Recent guided runs</h3>` +
+      (recent
+        ? `<table><tr><th>Type</th><th>Status</th><th>Done</th><th>Started</th><th></th></tr>${recent}</table>`
+        : `<p class="hint">No guided runs yet.</p>`);
+  }
+
+  _updateGuided(force) {
+    if (!this._shellRendered) return;
+    const root = this.shadowRoot;
+    const body = root.getElementById("guided-body");
+    if (!body) return;
+    root.querySelectorAll("[data-guided-view]").forEach((btn) => {
+      btn.setAttribute(
+        "aria-pressed", String(btn.dataset.guidedView === this._guided.view)
+      );
+    });
+    const status = root.getElementById("guided-status");
+    const statusText = this._guided.error || this._guided.message || "";
+    if (status && status.textContent !== statusText) {
+      status.textContent = statusText;
+      status.classList.toggle("is-error", Boolean(this._guided.error));
+    }
+    const payload = this._guided.payload;
+    if (!payload) return;
+    const countdown = root.getElementById("guided-countdown");
+    if (countdown && payload.active_run) {
+      const text = payload.active_run.seconds_remaining == null
+        ? "" : `${payload.active_run.seconds_remaining}s`;
+      if (countdown.textContent !== text) countdown.textContent = text;
+    }
+    const signature = JSON.stringify(
+      { payload, view: this._guided.view, busy: this._busy },
+      (key, value) => key === "seconds_remaining" ? undefined : value
+    );
+    if (!force && signature === this._guided.signature) return;
+    const focused = root.activeElement;
+    if (
+      !force && focused && body.contains(focused) &&
+      ["INPUT", "SELECT", "TEXTAREA"].includes(focused.tagName)
+    ) {
+      this._guided.pendingRender = true;
+      return;
+    }
+    this._guided.pendingRender = false;
+    this._guided.signature = signature;
+    const restoreAction = focused && body.contains(focused)
+      ? focused.dataset && focused.dataset.guidedAction : null;
+    body.innerHTML = payload.active_run
+      ? this._guidedActiveHtml(payload.active_run)
+      : this._guidedSetupHtml();
+    if (restoreAction) {
+      const el = body.querySelector(
+        `[data-guided-action="${restoreAction}"]`
+      );
+      if (el) el.focus();
+    }
+  }
+
   // ---- calibration tab extras --------------------------------------
   _calCountsHtml() {
     const cal = this._calibration || {};
@@ -2908,7 +3496,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (this._error) errorEl.textContent = this._error;
     }
     // Tabs: toggle visibility only; selected tab survives polls.
-    for (const tab of ["locations", "find-devices", "calibration", "setup", "notifications", "enrollments", "wizard"]) {
+    for (const tab of ["locations", "find-devices", "calibration", "guided", "setup", "notifications", "enrollments", "wizard"]) {
       const panel = root.getElementById(`tab-${tab}`);
       if (panel) panel.hidden = tab !== this._tab;
       const btn = root.getElementById(`tab-btn-${tab}`);
@@ -3113,6 +3701,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     // updates; their shell form inputs are never replaced.
     this._updateFindDevices(false);
     this._updateNotifications(false);
+    this._updateGuided(false);
     const rows = this._enrollments
       .map(
         (r) => `<tr>

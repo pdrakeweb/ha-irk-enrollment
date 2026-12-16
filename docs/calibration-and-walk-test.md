@@ -13,6 +13,15 @@ Design basis:
 ("Blocked on Pete: room adjacency, calibration walk (3 spots/room
 60 s), walk test, latency budget, promotion out of shadow").
 
+Panel implementation (v0.8.0): **Guided Calibration** tab, Room
+calibration view sequences selected rooms/spots with move, settle,
+capture, and result phases; Room transitions view derives the route
+from confirmed connections and records threshold/arrival taps and
+dwell labels; Readiness and results view reports coverage, missing
+spots, edge coverage, gates, and exports. Unknown connections are
+blocked. The protocol below remains the ground-truth procedure and
+acceptance basis.
+
 Time budget, per device: adjacency worksheet ~20 min once;
 calibration ~6–8 min/room (3 spots × 60 s dwell + transit + settling),
 splittable by floor; outside calibration ~10 min; walk test ~45–60 min

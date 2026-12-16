@@ -595,7 +595,8 @@ class MapViewPanelTest(unittest.TestCase):
             "calibration_export", "calibration_import", "locating",
             "locating_save", "map_export", "map_import", "room_state",
             "proxy_health", "find_devices", "notifications",
-            "notifications_save",
+            "notifications_save", "guided", "guided_start",
+            "guided_action", "guided_thresholds", "guided_export",
         }
         used = set(re.findall(r"irk_enrollment/([a-z_]+)", js))
         self.assertLessEqual(used, backend)
@@ -839,3 +840,59 @@ class NotificationsPanelTest(unittest.TestCase):
             "_updateNotifications", 1)[0]
         self.assertIn('"notif-target"', options)
         self.assertIn("optionsSignature", options)
+
+
+class GuidedWizardPanelTest(unittest.TestCase):
+    def test_tab_views_and_contract(self):
+        js = _panel_js()
+        for marker in (
+            'data-tab="guided"', 'id="tab-guided"',
+            'id="tab-btn-guided"', "Guided Calibration",
+            'data-guided-view="calibration"',
+            'data-guided-view="transition"',
+            'data-guided-view="readiness"',
+            'type: "irk_enrollment/guided"',
+            'type: "irk_enrollment/guided_start"',
+            'type: "irk_enrollment/guided_action"',
+            'type: "irk_enrollment/guided_thresholds"',
+            'type: "irk_enrollment/guided_export"',
+            "Start guided calibration",
+            "Start guided transitions",
+            "Threshold crossed",
+            "I am at the spot",
+            "Readiness and results",
+            "Promotion is a manual decision",
+            "no connections will be invented",
+        ):
+            self.assertIn(marker, js)
+
+    def test_poll_only_when_active_and_focus_safe(self):
+        js = _panel_js()
+        refresh = _refresh_segment(js)
+        self.assertIn(
+            'if (this._tab === "guided") this._loadGuided();', refresh)
+        self.assertIn(
+            'if (tab === "guided") this._loadGuided();', js)
+        update = js.split("_updateGuided(force) {", 1)[1].split(
+            "// ---- calibration tab extras", 1)[0]
+        self.assertIn('["INPUT", "SELECT", "TEXTAREA"]', update)
+        self.assertIn("pendingRender = true", update)
+        self.assertIn("guided-countdown", update)
+        self.assertIn("data-guided-progress-pct", js)
+        self.assertIn("min-height: 56px", js)
+
+    def test_behavioral_harness(self):
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not available")
+        result = subprocess.run(
+            [node, str(Path(__file__).resolve().parent / "guided_panel_harness.js")],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("guided panel harness ok", result.stdout)

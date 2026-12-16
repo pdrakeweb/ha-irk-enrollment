@@ -11,7 +11,7 @@ hand, and records consent and outcome without storing the key.
 
 | Part | What it does |
 |---|---|
-| `custom_components/irk_enrollment/` | HACS integration: admin panel (device locations, calibration, Setup Wizard, enrollments, enrollment wizard), ceremony + room-triangulation services, capture handling, advertising watchdog, consent records |
+| `custom_components/irk_enrollment/` | HACS integration: admin panel (device locations, calibration, guided calibration/transitions, Setup Wizard, enrollments, enrollment wizard), ceremony + room-triangulation services, capture handling, advertising watchdog, consent records |
 | `esphome/atom-lite-irk-capture.yaml` | Capture station firmware config, M5Stack ATOM Lite |
 | `esphome/atoms3-lite-irk-capture.yaml` | Capture station firmware config, M5Stack AtomS3 Lite |
 | `blueprints/automation/irk_enrollment/` | 6 shadow-mode automation blueprints (notify/log/helper only). HACS does not install blueprints; copy into HA config — see `docs/automation-examples.md` §4 |
@@ -157,7 +157,8 @@ terms.
 ## Panel tabs, wizard, and locations
 
 The admin panel top tabs: **Device Locations** (the landing tab),
-**Find Devices**, **Calibration**, **Setup Wizard**,
+**Find Devices**, **Calibration**, **Guided Calibration**,
+**Setup Wizard**,
 **Notifications**, **Enrollments / History**, and
 **New Enrollment**.
 
@@ -174,6 +175,39 @@ transitions only, quiet hours, cooldown, and HA notify targets.
 Notifications are off by default; the seeded example rule is
 unarmed. Nothing sends until a rule is explicitly enabled with a
 target.
+
+**Guided Calibration** sequences the calibration and walk-test
+protocol. Room calibration: choose person/device, selected rooms,
+spots (center, far corner, occupied, boundary, or custom), capture
+and settle durations, carry position, door state, and pass/day label.
+The wizard then prompts room by room and spot by spot through move
+(transit records nothing), settle countdown, capture countdown, and
+result windows/proxies heard, with pause/resume, skip, redo, and
+abandon. State is stored server-side, so panel reload resumes the
+run; an HA restart pauses it at the same item for explicit resume.
+Guided captures use the same calibration storage/refit as manual
+captures and add carry, door, pass, area, and guided run/item
+metadata. Existing sessions are preserved.
+
+Room transitions: the route is derived only from confirmed Setup
+Wizard room connections and covers each confirmed connection at
+least once where the graph allows; reverse repeats are optional.
+Unknown selected-room pairs are listed as blocked and route the
+operator back to Room connections. Disconnected components use an
+unscored relocation prompt. Each leg records start dwell, threshold
+crossing tap, arrival tap, target dwell, carry/door prompts, and
+5-second belief/confirmed-room snapshots. Transit samples are
+excluded from room fingerprints. Results score transition latency,
+confirmed and belief accuracy, confusion, credible-set coverage,
+flap rate, and impossible transitions per room and connection, with
+JSON export.
+
+Readiness and results shows windows/sessions by room, spot, and
+pass; missing center/far-corner/occupied spots; transition edge
+coverage; explicit editable thresholds; gates; and recent guided
+runs/exports. Thresholds do not promote the classifier. Promotion
+remains a manual decision after calibration, walk test, soak, and
+review.
 
 Panel Person and Device fields are searchable selectors: people come
 from Home Assistant `person.*` entities and devices from
@@ -305,7 +339,8 @@ HACS does not install them):
 | `stale_data_alert_shadow.yaml` | Notify when data age exceeds a threshold |
 | `room_entered_helper_mirror_shadow.yaml` | Mirror confirmed room into an `input_boolean` + log |
 
-Calibration: in the panel's Calibration tab, pick the device, label
+Calibration: use Guided Calibration for the sequenced protocol, or
+in the panel's Calibration tab, pick the device, label
 the room and spot (ground truth), and start a capture (30/60/120 s
 in the panel; 60 s recommended) while standing/sitting at that spot.
 Three spots per room (center, far corner, occupied spot) is the

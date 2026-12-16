@@ -46,6 +46,10 @@ SCHEMA_VERSION = 1
 MAX_LABEL = 80
 MAX_SESSIONS = 500
 MAX_WINDOWS_PER_SESSION = 240
+_METADATA_FIELDS = {
+    "guided_run_id", "guided_item_id", "area_id", "carry", "door",
+    "pass_label",
+}
 
 
 def _label(value: object, field: str) -> str:
@@ -109,8 +113,14 @@ def validate_store(data: object) -> dict:
                     "distances": distances,
                 }
             )
-        sessions.append(
-            {
+        metadata = {}
+        raw_metadata = raw.get("metadata")
+        if isinstance(raw_metadata, dict):
+            for field in _METADATA_FIELDS:
+                value = raw_metadata.get(field)
+                if isinstance(value, str) and value.strip():
+                    metadata[field] = _label(value, field)
+        session = {
                 "id": str(raw.get("id") or uuid.uuid4().hex),
                 "device_key": _label(raw.get("device_key"), "device_key"),
                 "room": _label(raw.get("room"), "room"),
@@ -119,7 +129,9 @@ def validate_store(data: object) -> dict:
                 "finished_at": str(raw.get("finished_at") or ""),
                 "windows": windows,
             }
-        )
+        if metadata:
+            session["metadata"] = metadata
+        sessions.append(session)
     return {"schema": SCHEMA_VERSION, "sessions": sessions}
 
 
@@ -130,6 +142,7 @@ def new_session(
     windows: list[dict],
     started_at: str,
     finished_at: str | None = None,
+    metadata: dict | None = None,
 ) -> dict:
     session = {
         "id": uuid.uuid4().hex,
@@ -141,6 +154,8 @@ def new_session(
         or datetime.now(timezone.utc).isoformat(),
         "windows": windows,
     }
+    if metadata:
+        session["metadata"] = metadata
     # Round-trip through the validator so stored data is always clean.
     return validate_store({"schema": SCHEMA_VERSION, "sessions": [session]})[
         "sessions"
@@ -185,6 +200,7 @@ def session_summaries(store: dict, device_keys: list[str]) -> list[dict]:
                 "finished_at": session["finished_at"],
                 "windows": len(session["windows"]),
                 # Count only: proxy addresses stay server-side.
+                "metadata": dict(session.get("metadata") or {}),
                 "proxy_count": len(
                     {
                         proxy

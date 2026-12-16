@@ -740,6 +740,11 @@ class ServicesWebsocketSetupTest(unittest.TestCase):
             "irk_enrollment/proxy_health",
             "irk_enrollment/locations",
             "irk_enrollment/calibration",
+            "irk_enrollment/guided",
+            "irk_enrollment/guided_start",
+            "irk_enrollment/guided_action",
+            "irk_enrollment/guided_thresholds",
+            "irk_enrollment/guided_export",
         ):
             self.assertIn(command, types_registered)
         # Locating handler returns the wizard payload.
@@ -776,6 +781,170 @@ class ServicesWebsocketSetupTest(unittest.TestCase):
         self.assertTrue(
             asyncio.run(integration.async_unload_entry(hass, entry))
         )
+
+
+class GuidedTrackerTest(unittest.TestCase):
+    def setUp(self):
+        self.hass, self.manager, self.tracker = make_tracker()
+        self.clock = [1000.0]
+        self.epoch = [1_800_000_000.0]
+        self._real_time = rt.time
+        rt.time = SimpleNamespace(
+            monotonic=lambda: self.clock[0],
+            time=lambda: self.epoch[0],
+        )
+        self.tracker.locating = locating.validate_locating_config({
+            "version": 1,
+            "selected_area_ids": ["kitchen", "living_room"],
+            "adjacency": [{
+                "a": "kitchen", "b": "living_room",
+                "type": "open", "confirmed": True,
+            }],
+            "proxy_locations": [],
+            "updated_at": "2026-12-16T12:00:00+00:00",
+        })
+        bank = self.tracker._banks.setdefault("entry-1", rt.DebounceBank())
+        bank.add(TABLET, self.clock[0], 12)
+        bank.add(KITCHEN_PROXY, self.clock[0], 20)
+        self.tracker._shadow["entry-1"] = {
+            "proxies_heard": 2,
+            "confirmed_area_id": "kitchen",
+            "belief": {"kitchen": 0.9, "living_room": 0.1},
+            "credible_set": ["kitchen"],
+            "status": "known",
+            "nearest_proxy": "Tablet",
+            "last_seen": "2026-12-16T12:00:00+00:00",
+            "data_age_seconds": 1,
+        }
+
+    def tearDown(self):
+        rt.time = self._real_time
+
+    def _advance(self, seconds):
+        self.clock[0] += seconds
+        self.epoch[0] += seconds
+
+    def test_guided_calibration_sequence_transit_excluded_and_resume(self):
+        before = len(self.tracker.calibration["sessions"])
+        payload = asyncio.run(self.tracker.async_start_guided({
+            "run_type": "calibration",
+            "device_index": 0,
+            "area_ids": ["kitchen", "living_room"],
+            "spots": ["center"],
+            "duration_seconds": 15,
+            "settle_seconds": 0,
+            "carry": "pocket",
+            "door": "closed",
+            "pass_label": "Pass A",
+        }))
+        run = payload["active_run"]
+        self.assertEqual(run["phase"], "move")
+        self.assertNotIn("entry-1", json.dumps(payload))
+        # Transit records nothing and manual capture conflicts.
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        self.assertEqual(len(self.tracker.calibration["sessions"]), before)
+        with self.assertRaises(ValueError):
+            asyncio.run(self.tracker.async_start_capture(0, "Kitchen", "manual", 15))
+
+        payload = asyncio.run(
+            self.tracker.async_guided_action({"action": "arrived"})
+        )
+        self.assertEqual(payload["active_run"]["phase"], "settle")
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        self.assertEqual(self.tracker._active_guided_run()["phase"], "capture")
+        for _ in range(3):
+            self._advance(5)
+            asyncio.run(self.tracker._async_capture_tick(self.clock[0]))
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        run = self.tracker._active_guided_run()
+        self.assertEqual(run["phase"], "result")
+        self.assertEqual(run["items"][0]["status"], "done")
+        self.assertGreaterEqual(run["items"][0]["windows"], 3)
+        session = self.tracker.calibration["sessions"][-1]
+        self.assertEqual(session["metadata"]["carry"], "pocket")
+        self.assertEqual(session["metadata"]["door"], "closed")
+        self.assertEqual(session["metadata"]["pass_label"], "Pass A")
+
+        payload = asyncio.run(
+            self.tracker.async_guided_action({"action": "continue"})
+        )
+        self.assertEqual(payload["active_run"]["current_item"]["room"], "Living Room")
+        payload = asyncio.run(
+            self.tracker.async_guided_action({"action": "pause"})
+        )
+        self.assertEqual(payload["active_run"]["status"], "paused")
+        # Persisted paused run survives a tracker reload (HA restart).
+        self.hass._store_data["irk_enrollment.guided"] = self.tracker.guided
+        reloaded = rt.RoomTracker(self.hass, self.manager)
+        asyncio.run(reloaded.async_load())
+        self.assertEqual(reloaded._active_guided_run()["status"], "paused")
+        self.assertEqual(reloaded._active_guided_run()["phase"], "paused")
+
+        asyncio.run(self.tracker.async_guided_action({"action": "resume"}))
+        payload = asyncio.run(
+            self.tracker.async_guided_action({"action": "skip"})
+        )
+        self.assertIsNone(payload["active_run"])
+        self.assertEqual(payload["recent_runs"][0]["status"], "completed")
+
+    def test_guided_transition_labels_scoring_and_export_redaction(self):
+        payload = asyncio.run(self.tracker.async_start_guided({
+            "run_type": "transition",
+            "device_index": 0,
+            "start_area_id": "kitchen",
+            "dwell_seconds": 10,
+            "carry": "pocket",
+            "door": "as_found",
+            "pass_label": "Pass A",
+            "repeat_reverse": False,
+        }))
+        self.assertEqual(payload["active_run"]["phase"], "start_dwell")
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        self._advance(10)
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        self.assertEqual(self.tracker._active_guided_run()["phase"], "walk")
+        asyncio.run(self.tracker.async_guided_action({"action": "threshold"}))
+        self._advance(5)
+        self.tracker._shadow["entry-1"].update({
+            "confirmed_area_id": "living_room",
+            "belief": {"kitchen": 0.2, "living_room": 0.8},
+            "credible_set": ["living_room"],
+        })
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        asyncio.run(self.tracker.async_guided_action({"action": "arrived"}))
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        self._advance(10)
+        asyncio.run(self.tracker._async_guided_tick(self.clock[0], self.epoch[0]))
+        run = self.tracker._active_guided_run()
+        self.assertEqual(run["phase"], "result")
+        self.assertEqual(run["items"][0]["latency_seconds"], 5.0)
+        self.assertTrue(any(
+            sample["truth_area_id"] is None for sample in run["samples"]
+        ))
+        payload = asyncio.run(
+            self.tracker.async_guided_action({"action": "continue"})
+        )
+        self.assertIsNone(payload["active_run"])
+        score = payload["recent_runs"][0]["score"]
+        self.assertEqual(
+            score["metrics"]["transition_latency_median_seconds"], 5.0
+        )
+        exported = self.tracker.export_guided()["guided_json"]
+        self.assertNotIn("entry-1", exported)
+        self.assertNotIn(TABLET, exported)
+        self.assertIn("threshold_crossed", exported)
+
+    def test_guided_transition_blocked_without_confirmed_edges(self):
+        self.tracker.locating["adjacency"] = []
+        with self.assertRaises(ValueError):
+            asyncio.run(self.tracker.async_start_guided({
+                "run_type": "transition",
+                "device_index": 0,
+                "start_area_id": "kitchen",
+            }))
+        payload = self.tracker.guided_payload()
+        self.assertEqual(payload["prechecks"]["confirmed_edges"], 0)
+        self.assertEqual(payload["prechecks"]["unknown_pairs"], 1)
 
 
 if __name__ == "__main__":

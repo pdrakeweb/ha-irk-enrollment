@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.8.0 — 2026-12-16
+
+- Guided Calibration panel tab with three views: room calibration,
+  room transitions, and readiness/results. Calibration sequences
+  selected rooms and spots with move, settle, capture, result,
+  pause/resume, skip, redo, and abandon; transit records nothing.
+  Guided sessions use existing calibration storage and record carry,
+  door state, pass label, area, and guided run/item metadata.
+- Guided transition route covers each confirmed room connection at
+  least once where the graph allows, with optional reverse repeats,
+  disconnected-component relocation, threshold and arrival taps,
+  dwell labels, belief snapshots, latency/accuracy/confusion/
+  credible-coverage/flap/impossible-transition scoring, and JSON
+  export. Unknown room pairs are blocked, never invented.
+- Readiness view: windows/sessions by room, spot, and pass; missing
+  center/far-corner/occupied spots; transition edge coverage;
+  explicit editable thresholds; recent runs and exports. No
+  automatic promotion. Shadow mode and default-off notifications
+  are unchanged.
+
 ## 0.7.0 — 2026-12-15
 
 - Find Devices panel tab: search by person/device/room, last

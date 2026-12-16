@@ -23,6 +23,11 @@ from .const import (
     WS_CALIBRATION_START,
     WS_ENROLLMENTS,
     WS_FIND_DEVICES,
+    WS_GUIDED,
+    WS_GUIDED_ACTION,
+    WS_GUIDED_EXPORT,
+    WS_GUIDED_START,
+    WS_GUIDED_THRESHOLDS,
     WS_LOCATING,
     WS_LOCATING_SAVE,
     WS_LOCATIONS,
@@ -75,6 +80,11 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_find_devices)
     websocket_api.async_register_command(hass, ws_notifications)
     websocket_api.async_register_command(hass, ws_notifications_save)
+    websocket_api.async_register_command(hass, ws_guided)
+    websocket_api.async_register_command(hass, ws_guided_start)
+    websocket_api.async_register_command(hass, ws_guided_action)
+    websocket_api.async_register_command(hass, ws_guided_thresholds)
+    websocket_api.async_register_command(hass, ws_guided_export)
     hass.data[_REGISTERED_KEY] = True
 
 
@@ -420,3 +430,106 @@ async def ws_notifications_save(hass, connection, msg) -> None:
         return
     payload["default_off"] = True
     connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_GUIDED})
+@websocket_api.async_response
+async def ws_guided(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(msg["id"], manager.room_tracker.guided_payload())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GUIDED_START,
+        vol.Required("run_type"): str,
+        vol.Optional("device_index", default=0): int,
+        vol.Optional("area_ids"): list,
+        vol.Optional("spots"): list,
+        vol.Optional("duration_seconds"): int,
+        vol.Optional("settle_seconds"): int,
+        vol.Optional("start_area_id"): str,
+        vol.Optional("dwell_seconds"): int,
+        vol.Optional("carry"): str,
+        vol.Optional("door"): str,
+        vol.Optional("pass_label"): str,
+        vol.Optional("repeat_reverse"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_guided_start(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        payload = await manager.room_tracker.async_start_guided(msg)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GUIDED_ACTION,
+        vol.Required("action"): str,
+        vol.Optional("run_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_guided_action(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        payload = await manager.room_tracker.async_guided_action(msg)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GUIDED_THRESHOLDS,
+        vol.Required("thresholds"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_guided_thresholds(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        payload = await manager.room_tracker.async_save_guided_thresholds(
+            msg["thresholds"]
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GUIDED_EXPORT,
+        vol.Optional("run_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_guided_export(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        connection.send_result(
+            msg["id"], manager.room_tracker.export_guided(msg.get("run_id"))
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))

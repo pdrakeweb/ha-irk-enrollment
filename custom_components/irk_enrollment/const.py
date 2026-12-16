@@ -47,6 +47,8 @@ HOUSE_MAP_STORAGE_KEY = "irk_enrollment.house_map"
 HOUSE_MAP_STORAGE_VERSION = 1
 ROOM_STATE_STORAGE_KEY = "irk_enrollment.room_state"
 ROOM_STATE_STORAGE_VERSION = 1
+GUIDED_STORAGE_KEY = "irk_enrollment.guided"
+GUIDED_STORAGE_VERSION = 1
 
 # Room triangulation shadow mode: Bermuda per-proxy debounced
 # distances -> spot Bayes -> HMM belief/event layer. Bermuda stays
@@ -91,6 +93,11 @@ WS_NOTIFICATIONS = "irk_enrollment/notifications"
 WS_NOTIFICATIONS_SAVE = "irk_enrollment/notifications_save"
 NOTIFICATIONS_STORAGE_KEY = "irk_enrollment.notifications"
 NOTIFICATIONS_STORAGE_VERSION = 1
+WS_GUIDED = "irk_enrollment/guided"
+WS_GUIDED_START = "irk_enrollment/guided_start"
+WS_GUIDED_ACTION = "irk_enrollment/guided_action"
+WS_GUIDED_THRESHOLDS = "irk_enrollment/guided_thresholds"
+WS_GUIDED_EXPORT = "irk_enrollment/guided_export"
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

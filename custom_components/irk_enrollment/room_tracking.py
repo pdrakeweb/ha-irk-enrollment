@@ -61,6 +61,8 @@ from .const import (
     CALIBRATION_SAMPLE_SECONDS,
     CALIBRATION_STORAGE_KEY,
     CALIBRATION_STORAGE_VERSION,
+    GUIDED_STORAGE_KEY,
+    GUIDED_STORAGE_VERSION,
     HOUSE_MAP_STORAGE_KEY,
     HOUSE_MAP_STORAGE_VERSION,
     LOCATING_STORAGE_KEY,
@@ -72,6 +74,17 @@ from .const import (
     ROOM_TICK_SECONDS,
 )
 from .distance_debounce import DebounceBank
+from .guided import (
+    empty_store as guided_empty_store,
+    new_calibration_run,
+    new_transition_run,
+    readiness_summary,
+    score_transition_run,
+    validate_calibration_request,
+    validate_store as validate_guided_store,
+    validate_thresholds,
+    validate_transition_request,
+)
 from .house_map import HouseMapError, diff_house_maps, parse_house_map
 from .locating_config import (
     adjacency_value,
@@ -143,6 +156,11 @@ class RoomTracker:
         self.state_store = Store(
             hass, ROOM_STATE_STORAGE_VERSION, ROOM_STATE_STORAGE_KEY
         )
+        self.guided_store = Store(
+            hass, GUIDED_STORAGE_VERSION, GUIDED_STORAGE_KEY
+        )
+        self.guided: dict = guided_empty_store()
+        self._last_completed_capture: dict | None = None
         self.calibration: dict = empty_store()
         self.locating: dict = empty_config()
         self.house_map: dict | None = None
@@ -196,6 +214,31 @@ class RoomTracker:
             except (ValueError, HouseMapError):
                 _LOGGER.warning("Stored house map invalid; ignoring")
                 self.house_map = None
+        guided = await self.guided_store.async_load()
+        if guided:
+            try:
+                self.guided = validate_guided_store(guided)
+            except ValueError:
+                _LOGGER.warning("Stored guided wizard data invalid; starting empty")
+                self.guided = guided_empty_store()
+            interrupted = False
+            for run in self.guided["runs"]:
+                if run["status"] == "active":
+                    # A restart cannot prove a capture/dwell continued.
+                    # Preserve the run paused at the same item; Pete
+                    # resumes explicitly and redoes the timed phase.
+                    run["paused_from"] = run["phase"]
+                    run["status"] = "paused"
+                    run["phase"] = "paused"
+                    run["error"] = "Paused by Home Assistant restart; resume to continue."
+                    if run.get("phase_deadline_epoch"):
+                        run["phase_remaining_seconds"] = max(
+                            0.0, run["phase_deadline_epoch"] - time.time()
+                        )
+                    run["phase_deadline_epoch"] = None
+                    interrupted = True
+            if interrupted:
+                await self.guided_store.async_save(self.guided)
         state = await self.state_store.async_load()
         if state and isinstance(state.get("enabled_entities"), list):
             self.enabled_entities = [
@@ -728,6 +771,7 @@ class RoomTracker:
                 except Exception:  # entity update must not break tick
                     _LOGGER.exception("room listener failed")
         await self._async_capture_tick(now_mono)
+        await self._async_guided_tick(now_mono, now_epoch)
 
     def _base_shadow(
         self, device, device_key, distances, active, online,
@@ -1386,9 +1430,14 @@ class RoomTracker:
         spot: str,
         duration: int,
         device_index: int | None = None,
+        metadata: dict | None = None,
     ) -> None:
         if self._capture is not None:
             raise ValueError("a calibration capture is already running")
+        if metadata is None and self._active_guided_run() is not None:
+            raise ValueError(
+                "a guided wizard run is active; pause or abandon it before manual calibration"
+            )
         known = {d["device_key"] for d in self.tracked_devices()}
         if device_key not in known:
             raise ValueError("tracked device not found")
@@ -1407,6 +1456,7 @@ class RoomTracker:
             "started_at": _now_iso(),
             "next_sample_mono": now_mono,
             "windows": [],
+            "metadata": dict(metadata or {}),
         }
         self.last_capture_error = None
         await self._async_capture_tick(now_mono)
@@ -1433,19 +1483,20 @@ class RoomTracker:
         await self._async_save_capture(capture)
         return True
 
-    async def _async_save_capture(self, capture: dict) -> None:
+    async def _async_save_capture(self, capture: dict) -> dict | None:
         # All-absent windows are kept: they are detection-rate
         # denominator data, not failed samples.
         windows = capture["windows"]
         if not windows:
             self.last_capture_error = "Capture recorded no windows."
-            return
+            return None
         session = new_session(
             capture["device_key"],
             capture["room"],
             capture["spot"],
             windows,
             capture["started_at"],
+            metadata=capture.get("metadata") or None,
         )
         self.calibration["sessions"].append(session)
         self.calibration = validate_store(self.calibration)
@@ -1459,6 +1510,20 @@ class RoomTracker:
             len(windows),
             heard,
         )
+        self._last_completed_capture = {
+            "session_id": session["id"],
+            "device_key": capture["device_key"],
+            "room": capture["room"],
+            "spot": capture["spot"],
+            "windows": len(windows),
+            "heard_windows": heard,
+            "proxies_heard": len({
+                proxy for window in windows for proxy in window["distances"]
+            }),
+            "metadata": dict(capture.get("metadata") or {}),
+            "finished_at": _now_iso(),
+        }
+        return session
 
     async def _async_capture_tick(self, now_mono: float) -> None:
         capture = self._capture
@@ -1554,3 +1619,573 @@ class RoomTracker:
             "last_capture_error": self.last_capture_error,
             "shadow_mode": True,
         }
+
+    # -- guided calibration / transition wizard ---------------------------
+
+    async def _async_save_guided(self) -> None:
+        self.guided = validate_guided_store(self.guided)
+        await self.guided_store.async_save(self.guided)
+
+    def _active_guided_run(self) -> dict | None:
+        for run in reversed(self.guided.get("runs", [])):
+            if run.get("status") in ("active", "paused"):
+                return run
+        return None
+
+    def _guided_event(self, run: dict, kind: str, detail: str = "") -> None:
+        item = self._guided_current_item(run)
+        run["events"].append({
+            "ts": time.time(),
+            "kind": kind,
+            "item_id": item.get("id") if item else None,
+            "detail": detail,
+        })
+        run["updated_at"] = _now_iso()
+
+    def _guided_current_item(self, run: dict) -> dict | None:
+        items = run.get("items") or []
+        index = run.get("current_index", 0)
+        return items[index] if 0 <= index < len(items) else None
+
+    def _sanitize_guided_run(self, run: dict) -> dict:
+        devices = self.manager._private_ble_devices()
+        keys = [d["_entry_id"] for d in devices]
+        clean = {
+            key: value for key, value in run.items() if key != "device_key"
+        }
+        clean = json.loads(json.dumps(clean))
+        clean["device_index"] = (
+            keys.index(run["device_key"]) if run["device_key"] in keys else None
+        )
+        deadline = run.get("phase_deadline_epoch")
+        clean["seconds_remaining"] = (
+            max(0, round(deadline - time.time())) if deadline else None
+        )
+        items = clean.get("items") or []
+        clean["progress"] = {
+            "total": len(items),
+            "done": sum(1 for item in items if item.get("status") == "done"),
+            "skipped": sum(1 for item in items if item.get("status") == "skipped"),
+            "current": run.get("current_index", 0) + 1 if items else 0,
+        }
+        clean["current_item"] = self._guided_current_item(clean)
+        if run.get("type") == "transition":
+            config, _ = self._effective_config()
+            clean["score"] = score_transition_run(
+                clean,
+                confirmed_edges(config),
+                self.guided.get("thresholds"),
+            )
+        return clean
+
+    def guided_payload(self) -> dict:
+        config, selection_source = self._effective_config()
+        areas = self._areas()
+        area_names = {area_id: info["name"] for area_id, info in areas.items()}
+        selected = [
+            area_id for area_id in config["selected_area_ids"] if area_id in areas
+        ]
+        edges = confirmed_edges(config)
+        devices = []
+        readiness = []
+        for index, device in enumerate(self.manager._private_ble_devices()):
+            shadow = self._shadow.get(device["_entry_id"], {})
+            devices.append({
+                "index": index,
+                "person_label": device.get("person_label", ""),
+                "device_label": device.get("device_label", ""),
+                "bermuda_area": device.get("area"),
+                "last_seen": shadow.get("last_seen"),
+                "data_age_seconds": shadow.get("data_age_seconds"),
+                "proxies_heard": shadow.get("proxies_heard", 0),
+                "calibration_counts": calibration_counts(
+                    self.calibration, device["_entry_id"]
+                ),
+            })
+            readiness.append({
+                "device_index": index,
+                **readiness_summary(
+                    sessions=[
+                        s for s in self.calibration.get("sessions", [])
+                        if s.get("device_key") == device["_entry_id"]
+                    ],
+                    runs=[
+                        r for r in self.guided.get("runs", [])
+                        if r.get("device_key") == device["_entry_id"]
+                    ],
+                    selected_area_ids=selected,
+                    area_names=area_names,
+                    confirmed_edges=edges,
+                    thresholds=self.guided.get("thresholds"),
+                ),
+            })
+        proxy_health = self.proxy_health_payload()["proxies"]
+        active = self._active_guided_run()
+        recent = [
+            self._sanitize_guided_run(run)
+            for run in reversed(self.guided.get("runs", [])[-10:])
+        ]
+        return {
+            "devices": devices,
+            "areas": [
+                {**areas[area_id], "selected": True}
+                for area_id in selected
+            ],
+            "all_areas": [
+                {**info, "selected": area_id in selected}
+                for area_id, info in sorted(
+                    areas.items(), key=lambda kv: kv[1]["name"].lower()
+                )
+            ],
+            "selected_area_ids": selected,
+            "selection_source": selection_source,
+            "confirmed_edges": [
+                {
+                    "a": a, "b": b,
+                    "a_room": area_names.get(a, a),
+                    "b_room": area_names.get(b, b),
+                }
+                for a, b in edges
+            ],
+            "unknown_pairs": [
+                {
+                    "a": a, "b": b,
+                    "a_room": area_names.get(a, a),
+                    "b_room": area_names.get(b, b),
+                }
+                for a, b in unknown_pairs(config)
+            ],
+            "proxy_health": proxy_health,
+            "prechecks": {
+                "selected_areas": len(selected),
+                "confirmed_edges": len(edges),
+                "unknown_pairs": len(unknown_pairs(config)),
+                "proxies_online": sum(1 for row in proxy_health if row.get("online")),
+                "proxies_total": len(proxy_health),
+                "manual_capture_running": self._capture is not None,
+                "device_heard": [
+                    bool(device["proxies_heard"]) for device in devices
+                ],
+            },
+            "active_run": self._sanitize_guided_run(active) if active else None,
+            "recent_runs": recent,
+            "readiness_by_device": readiness,
+            "thresholds": self.guided.get("thresholds"),
+            "shadow_mode": True,
+            "bermuda_authoritative": True,
+        }
+
+    async def async_start_guided(self, data: dict) -> dict:
+        if self._capture is not None:
+            raise ValueError("a calibration capture is already running")
+        if self._active_guided_run() is not None:
+            raise ValueError("a guided wizard run is already active or paused")
+        devices = self.manager._private_ble_devices()
+        index = data.get("device_index", 0)
+        if isinstance(index, bool) or not isinstance(index, int) or not 0 <= index < len(devices):
+            raise ValueError("device_index out of range")
+        device = {
+            "device_key": devices[index]["_entry_id"],
+            "person_label": devices[index].get("person_label", ""),
+            "device_label": devices[index].get("device_label", ""),
+        }
+        config, _ = self._effective_config()
+        areas = self._areas()
+        selected = [
+            area_id for area_id in config["selected_area_ids"] if area_id in areas
+        ]
+        area_names = {area_id: info["name"] for area_id, info in areas.items()}
+        run_type = data.get("run_type")
+        if run_type == "calibration":
+            run_config = validate_calibration_request(data, selected)
+            run = new_calibration_run(device, run_config, area_names)
+        elif run_type == "transition":
+            run_config = validate_transition_request(data, selected)
+            run = new_transition_run(
+                device, run_config, confirmed_edges(config), area_names
+            )
+            if run["phase"] == "start_dwell":
+                run["phase_deadline_epoch"] = (
+                    time.time() + run_config["dwell_seconds"]
+                )
+        else:
+            raise ValueError("run_type must be calibration or transition")
+        shadow = self._shadow.get(device["device_key"], {})
+        warnings = []
+        if not shadow.get("proxies_heard"):
+            warnings.append("Device is not currently heard by any proxy.")
+        health = self.proxy_health_payload()["proxies"]
+        offline = [row["proxy"] for row in health if not row.get("online")]
+        if offline:
+            warnings.append(
+                f"{len(offline)} proxy record(s) offline or stale: "
+                + ", ".join(sorted(set(offline))[:6])
+            )
+        if unknown_pairs(config):
+            warnings.append(
+                f"{len(unknown_pairs(config))} selected room pair(s) have "
+                "unknown connections; only confirmed edges are used."
+            )
+        run["config"]["warnings"] = warnings
+        self._guided_event(run, "run_started", run_type)
+        self.guided["runs"].append(run)
+        self.guided["runs"] = self.guided["runs"][-100:]
+        await self._async_save_guided()
+        return self.guided_payload()
+
+    def _guided_advance(self, run: dict) -> None:
+        items = run["items"]
+        next_index = None
+        for index in range(run["current_index"] + 1, len(items)):
+            if items[index]["status"] in ("pending", "error"):
+                next_index = index
+                break
+        run["phase_deadline_epoch"] = None
+        run["phase_remaining_seconds"] = None
+        run["error"] = None
+        if next_index is None:
+            run["status"] = "completed"
+            run["phase"] = "complete"
+            if run["type"] == "transition":
+                config, _ = self._effective_config()
+                run["score"] = score_transition_run(
+                    run, confirmed_edges(config), self.guided.get("thresholds")
+                )
+            self._guided_event(run, "run_completed")
+            return
+        run["current_index"] = next_index
+        item = items[next_index]
+        item["status"] = "current"
+        item["error"] = None
+        if run["type"] == "calibration":
+            run["phase"] = "move"
+        elif item["kind"] == "relocate":
+            run["phase"] = "relocate"
+        else:
+            run["phase"] = "start_dwell"
+            run["phase_deadline_epoch"] = (
+                time.time() + run["config"]["dwell_seconds"]
+            )
+        self._guided_event(run, "item_started")
+
+    async def async_guided_action(self, data: dict) -> dict:
+        action = data.get("action")
+        run = self._active_guided_run()
+        if run is None:
+            raise ValueError("no guided wizard run is active or paused")
+        if data.get("run_id") and data["run_id"] != run["id"]:
+            raise ValueError("guided run id does not match the active run")
+        item = self._guided_current_item(run)
+        if item is None:
+            raise ValueError("guided run has no current item")
+        now = time.time()
+
+        if action == "pause":
+            if run["status"] != "active":
+                raise ValueError("guided run is not active")
+            if self._capture is not None:
+                metadata = self._capture.get("metadata") or {}
+                if metadata.get("guided_run_id") == run["id"]:
+                    self.cancel_capture()
+            if run.get("phase_deadline_epoch"):
+                run["phase_remaining_seconds"] = max(
+                    0.0, run["phase_deadline_epoch"] - now
+                )
+            run["paused_from"] = run["phase"]
+            run["phase"] = "paused"
+            run["status"] = "paused"
+            run["phase_deadline_epoch"] = None
+            self._guided_event(run, "paused")
+        elif action == "resume":
+            if run["status"] != "paused":
+                raise ValueError("guided run is not paused")
+            if self._capture is not None:
+                raise ValueError("a calibration capture is already running")
+            phase = run.get("paused_from") or (
+                "move" if run["type"] == "calibration" else "start_dwell"
+            )
+            # Timed capture cannot resume mid-dwell honestly.
+            if phase == "capture":
+                phase = "move"
+            run["phase"] = phase
+            run["status"] = "active"
+            run["error"] = None
+            remaining = run.get("phase_remaining_seconds")
+            if phase in ("settle", "start_dwell", "target_dwell"):
+                if remaining is None:
+                    remaining = (
+                        run["config"].get("settle_seconds", 10)
+                        if phase == "settle"
+                        else run["config"].get("dwell_seconds", 30)
+                    )
+                run["phase_deadline_epoch"] = now + float(remaining)
+            run["phase_remaining_seconds"] = None
+            run["paused_from"] = None
+            self._guided_event(run, "resumed")
+        elif action == "abandon":
+            if self._capture is not None:
+                metadata = self._capture.get("metadata") or {}
+                if metadata.get("guided_run_id") == run["id"]:
+                    self.cancel_capture()
+            run["status"] = "abandoned"
+            run["phase"] = "abandoned"
+            run["phase_deadline_epoch"] = None
+            self._guided_event(run, "run_abandoned")
+        elif run["status"] != "active":
+            raise ValueError("guided run is paused; resume it first")
+        elif action == "arrived" and run["type"] == "calibration":
+            if run["phase"] != "move":
+                raise ValueError("calibration wizard is not waiting for arrival")
+            run["phase"] = "settle"
+            run["phase_deadline_epoch"] = now + run["config"]["settle_seconds"]
+            self._guided_event(run, "arrived_at_spot")
+        elif action == "threshold" and run["type"] == "transition":
+            if run["phase"] != "walk" or item.get("threshold_at") is not None:
+                raise ValueError("transition wizard is not waiting for a threshold crossing")
+            item["threshold_at"] = now
+            self._guided_event(run, "threshold_crossed")
+        elif action == "arrived" and run["type"] == "transition":
+            if run["phase"] == "relocate":
+                item["status"] = "done"
+                item["finished_at"] = _now_iso()
+                self._guided_event(run, "relocate_arrived")
+                self._guided_advance(run)
+            elif run["phase"] == "walk":
+                item["arrival_at"] = now
+                run["phase"] = "target_dwell"
+                run["phase_deadline_epoch"] = now + run["config"]["dwell_seconds"]
+                self._guided_event(run, "arrived_target")
+            else:
+                raise ValueError("transition wizard is not waiting for arrival")
+        elif action == "continue":
+            if run["phase"] != "result":
+                raise ValueError("guided wizard has no result to continue from")
+            self._guided_advance(run)
+        elif action == "skip" and run["phase"] == "result":
+            # The current item is already recorded; skipping from the
+            # result screen means move on without rewriting it.
+            self._guided_advance(run)
+        elif action == "skip":
+            if self._capture is not None:
+                metadata = self._capture.get("metadata") or {}
+                if metadata.get("guided_run_id") == run["id"]:
+                    self.cancel_capture()
+            item["status"] = "skipped"
+            item["finished_at"] = _now_iso()
+            self._guided_event(run, "item_skipped")
+            self._guided_advance(run)
+        elif action == "redo":
+            if self._capture is not None:
+                metadata = self._capture.get("metadata") or {}
+                if metadata.get("guided_run_id") == run["id"]:
+                    self.cancel_capture()
+            if item.get("session_id"):
+                try:
+                    await self.async_delete_session(item["session_id"])
+                except ValueError:
+                    pass
+            run["samples"] = [
+                sample for sample in run["samples"]
+                if sample.get("item_id") != item["id"]
+            ]
+            item.update({
+                "status": "current",
+                "session_id": None,
+                "windows": 0,
+                "heard_windows": 0,
+                "proxies_heard": 0,
+                "threshold_at": None,
+                "arrival_at": None,
+                "latency_seconds": None,
+                "arrival_latency_seconds": None,
+                "error": None,
+            })
+            run["phase_deadline_epoch"] = None
+            run["last_result"] = None
+            run["error"] = None
+            if run["type"] == "calibration":
+                run["phase"] = "move"
+            elif item["kind"] == "relocate":
+                run["phase"] = "relocate"
+            else:
+                run["phase"] = "start_dwell"
+                run["phase_deadline_epoch"] = now + run["config"]["dwell_seconds"]
+            self._guided_event(run, "item_redo")
+        else:
+            raise ValueError(f"guided action not valid now: {action}")
+        run["updated_at"] = _now_iso()
+        await self._async_save_guided()
+        return self.guided_payload()
+
+    async def async_save_guided_thresholds(self, data: dict) -> dict:
+        self.guided["thresholds"] = validate_thresholds(data)
+        await self._async_save_guided()
+        return self.guided_payload()
+
+    def export_guided(self, run_id: str | None = None) -> dict:
+        runs = self.guided.get("runs", [])
+        run = None
+        if run_id:
+            run = next((r for r in runs if r["id"] == run_id), None)
+        elif runs:
+            run = runs[-1]
+        if run is None:
+            raise ValueError("no guided wizard run to export")
+        clean = self._sanitize_guided_run(run)
+        payload = {
+            "schema": 1,
+            "exported_at": _now_iso(),
+            "run": clean,
+            "thresholds": self.guided.get("thresholds"),
+            "shadow_mode": True,
+            "bermuda_authoritative": True,
+        }
+        return {
+            "guided_json": json.dumps(payload, indent=2, sort_keys=True),
+            "run_id": run["id"],
+        }
+
+    async def _async_guided_tick(self, now_mono: float, now_epoch: float) -> None:
+        run = self._active_guided_run()
+        if run is None or run.get("status") != "active":
+            return
+        item = self._guided_current_item(run)
+        if item is None:
+            return
+        changed = False
+        if run["type"] == "transition" and run["phase"] in (
+            "start_dwell", "walk", "target_dwell"
+        ):
+            shadow = self._shadow.get(run["device_key"], {})
+            truth = None
+            if run["phase"] == "start_dwell":
+                truth = item.get("from_area_id")
+            elif run["phase"] == "target_dwell":
+                truth = item.get("to_area_id")
+            run["samples"].append({
+                "ts": now_epoch,
+                "phase": run["phase"],
+                "item_id": item["id"],
+                "truth_area_id": truth,
+                "confirmed_area_id": shadow.get("confirmed_area_id"),
+                "belief": dict(shadow.get("belief") or {}),
+                "credible_area_ids": list(shadow.get("credible_set") or []),
+                "status": shadow.get("status") or "unknown",
+                "proxies_heard": shadow.get("proxies_heard", 0),
+                "nearest_proxy": shadow.get("nearest_proxy"),
+            })
+            run["samples"] = run["samples"][-10000:]
+            changed = True
+
+        deadline = run.get("phase_deadline_epoch")
+        if run["type"] == "calibration" and run["phase"] == "settle":
+            if deadline is not None and now_epoch >= deadline:
+                metadata = {
+                    "guided_run_id": run["id"],
+                    "guided_item_id": item["id"],
+                    "area_id": item["area_id"],
+                    "carry": run["config"]["carry"],
+                    "door": run["config"]["door"],
+                    "pass_label": run["config"]["pass_label"],
+                }
+                try:
+                    devices = self.manager._private_ble_devices()
+                    keys = [d["_entry_id"] for d in devices]
+                    await self.async_start_capture_for(
+                        run["device_key"],
+                        item["area_id"],
+                        item["spot"],
+                        run["config"]["duration_seconds"],
+                        device_index=(
+                            keys.index(run["device_key"])
+                            if run["device_key"] in keys else None
+                        ),
+                        metadata=metadata,
+                    )
+                    run["phase"] = "capture"
+                    run["phase_deadline_epoch"] = (
+                        now_epoch + run["config"]["duration_seconds"]
+                    )
+                    self._guided_event(run, "capture_started")
+                except ValueError as err:
+                    run["phase"] = "result"
+                    run["phase_deadline_epoch"] = None
+                    run["error"] = str(err)
+                    item["error"] = str(err)
+                    run["last_result"] = {
+                        "item_id": item["id"], "ok": False, "error": str(err)
+                    }
+                    self._guided_event(run, "capture_blocked", str(err))
+                changed = True
+        elif run["type"] == "calibration" and run["phase"] == "capture":
+            if self._capture is None:
+                completed = self._last_completed_capture or {}
+                metadata = completed.get("metadata") or {}
+                if (
+                    metadata.get("guided_run_id") == run["id"]
+                    and metadata.get("guided_item_id") == item["id"]
+                ):
+                    item["status"] = "done"
+                    item["session_id"] = completed.get("session_id")
+                    item["windows"] = completed.get("windows", 0)
+                    item["heard_windows"] = completed.get("heard_windows", 0)
+                    item["proxies_heard"] = completed.get("proxies_heard", 0)
+                    item["finished_at"] = _now_iso()
+                    run["last_result"] = {
+                        "item_id": item["id"],
+                        "ok": True,
+                        "windows": item["windows"],
+                        "heard_windows": item["heard_windows"],
+                        "proxies_heard": item["proxies_heard"],
+                        "all_absent_windows": item["windows"] - item["heard_windows"],
+                    }
+                    self._guided_event(run, "capture_completed")
+                else:
+                    run["error"] = (
+                        self.last_capture_error
+                        or "Capture stopped before completion; redo or skip this spot."
+                    )
+                    item["error"] = run["error"]
+                    run["last_result"] = {
+                        "item_id": item["id"], "ok": False,
+                        "error": run["error"],
+                    }
+                    self._guided_event(run, "capture_incomplete", run["error"])
+                run["phase"] = "result"
+                run["phase_deadline_epoch"] = None
+                changed = True
+        elif run["type"] == "transition" and deadline is not None and now_epoch >= deadline:
+            if run["phase"] == "start_dwell":
+                item["started_at"] = item.get("started_at") or _now_iso()
+                run["phase"] = "walk"
+                run["phase_deadline_epoch"] = None
+                self._guided_event(run, "walk_started")
+                changed = True
+            elif run["phase"] == "target_dwell":
+                item["status"] = "done"
+                item["finished_at"] = _now_iso()
+                config, _ = self._effective_config()
+                run["score"] = score_transition_run(
+                    run, confirmed_edges(config), self.guided.get("thresholds")
+                )
+                scored_item = next(
+                    (
+                        row for row in run["items"] if row["id"] == item["id"]
+                    ),
+                    item,
+                )
+                run["last_result"] = {
+                    "item_id": item["id"],
+                    "ok": True,
+                    "latency_seconds": scored_item.get("latency_seconds"),
+                    "arrival_latency_seconds": scored_item.get(
+                        "arrival_latency_seconds"
+                    ),
+                }
+                run["phase"] = "result"
+                run["phase_deadline_epoch"] = None
+                self._guided_event(run, "leg_completed")
+                changed = True
+        if changed:
+            run["updated_at"] = _now_iso()
+            await self._async_save_guided()
