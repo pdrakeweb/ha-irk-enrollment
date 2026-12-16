@@ -1,8 +1,13 @@
 # Dual-mode capture image - M5Stack ATOM Lite (ESP32-PICO-D4)
 # Install FIRST (lands in ota_0), then atom-lite-dual-proxy.yaml (ota_1).
-# Button press in proxy image boots this image: red LED, advertising on,
-# 5-minute window. Button press, capture success, or expiry boots back
-# to the proxy image. See docs/dual-mode-custom-proxy.md.
+# Button press in proxy image authorizes and boots this image: red
+# LED, advertising on, 5-minute window. Only a second press (after
+# the button is seen released and 3 s have passed, so the opening
+# press / a held button / bounce cannot count), a capture success,
+# or expiry boots back to the proxy image. A power-cycle boot of
+# this image returns to proxy with or without the authorization
+# flag; a software-reset boot with no flag is the OTA install boot
+# and runs one bounded window. See docs/dual-mode-custom-proxy.md.
 # Secrets in secrets.yaml next to this file - see secrets.example.yaml.
 
 substitutions:
@@ -71,7 +76,7 @@ irk_capture:
   max_captures: 1
   on_capture:
     - delay: 15s
-    - lambda: 'id(dual)->return_to_proxy_and_reboot();'
+    - lambda: 'id(dual)->capture_succeeded_and_reboot();'
 
 packages:
   device:
@@ -91,11 +96,15 @@ binary_sensor:
       - delayed_on: 50ms
     on_press:
       then:
-        - lambda: 'id(dual)->toggle_mode_and_reboot();'
+        - lambda: 'id(dual)->button_pressed();'
   - platform: template
     name: "Capture Window Active"
     id: capture_window_active
-    lambda: 'return true;'
+    lambda: 'return id(dual)->capture_window_active();'
+  - platform: template
+    name: "Capture Authorized"
+    id: capture_authorized
+    lambda: 'return id(dual)->capture_authorized();'
 
 light:
   - platform: esp32_rmt_led_strip
@@ -138,3 +147,14 @@ button:
     icon: mdi:bluetooth-connect
     on_press:
       - lambda: 'id(dual)->toggle_mode_and_reboot();'
+  # Same code path as the physical button, guard included, so the
+  # press/release/arm sequence can be verified from HA without
+  # touching the device. A press inside the 3 s arm guard is
+  # ignored exactly like a held/bouncing physical button.
+  - platform: template
+    name: "Simulate Mode Button"
+    id: simulate_mode_button
+    icon: mdi:gesture-tap-button
+    entity_category: diagnostic
+    on_press:
+      - lambda: 'id(dual)->button_pressed();'

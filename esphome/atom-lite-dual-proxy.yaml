@@ -1,7 +1,9 @@
 # Dual-mode proxy image - M5Stack ATOM Lite (ESP32-PICO-D4)
 # Install SECOND (lands in ota_1, boots as normal duty): green LED,
-# Bluetooth proxy 3 active slots, Bermuda scanner. Button press boots
-# the capture image (ota_0) for a 5-minute IRK capture window.
+# Bluetooth proxy 3 active slots, Bermuda scanner. Button press
+# authorizes (NVS flag) and boots the capture image (ota_0) for a
+# 5-minute IRK capture window that ends only on a second press,
+# capture success, or expiry; a power cycle returns here.
 # See docs/dual-mode-custom-proxy.md.
 # Secrets in secrets.yaml next to this file - see secrets.example.yaml.
 # Same device name/API key/Wi-Fi as the capture image: one HA entry,
@@ -77,10 +79,14 @@ binary_sensor:
       - delayed_on: 50ms
     on_press:
       then:
-        - lambda: 'id(dual)->toggle_mode_and_reboot();'
+        - lambda: 'id(dual)->button_pressed();'
   - platform: template
     name: "Capture Window Active"
     id: capture_window_active
+    lambda: 'return false;'
+  - platform: template
+    name: "Capture Authorized"
+    id: capture_authorized
     lambda: 'return false;'
 
 light:
@@ -162,5 +168,14 @@ button:
     icon: mdi:bluetooth-connect
     on_press:
       - lambda: 'id(dual)->toggle_mode_and_reboot();'
+  # Same code path as the physical button, for HA-side verification
+  # of the open-window sequence without touching the device.
+  - platform: template
+    name: "Simulate Mode Button"
+    id: simulate_mode_button
+    icon: mdi:gesture-tap-button
+    entity_category: diagnostic
+    on_press:
+      - lambda: 'id(dual)->button_pressed();'
   - platform: restart
     name: "Restart Device"

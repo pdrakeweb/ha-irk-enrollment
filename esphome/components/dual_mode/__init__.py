@@ -9,6 +9,7 @@ CONF_ROLE = "role"
 CONF_OTHER_PARTITION = "other_partition"
 CONF_CAPTURE_WINDOW = "capture_window"
 CONF_PERSISTED_MODE = "persisted_mode"
+CONF_BUTTON_PIN = "button_pin"
 
 dual_mode_ns = cg.esphome_ns.namespace("dual_mode")
 DualModeComponent = dual_mode_ns.class_("DualModeComponent", cg.Component)
@@ -41,6 +42,9 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(
                 CONF_CAPTURE_WINDOW, default="300s"
             ): cv.positive_time_period_seconds,
+            # Active-low mode button the capture image polls for the
+            # release-then-press guard. ATOM Lite: GPIO39.
+            cv.Optional(CONF_BUTTON_PIN, default=39): cv.int_range(min=0, max=39),
         }
     ).extend(cv.COMPONENT_SCHEMA),
     _validate,
@@ -57,3 +61,4 @@ async def to_code(config):
     cg.add(
         var.set_capture_window_s(int(config[CONF_CAPTURE_WINDOW].total_seconds))
     )
+    cg.add(var.set_button_pin(config[CONF_BUTTON_PIN]))

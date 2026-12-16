@@ -70,3 +70,38 @@ def test_mode_contract_consistent():
     assert '"irk_dual"' in PROXY_CPP
     assert '"irk_dual"' in (ESPHOME / "components/dual_mode/dual_mode.h").read_text()
     assert "MODE_CAPTURE = 1" in (ESPHOME / "components/dual_mode/dual_mode.h").read_text()
+
+
+CAPTURE_YAML = (ESPHOME / "atom-lite-dual-capture.yaml").read_text()
+PROXY_YAML = (ESPHOME / "atom-lite-dual-proxy.yaml").read_text()
+DUAL_H = (ESPHOME / "components/dual_mode/dual_mode.h").read_text()
+
+
+def test_capture_window_authorized_and_power_cycle_returns_proxy():
+    # Authorization flag set before the partition switch, cleared on
+    # every intentional exit, power-cycle capture boot returns proxy.
+    assert '"capture_auth"' in DUAL_H
+    assert "write_capture_auth_(true)" in DUAL_CPP
+    assert "is_power_cycle(reason)" in DUAL_CPP
+    assert "power cycle with no authorization flag" in DUAL_CPP
+    assert "end_window_and_reboot_" in DUAL_CPP
+
+
+def test_capture_boot_marks_app_valid_no_silent_rollback():
+    # Rollback is enabled in the build; marking valid at authorized
+    # capture boot (and in proxy) stops a reboot inside safe_mode's
+    # 60 s window from silently rolling back and ending the window.
+    assert "esp_ota_mark_app_valid_cancel_rollback" in DUAL_CPP
+    assert "MAX_CAPTURE_BOOTS" in DUAL_H
+
+
+def test_physical_button_guard_and_success_exit():
+    # Opening press / held button / bounce cannot end the window:
+    # physical + simulated presses go through button_pressed(), the
+    # HA toggle bypasses the guard, success uses its own exit path.
+    assert "BUTTON_ARM_AFTER_BOOT_MS = 3000" in DUAL_H
+    assert "BUTTON_RELEASE_STABLE_MS = 500" in DUAL_H
+    assert CAPTURE_YAML.count("button_pressed()") == 2
+    assert PROXY_YAML.count("button_pressed()") == 2
+    assert "capture_succeeded_and_reboot()" in CAPTURE_YAML
+    assert "capture_window: 300s" in CAPTURE_YAML

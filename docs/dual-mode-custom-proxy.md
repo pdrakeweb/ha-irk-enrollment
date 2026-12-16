@@ -138,11 +138,32 @@ USB recovery: same with `--device COMx`, or
 
 Rollback options, in order:
 
-1. Two-image partition pair (stock Bluedroid proxy + timed
-   capture window): `.\install-dual-mode.ps1 -Rollback`, or OTA
-   `atom-lite-dual-capture.yaml` then `atom-lite-dual-proxy.yaml`
-   in that order. Do not OTA one of the pair alone; updating
-   either means reinstalling both in order.
+1. Two-image partition pair (stock Bluedroid proxy + authorized
+   timed capture window): `.\install-dual-mode.ps1 -Rollback`, or
+   OTA `atom-lite-dual-capture.yaml` then
+   `atom-lite-dual-proxy.yaml` in that order. Do not OTA one of
+   the pair alone; updating either means reinstalling both in
+   order. Window rules (Dec 16, 2026 fix for a window that ended
+   seconds after the button press): the proxy press writes an NVS
+   authorization flag (`irk_dual`/`capture_auth`) before switching
+   partitions; the authorized capture boot marks its OTA image
+   valid immediately (bootloader rollback is enabled and ESPHome
+   safe_mode would otherwise mark it valid only after 60 s, so any
+   reboot inside that minute silently rolled back to proxy). The
+   window then runs the full 300 s and ends only on a second
+   press, a capture success (+15 s), or expiry. The second press
+   must be a fresh press: the button is armed only after a stable
+   release at least 3 s after capture boot, so the opening press,
+   a held button, and bounce cannot end the window. A power-cycle
+   boot of the capture partition returns to proxy with or without
+   the flag; a software-reset capture boot with no flag is the OTA
+   install boot and runs one bounded window so the proxy image can
+   land. Crash/watchdog resumes of an authorized window are capped
+   at 3 boots. HA entities in both images: `Firmware Mode`,
+   `Capture Window Active`, `Capture Authorized`,
+   `Capture Window Remaining`, `Toggle Capture Window` (guard
+   bypass), `Simulate Mode Button` (physical-button code path,
+   guard included, for verification without touching the device).
 2. Capture-only station: OTA `atom-lite-irk-capture.yaml` alone.
 3. Stock proxy only: any stock bluetooth_proxy config; the ATOM
    stops being a capture station.
