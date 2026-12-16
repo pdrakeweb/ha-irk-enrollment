@@ -56,3 +56,6 @@ entry resolves near a proxy and Bermuda sensors appear. Then either
 keep it, or delete the Private BLE entry and forget the pairing.
 Do not track the same phone by both Companion iBeacon and IRK
 without a reason.
+
+
+Panel Person and Device fields are searchable selectors: people come from Home Assistant `person.*` entities and devices from mobile-app/Bluetooth device-registry entries, shown by display name only. Typing a label manually always works for a person or device that does not exist in Home Assistant yet.

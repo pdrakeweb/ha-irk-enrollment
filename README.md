@@ -139,3 +139,6 @@ Assistant's public config-flow and event interfaces and copies no
 Bermuda code, so MIT is compatible for this codebase. If Bermuda
 code is ever vendored or adapted here, that part would need GPL-3.0
 terms.
+
+
+Panel Person and Device fields are searchable selectors: people come from Home Assistant `person.*` entities and devices from mobile-app/Bluetooth device-registry entries, shown by display name only. Typing a label manually always works for a person or device that does not exist in Home Assistant yet.

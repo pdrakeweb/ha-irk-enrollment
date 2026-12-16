@@ -18,6 +18,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._pollTimer = null;
     this._busy = false;
     this._shellRendered = false;
+    this._pickerSignature = "";
+    this._deviceLabels = [];
   }
 
   set hass(hass) {
@@ -25,8 +27,65 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._hass = hass;
     if (first) {
       this._renderShell();
+      this._updatePickers(true);
+      this._loadDeviceLabels();
       this._refresh();
     }
+  }
+
+  _personLabels() {
+    if (!this._hass || !this._hass.states) return [];
+    return Object.values(this._hass.states)
+      .filter((e) => e.entity_id && e.entity_id.startsWith("person."))
+      .map((e) => (e.attributes && e.attributes.friendly_name) || e.entity_id.slice(7))
+      .filter(Boolean)
+      .sort();
+  }
+
+  async _loadDeviceLabels() {
+    try {
+      const devices = await this._hass.callWS({
+        type: "config/device_registry/list",
+      });
+      const labels = new Set();
+      for (const d of devices || []) {
+        const ids = (d.identifiers || []).map((i) => String(i[0] || ""));
+        const isMobile = ids.includes("mobile_app");
+        const isBluetooth = ids.includes("bluetooth");
+        if (!isMobile && !isBluetooth) continue;
+        const name = d.name_by_user || d.name;
+        if (!name) continue;
+        const detail = [d.manufacturer, d.model].filter(Boolean).join(" ");
+        labels.add(detail && !name.includes(detail) ? `${name} (${detail})` : name);
+      }
+      this._deviceLabels = [...labels].sort();
+    } catch (err) {
+      this._deviceLabels = [];
+    }
+    this._updatePickers(true);
+  }
+
+  // Datalist options are display labels only: no entity ids, addresses,
+  // or key material. Options refresh only when the label set changes and
+  // never while a picker input is focused, so search typing keeps focus.
+  _updatePickers(force) {
+    if (!this._shellRendered) return;
+    const root = this.shadowRoot;
+    const focused = root.activeElement;
+    if (!force && focused && (focused.id === "person" || focused.id === "device")) return;
+    const people = this._personLabels();
+    const signature = people.join("|") + "||" + this._deviceLabels.join("|");
+    if (signature === this._pickerSignature) return;
+    this._pickerSignature = signature;
+    const fill = (id, labels) => {
+      const list = root.getElementById(id);
+      if (!list) return;
+      list.innerHTML = labels
+        .map((label) => `<option value="${this._esc(label)}"></option>`)
+        .join("");
+    };
+    fill("person-options", people);
+    fill("device-options", this._deviceLabels);
   }
 
   connectedCallback() {
@@ -52,6 +111,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._error = (err && err.message) || "Could not load status";
     }
     this._update();
+    this._updatePickers(false);
   }
 
   async _start() {
@@ -166,9 +226,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       <div class="card">
         <h2>Capture and load an IRK</h2>
         <label for="person">Person</label>
-        <input id="person" type="text" maxlength="80" autocomplete="off">
+        <input id="person" type="text" maxlength="80" autocomplete="off"
+          list="person-options" placeholder="Search people or type a name">
+        <datalist id="person-options"></datalist>
         <label for="device">Device</label>
-        <input id="device" type="text" maxlength="80" autocomplete="off">
+        <input id="device" type="text" maxlength="80" autocomplete="off"
+          list="device-options" placeholder="Search phones/watches or type a label">
+        <datalist id="device-options"></datalist>
+        <p class="hint">Pick from the search list or type manually (Other).
+          Labels are consent-record text only; a device that does not exist
+          in Home Assistant yet can still be enrolled.</p>
         <label for="profile">Profile</label>
         <select id="profile">
           <option value="Keyboard">Keyboard - Android phones</option>

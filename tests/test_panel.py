@@ -152,6 +152,20 @@ class PanelFocusRegressionTest(unittest.TestCase):
         self.assertNotIn('getElementById("device")', update)
         self.assertNotIn('getElementById("consent")', update)
 
+    def test_pickers_searchable_with_manual_fallback(self):
+        js = (
+            pathlib.Path(__file__).resolve().parent.parent
+            / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
+        ).read_text()
+        self.assertIn('list="person-options"', js)
+        self.assertIn('list="device-options"', js)
+        self.assertIn("person.", js)
+        self.assertIn("config/device_registry/list", js)
+        self.assertIn("mobile_app", js)
+        self.assertIn("type manually", js)
+        # Picker refresh never runs while a picker input is focused.
+        self.assertIn('focused.id === "person"', js)
+
 
 if __name__ == "__main__":
     unittest.main()
