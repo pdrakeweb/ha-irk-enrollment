@@ -564,6 +564,30 @@ class WizardBackendTest(unittest.TestCase):
         self.assertTrue(adjacency["edges"][0]["adjacent"])
         self.assertTrue(adjacency["unknown_pairs"])
 
+    def test_duplicate_scanner_aliases_collapse_and_migrate(self):
+        hass, manager, tracker = make_tracker()
+        alias = "aa:bb:cc:dd:ee:99"
+        tracker._proxy_names[alias] = "Kitchen  S10"
+        tracker._proxy_heartbeat[KITCHEN_PROXY] = 100.0
+        tracker.locating["proxy_locations"] = [{
+            "proxy_id": locating.proxy_ref(alias), "mode": "room",
+            "room_ids": ["kitchen"], "x": None, "y": None, "z": None,
+        }]
+        payload = tracker.locating_payload()
+        self.assertEqual(
+            [p["proxy"] for p in payload["proxies"]],
+            ["Kitchen S10", "Tablet"],
+        )
+        kitchen = payload["proxies"][0]
+        self.assertEqual(
+            kitchen["proxy_id"], locating.proxy_ref(KITCHEN_PROXY)
+        )
+        self.assertEqual(kitchen["location"]["room_ids"], ["kitchen"])
+        self.assertEqual(
+            payload["config"]["proxy_locations"][0]["proxy_id"],
+            locating.proxy_ref(KITCHEN_PROXY),
+        )
+
     def test_map_export_import_dry_run_and_apply(self):
         hass, manager, tracker = make_tracker()
         asyncio.run(
