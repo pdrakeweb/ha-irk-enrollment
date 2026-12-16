@@ -218,6 +218,7 @@ class RoomTracker:
         self._ble_callback_unsub = None
         self._raw: dict[str, dict[str, tuple[float, float]]] = {}
         self._last_seen_epoch: dict[str, float] = {}
+        self._last_known_room: dict[str, dict] = {}
         self._last_tick_mono: dict[str, float] = {}
         self._subscribed: set[str] = set()
         self._unsubs: list = []
@@ -1187,7 +1188,11 @@ class RoomTracker:
                 now_mono, now_epoch, config, selected, selection_source,
             )
             if hmm is not None:
-                if active or distances:
+                age = shadow.get("data_age_seconds")
+                absent_grace = (
+                    not distances and age is not None and age <= 180.0
+                )
+                if (active or distances) and not absent_grace:
                     loglik, model_used = self._log_likelihoods(
                         device_key, selected, distances, active, config
                     )
@@ -1206,6 +1211,7 @@ class RoomTracker:
                 self._apply_snapshot(
                     shadow, snapshot, device, areas, model_used
                 )
+                self._apply_last_known(device_key, shadow, now_epoch)
                 event_payload = self._publish_events(
                     snapshot, device, device_key, shadow, areas, config
                 )
@@ -1643,6 +1649,55 @@ class RoomTracker:
             if floor_area
             else None
         )
+
+    def _apply_last_known(self, device_key, shadow, now_epoch):
+        """Persist last room evidence; unknown only after long stale.
+
+        A watch heard 4 ft from Office Proxy 50 s ago is in the
+        Office with decaying confidence, not Unknown. Current
+        evidence (confirmed > classifier > Bermuda nearest area
+        with a close proxy) refreshes the record; it never expires.
+        Confidence decays to a low floor; freshness labels: fresh
+        under 30 min, stale 30-60 min, low-confidence after 60 min.
+        Unknown only when never seen or fresh evidence contradicts.
+        """
+        room = shadow.get("confirmed_room") or shadow.get("classifier_room")
+        source = "confirmed" if shadow.get("confirmed_room") else "classifier"
+        conf = shadow.get("classifier_confidence") or 0.0
+        if not room and shadow.get("bermuda_area"):
+            nearest = shadow.get("nearest_proxy_distance_ft")
+            if nearest is not None and nearest <= 20.0:
+                room, source, conf = shadow["bermuda_area"], "bermuda", 0.8
+        age = shadow.get("data_age_seconds")
+        if room and (age is None or age <= 180.0):
+            self._last_known_room[device_key] = {
+                "room": room, "source": source,
+                "confidence": float(conf or 0.8), "at": now_epoch,
+                "nearest_proxy": shadow.get("nearest_proxy"),
+                "nearest_proxy_distance_ft": shadow.get(
+                    "nearest_proxy_distance_ft"),
+            }
+        rec = self._last_known_room.get(device_key)
+        shadow["last_known_room"] = None
+        shadow["display_room"] = room
+        shadow["display_room_source"] = source if room else None
+        if rec:
+            rec_age = max(0.0, now_epoch - rec["at"])
+            decayed = max(0.05, rec["confidence"] * math.exp(-rec_age / 1800.0))
+            shadow["last_known_room"] = rec["room"]
+            shadow["last_known_source"] = rec["source"]
+            shadow["last_known_age_seconds"] = round(rec_age, 1)
+            shadow["last_known_confidence"] = round(decayed, 4)
+            shadow["last_known_freshness"] = (
+                "fresh" if rec_age < 1800.0
+                else "stale" if rec_age < 3600.0
+                else "low-confidence")
+            if not room:
+                shadow["display_room"] = rec["room"]
+                shadow["display_room_source"] = "last_known"
+                if shadow.get("status") == "unknown":
+                    shadow["status"] = shadow["last_known_freshness"]
+
 
     def _publish_events(
         self, snapshot, device, device_key, shadow, areas, config

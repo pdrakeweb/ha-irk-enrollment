@@ -706,6 +706,9 @@ class MapViewPanelTest(unittest.TestCase):
             "proxy_health", "find_devices", "notifications",
             "notifications_save", "guided", "guided_start",
             "guided_action", "guided_thresholds", "guided_export",
+            "self_calibration", "self_calibration_save",
+            "self_calibration_batch", "self_calibration_promote",
+            "self_calibration_clear",
         }
         used = set(re.findall(r"irk_enrollment/([a-z_]+)", js))
         self.assertLessEqual(used, backend)

@@ -94,11 +94,10 @@ class DebounceLogTest(unittest.TestCase):
         d = DistanceDebouncer()
         for i in range(5):
             d.add(i * 10.0, 20.0)
-        self.assertEqual(d.value(65.0), 20.0)  # 25 s after last
-        self.assertLess(d.confidence(80.0), d.confidence(50.0))
-        self.assertIsNone(d.value(101.0))  # > 60 s stale: absent
-        # Abbreviated re-warm-up after 60-180 s absence.
-        out = d.add(150.0, 60.0)
+        self.assertEqual(d.value(90.0), 20.0)  # 50 s after last: kept
+        self.assertLess(d.confidence(160.0), d.confidence(110.0))
+        self.assertIsNone(d.value(221.0))  # > 180 s stale: absent
+        out = d.add(250.0, 60.0)
         self.assertIsNotNone(out)
         self.assertFalse(d.seeded)
 
@@ -117,7 +116,7 @@ class DebounceLogTest(unittest.TestCase):
         bank.add("tablet", 0.0, 12.0)
         bank.add("attic", 0.0, 35.0)
         bank.add("tablet", 50.0, 13.0)
-        snap = bank.snapshot(70.0)
+        snap = bank.snapshot(200.0)
         self.assertIn("tablet", snap)
         self.assertNotIn("attic", snap)
         self.assertEqual(bank.stats()["tablet"]["accepted"], 2)

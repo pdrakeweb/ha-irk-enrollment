@@ -485,6 +485,11 @@ class EnrollmentManager:
                 )
             elif bermuda:
                 guidance = f"Bermuda nearest area: {bermuda}."
+            elif row.get("last_known_room"):
+                guidance = (
+                    f"Last known in {row['last_known_room']} "
+                    f"({int(row.get('last_known_age_seconds') or 0)}s ago)."
+                )
             else:
                 guidance = "Not heard recently. Check near a Bluetooth proxy."
             if isinstance(age, (int, float)) and age > 900:

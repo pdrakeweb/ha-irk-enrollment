@@ -458,9 +458,9 @@ class TrackerTickTest(unittest.TestCase):
     def test_empty_tick_absent_gated_by_heartbeat(self):
         for _ in range(16):
             self._tick({TABLET: 12, KITCHEN_PROXY: 20})
-        # Proxies online, device silent: absent evidence accrues,
-        # belief leaves Living Room toward outside/unknown.
-        for _ in range(30):
+        # Proxies online, device silent past 180 s grace: absent
+        # evidence accrues, belief leaves Living Room.
+        for _ in range(80):
             self.clock[0] += 5
             self.epoch[0] += 5
             for proxy in (TABLET, KITCHEN_PROXY):

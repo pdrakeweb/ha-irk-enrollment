@@ -2735,7 +2735,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       return {
         who: [loc.person_label, loc.device_label].filter(Boolean).join(" / "),
         short: loc.device_label || loc.person_label || "Device",
-        roomName: loc.confirmed_room || loc.classifier_room || null,
+        roomName: loc.confirmed_room || loc.classifier_room || loc.display_room || loc.last_known_room || null,
         areaId: loc.confirmed_area_id || loc.best_area_id || null,
         bermuda: loc.area || loc.bermuda_area || null,
         confidence,

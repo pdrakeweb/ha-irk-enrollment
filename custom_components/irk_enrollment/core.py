@@ -711,7 +711,7 @@ def location_rows(devices: object) -> list[dict]:
                 ),
                 "status": device.get("status")
                 if device.get("status")
-                in ("known", "between", "unknown", "outside")
+                in ("known", "between", "unknown", "outside", "stale")
                 else None,
                 "credible_set": _clean_str_list(device.get("credible_set")),
                 "credible_rooms": _clean_str_list(
@@ -719,6 +719,13 @@ def location_rows(devices: object) -> list[dict]:
                 ),
                 "best_area_id": _clean_str(device.get("best_area_id")),
                 "confirmed_room": _clean_str(device.get("confirmed_room")),
+                "display_room": _clean_str(device.get("display_room")),
+                "display_room_source": _clean_str(device.get("display_room_source")),
+                "last_known_room": _clean_str(device.get("last_known_room")),
+                "last_known_source": _clean_str(device.get("last_known_source")),
+                "last_known_age_seconds": _clean_float(device.get("last_known_age_seconds"), 1),
+                "last_known_confidence": _clean_float(device.get("last_known_confidence"), 4),
+                "last_known_freshness": _clean_str(device.get("last_known_freshness")),
                 "confirmed_area_id": _clean_str(
                     device.get("confirmed_area_id")
                 ),

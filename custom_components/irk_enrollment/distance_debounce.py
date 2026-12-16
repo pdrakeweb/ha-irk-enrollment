@@ -42,8 +42,9 @@ linear filtering lets upward spikes dominate and biases output up.
 5. Log-rate cap: outside confirmed steps, output moves at most
    ``max_log_rate_dex_per_s`` (0.035 dex/s, x2.24 per 10 s sample).
 6. Stale / absent: confidence decays after ``stale_decay_after_s``
-   (25 s) without an accepted sample; output is absent (``None``)
-   after ``stale_after_s`` (60 s). Absent is excluded from room
+   (60 s) without an accepted sample; output is absent (``None``)
+   after ``stale_after_s`` (180 s). Sparse advertisers (watches)
+   routinely gap 30-90 s; 60 s expiry erased a 4 ft sighting. Absent is excluded from room
    scoring by the caller unless the proxy is known online (the
    caller's heartbeat gate decides that; see ``room_tracking``).
 
@@ -88,8 +89,8 @@ class DebounceConfig:
     step_move_fraction: float = 0.65  # log gap moved on confirmed step
     max_log_rate_dex_per_s: float = 0.035
     max_rate_ft_per_s: float = 6.0  # legacy field; log cap binds now
-    stale_after_s: float = 60.0  # absent after this without accepted
-    stale_decay_after_s: float = 25.0  # confidence decays after this
+    stale_after_s: float = 180.0  # absent after this without accepted
+    stale_decay_after_s: float = 60.0  # confidence decays after this
     warmup_samples: int = 5
     warmup_span_s: float = 90.0
     rewarmup_samples: int = 3  # abbreviated seed after 60-180 s absent

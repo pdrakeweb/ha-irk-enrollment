@@ -1,3 +1,15 @@
+## 0.16.5 — 2026-12-16
+
+- Panel websocket-name test covers self-calibration commands.
+
+## 0.16.4 — 2026-12-16
+
+- Last-known room never expires. Confidence decays to a 0.05 floor; freshness fresh <30 min, stale 30–60 min, low-confidence >60 min. Unknown only never-seen or fresh contradictory evidence.
+
+## 0.16.3 — 2026-12-16
+
+- Room recency hysteresis: distance stale 180s, absent-evidence grace 180s, last-known room persists with decaying confidence.
+
 ## 0.16.2 — 2026-12-16
 
 - Preserve floor-corrected distance metadata through panel payload
