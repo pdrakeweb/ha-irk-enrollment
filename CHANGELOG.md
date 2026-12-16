@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.2 — 2026-12-15
+
+- Evidence gate: uncalibrated, single-selected-area, or model-none
+  states publish status unknown with confidence capped at 50%,
+  credible set widened to every state, no confirmed room, and no
+  room-transition events. Fixes the Dec 15 defect where a default
+  single-area selection published known at 99% for the wrong room.
+- Sparse seed rooms no longer force kNN for the whole classifier:
+  spot Bayes runs once at least half the rooms have 8+ windows;
+  sparse spots get a widened sigma floor and Beta-smoothed
+  detection rates. Enables importing Saturday Dec 12 seed
+  calibration (kitchen 4 windows) beside fuller rooms.
+- Regression tests: Dec 15 master-bedroom fixture gate; Saturday
+  seed + tonight bedside spot classifies Master Bedroom.
+
 ## 0.6.1 — 2026-12-15
 
 - Panel: websocket contract aligned with backend (locating,

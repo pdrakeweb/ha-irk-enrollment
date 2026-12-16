@@ -178,3 +178,70 @@ def test_distance_feature_bounds():
     assert _rc.distance_feature(10) == 1.0
     assert _rc.distance_feature(0.01) == 0.0  # clamped at 1 ft
     assert _rc.distance_feature(10000) == _rc.distance_feature(150)
+
+
+def test_evidence_gate_dec15_master_bedroom_fixture():
+    # Dec 15 2026, 11:10 PM: phone in master bedroom, tablet ~44 ft,
+    # attic ~69 ft, kitchen ~82 ft, basement/barn absent. Selected
+    # areas defaulted to [living_room], model none, no calibration,
+    # and belief Living Room 1.0 vs outside 0.0 published known 99%.
+    # The gate must force unknown-grade output: capped confidence,
+    # widened credible set.
+    assert _rc.evidence_gate_reason(1, "not_calibrated", "none")
+    assert _rc.evidence_gate_reason(1, "collecting", "bayes") == (
+        "single_selected_area"
+    )
+    assert _rc.evidence_gate_reason(4, "not_calibrated", "bayes") == (
+        "not_calibrated"
+    )
+    assert _rc.evidence_gate_reason(4, "collecting", "none") == "model_none"
+    assert _rc.evidence_gate_reason(4, "collecting", "bayes") is None
+    capped = _rc.cap_belief({"living_room": 1.0, "outside_or_unseen": 0.0})
+    assert max(capped.values()) <= 0.5 + 1e-9
+    assert abs(sum(capped.values()) - 1.0) < 1e-9
+    assert len(capped) == 2  # credible set widened to every state
+
+
+def test_saturday_seed_plus_tonight_master_bedroom():
+    # Saturday Dec 12 seed windows (iBeacon, tablet-mostly) plus
+    # tonight's master bedside spot. Kitchen has only 5 seed windows;
+    # that must not force kNN, and tonight's fixture must read
+    # Master Bedroom, not Sunroom/Living Room.
+    def wins(spec, count):
+        return [
+            observation_from_distances(
+                {p: d * (1 + 0.03 * ((i % 3) - 1)) for p, d in spec.items()}
+            )
+            for i in range(count)
+        ]
+
+    proxies = ["tablet", "attic", "kitchen_gw"]
+    spots = {
+        "Kitchen": [("center pocket seed", {"tablet": 52}, 5)],
+        "Sunroom": [("center front seed", {"tablet": 38}, 11)],
+        "Living Room": [("center seed", {"tablet": 19, "attic": 73}, 13)],
+        "Master Bedroom": [
+            ("center seed", {"tablet": 18}, 10),
+            ("bedside", {"tablet": 46, "attic": 70}, 12),
+        ],
+    }
+    models = []
+    fingerprints = []
+    for room, room_spots in spots.items():
+        spot_windows = {}
+        all_windows = []
+        for spot, spec, count in room_spots:
+            spot_windows[spot] = wins(spec, count)
+            all_windows += spot_windows[spot]
+            fingerprints += [(room, w) for w in spot_windows[spot]]
+        models.append(
+            fit_room(room, all_windows, proxies, spot_windows=spot_windows)
+        )
+    clf = RoomClassifier(models=models, fingerprints=fingerprints)
+    assert clf.model_used() == "bayes"
+    fixture = observation_from_distances(
+        {"tablet": 44, "attic": 69, "kitchen_gw": 82}
+    )
+    result = clf.update(fixture, active_proxies=set(proxies))
+    assert result.room == "Master Bedroom", result.posteriors
+    assert result.confidence < 0.99

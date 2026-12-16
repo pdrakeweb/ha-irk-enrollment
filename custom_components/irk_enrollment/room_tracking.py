@@ -92,6 +92,8 @@ from .room_classifier import (
     OUTSIDE,
     RoomClassifier,
     broad_log_likelihood,
+    cap_belief,
+    evidence_gate_reason,
     observation_from_distances,
     outside_log_likelihood,
 )
@@ -786,6 +788,7 @@ class RoomTracker:
                 device_key, distances, active, online, now_mono, config
             ),
             "classifier_room": None,
+            "evidence_gate": None,
             "classifier_confidence": 0.0,
             "classifier_runner_up": None,
             "classifier_model": "none",
@@ -813,33 +816,68 @@ class RoomTracker:
                 return "Outside or unseen"
             return (areas.get(state) or {}).get("name")
 
-        belief = snapshot.belief
+        # Evidence gate (Dec 15 defect): uncalibrated, single
+        # selected area, or model-none cannot distinguish rooms, so
+        # publish unknown with capped/widened belief, no room, no
+        # confirmed room, and no events -- never known at ~99%.
+        gate = evidence_gate_reason(
+            len(shadow.get("selected_area_ids") or []),
+            shadow.get("calibration_status"),
+            model_used,
+        )
+        shadow["evidence_gate"] = gate
+        belief = cap_belief(snapshot.belief) if gate else snapshot.belief
         shadow["belief"] = {k: round(v, 4) for k, v in belief.items()}
         shadow["belief_by_room"] = {
             name_of(state): round(prob, 4)
             for state, prob in belief.items()
             if name_of(state)
         }
-        shadow["status"] = snapshot.status
-        shadow["credible_set"] = list(snapshot.credible_set)
-        shadow["credible_rooms"] = [
-            name_of(state) for state in snapshot.credible_set
-        ]
-        shadow["margin"] = round(snapshot.margin, 4)
-        shadow["entropy"] = round(snapshot.entropy, 4)
-        shadow["effective_rooms"] = round(snapshot.effective_rooms, 3)
+        if gate:
+            ranked = sorted(belief.items(), key=lambda kv: -kv[1])
+            shadow["status"] = "unknown"
+            shadow["credible_set"] = [state for state, _ in ranked]
+            shadow["credible_rooms"] = [
+                name_of(state) for state, _ in ranked
+            ]
+            shadow["margin"] = (
+                round(ranked[0][1] - ranked[1][1], 4)
+                if len(ranked) > 1
+                else 0.0
+            )
+            shadow["entropy"] = round(
+                -sum(p * math.log(p) for p in belief.values() if p > 0), 4
+            )
+            shadow["effective_rooms"] = round(
+                math.exp(shadow["entropy"]), 3
+            )
+        else:
+            shadow["status"] = snapshot.status
+            shadow["credible_set"] = list(snapshot.credible_set)
+            shadow["credible_rooms"] = [
+                name_of(state) for state in snapshot.credible_set
+            ]
+            shadow["margin"] = round(snapshot.margin, 4)
+            shadow["entropy"] = round(snapshot.entropy, 4)
+            shadow["effective_rooms"] = round(snapshot.effective_rooms, 3)
         shadow["classifier_model"] = (
             f"hmm_{model_used}" if model_used in ("bayes", "knn") else "none"
         )
         best = snapshot.best_room
         published = (
             best
-            if snapshot.status in ("known", "between") and best != OUTSIDE
+            if not gate
+            and snapshot.status in ("known", "between")
+            and best != OUTSIDE
             else None
         )
-        shadow["best_area_id"] = best if best != OUTSIDE else None
+        shadow["best_area_id"] = (
+            best if best != OUTSIDE and not gate else None
+        )
         shadow["classifier_room"] = name_of(published) if published else None
-        shadow["classifier_confidence"] = round(snapshot.confidence, 4)
+        shadow["classifier_confidence"] = round(
+            max(belief.values()) if belief else 0.0, 4
+        )
         runner = snapshot.runner_up_room
         shadow["classifier_runner_up"] = (
             name_of(runner) if runner and runner != OUTSIDE else None
@@ -847,7 +885,7 @@ class RoomTracker:
         shadow["runner_up_area_id"] = (
             runner if runner and runner != OUTSIDE else None
         )
-        confirmed = snapshot.confirmed_room
+        confirmed = None if gate else snapshot.confirmed_room
         shadow["confirmed_area_id"] = (
             confirmed if confirmed and confirmed != OUTSIDE else None
         )
@@ -875,7 +913,7 @@ class RoomTracker:
         self, snapshot, device, device_key, shadow, areas, config
     ) -> dict | None:
         """One shadow event per confirmed move: entity + bus mirror."""
-        if not snapshot.events:
+        if not snapshot.events or shadow.get("evidence_gate"):
             return None
         # HMM emits exited/entered/transition together; publish the
         # single mutually-exclusive kind automations should consume.

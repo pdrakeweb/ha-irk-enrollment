@@ -127,11 +127,62 @@ _LOG_UNIFORM = -math.log(distance_feature(150.0) - distance_feature(1.0))
 ABSENT_LOG_FLOOR = -3.0
 
 
+# Published-confidence cap while the evidence gate is on (below).
+GATED_CONFIDENCE_CAP = 0.5
+
+
+def evidence_gate_reason(
+    selected_count: int,
+    calibration_status: str | None,
+    model_used: str | None,
+) -> str | None:
+    """Why room identity must not be published as known, or None.
+
+    Dec 15 2026 defect: selected areas defaulted to [living_room],
+    model was none, calibration empty, and belief Living Room 1.0 vs
+    outside 0.0 published as known at 99% while the phone was in the
+    master bedroom. A single candidate room (or no calibration, or
+    no model) cannot distinguish rooms, so identity is unknown no
+    matter how strongly the proxies hear the device.
+    """
+    if model_used in (None, "none"):
+        return "model_none"
+    if calibration_status in (None, "not_calibrated"):
+        return "not_calibrated"
+    if selected_count < 2:
+        return "single_selected_area"
+    return None
+
+
+def cap_belief(
+    belief: dict[str, float], cap: float = GATED_CONFIDENCE_CAP
+) -> dict[str, float]:
+    """Mix belief toward uniform so no state exceeds ``cap``.
+
+    Used while the evidence gate is on: the widened belief is what
+    gets published (confidence, credible set, panel bars), so a
+    gated state can never display ~99% for one room.
+    """
+    if not belief:
+        return {}
+    top = max(belief.values())
+    if top <= cap:
+        return dict(belief)
+    uniform = 1.0 / len(belief)
+    # belief' = (1-w)*belief + w*uniform; solve (1-w)*top + w*uniform = cap
+    w = (top - cap) / (top - uniform) if top > uniform else 1.0
+    w = min(max(w, 0.0), 1.0)
+    return {k: (1.0 - w) * v + w * uniform for k, v in belief.items()}
+
+
 def _fit_proxies(
     windows: list[Observation], all_proxies: list[str]
 ) -> dict[str, ProxyStats]:
     proxies: dict[str, ProxyStats] = {}
     n = len(windows)
+    # Sparse spots (seed data, short dwells) get a wider sigma floor:
+    # few windows must not fit an overconfident narrow Gaussian.
+    sigma_floor = MIN_SIGMA * math.sqrt(8.0 / max(n, 1)) if n < 8 else MIN_SIGMA
     for proxy in all_proxies:
         heard = [w[proxy] for w in windows if proxy in w]
         # Beta(1,1) smoothing: encodes how much data backs the rate.
@@ -139,7 +190,7 @@ def _fit_proxies(
         if heard:
             mean = sum(heard) / len(heard)
             var = sum((v - mean) ** 2 for v in heard) / len(heard)
-            sigma = min(max(math.sqrt(var), MIN_SIGMA), MAX_SIGMA)
+            sigma = min(max(math.sqrt(var), sigma_floor), MAX_SIGMA)
         else:
             # Never heard here: mean is meaningless, keep a very-far
             # placeholder; the miss term does the work.
@@ -409,10 +460,18 @@ class RoomClassifier:
         return [model.room for model in self.models]
 
     def model_used(self) -> str:
-        if self.models and all(
-            m.samples >= self.min_bayes_samples for m in self.models
-        ):
-            return "bayes"
+        # Bayes once at least half the rooms (and at least one) have
+        # enough windows: one sparse seed room (e.g. 5 Saturday
+        # kitchen windows beside 10-13 elsewhere) must not force the
+        # whole classifier onto kNN, whose vote posteriors saturate.
+        # Sparse rooms are handled by Beta-smoothed detection rates
+        # and the widened sigma floor in _fit_proxies.
+        if self.models:
+            ready = sum(
+                1 for m in self.models if m.samples >= self.min_bayes_samples
+            )
+            if ready >= max(1, (len(self.models) + 1) // 2):
+                return "bayes"
         if self.fingerprints:
             return "knn"
         if self.models:
