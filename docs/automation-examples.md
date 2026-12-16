@@ -10,7 +10,7 @@ Date: 2026-12-15. Contract verified against the 0.6.0 code
 > physical-state action, and none has an action-selector input that
 > could be pointed at one. Promotion out of shadow is Pete's
 > explicit decision, per device, only after **all** of: calibration
-> complete for the rooms in scope (≥ 8 accepted windows/room,
+> complete for the rooms in scope (≥ 8 accepted signal samples/room,
 > target 3 spots × 60 s — [`calibration-and-walk-test.md`](calibration-and-walk-test.md)),
 > **adjacency confirmed by Pete** for those rooms (unconfirmed pairs
 > stay unknown, never guessed), a labeled walk test meeting the
@@ -46,7 +46,7 @@ Date: 2026-12-15. Contract verified against the 0.6.0 code
 | `proxies_heard` / Proxies heard | `sensor.pete_phone_proxies_heard` | Count with a fresh debounced distance | `proxies_online` (heartbeat-gated), `shadow` | Diagnostic, enabled |
 | `last_seen` / Last seen | `sensor.pete_phone_last_seen` | Timestamp of newest accepted Bermuda distance sample | `proxies_heard`, `shadow` | Diagnostic, enabled |
 | `runner_up_room` / Runner-up room | `sensor.pete_phone_runner_up_room` | Second-best area name, else `unknown` | `area_id`, `shadow` | Diagnostic, **disabled by default** |
-| `calibration_status` / Calibration status | `sensor.pete_phone_calibration_status` | `not_calibrated` / `collecting` (a selected room < 8 windows) / `ready` (every selected room ≥ 8) / `stale` (newest session > 90 days) | `calibration_windows` (total), `shadow` | Diagnostic (enum), **disabled by default** |
+| `calibration_status` / Calibration status | `sensor.pete_phone_calibration_status` | `not_calibrated` / `collecting` (a selected room < 8 signal samples) / `ready` (every selected room ≥ 8) / `stale` (newest session > 90 days) | `calibration_windows` (total), `shadow` | Diagnostic (enum), **disabled by default** |
 | `data_age` / Data age | `sensor.pete_phone_data_age` | Seconds since newest accepted sample; `unknown` if never seen | `shadow` | Diagnostic (duration), **disabled by default** |
 
 Enable a disabled-by-default sensor on the device page before any
@@ -119,7 +119,7 @@ service is **admin-only**. Response support is exact:
 | `start_ceremony` | `person_label`, `device_label`, `profile` (`Heart Sensor`/`Keyboard`), `consent_confirmed` — all required | — |
 | `stop_ceremony` | — | — |
 | `start_calibration` | `device_id` (room-classifier device; `device_ref` also accepted in code), `room` (area id or name), `spot`, `duration_seconds` 10–180, default 60 | OPTIONAL `{started, room}` |
-| `stop_calibration` | `finish` default `false` (discard partial; `true` saves, needs ≥ 3 windows) | OPTIONAL `{saved}` |
+| `stop_calibration` | `finish` default `false` (discard partial; `true` saves, needs ≥ 3 signal samples) | OPTIONAL `{saved}` |
 | `delete_calibration_session` | `session_id` required | — |
 | `refit_classifier` | `device_id`/`device_ref`, or `all_devices: true` (one of them required) | OPTIONAL `{devices: [...]}` |
 | `import_map` | `map_json` required (irk-house-map v1 JSON), `dry_run` default `true` | OPTIONAL (diff/result) |

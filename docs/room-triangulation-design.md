@@ -75,20 +75,20 @@ label with confidence, not coordinates.
 | Approach | Strengths here | Weaknesses here | Verdict |
 |---|---|---|---|
 | (a) Fingerprint weighted kNN | No distributional assumptions; captures boundary weirdness exactly; trivial to explain/debug | Needs dense calibration grid to beat Bayes; distance metric over missing proxies is ad hoc; confidence is vote share, poorly calibrated; storage grows with samples | Fallback while calibration is sparse |
-| (b) Bayesian Gaussian per room/proxy | Works with ~10-20 windows per room; missing-proxy (not-heard) is first-class evidence; per-device calibration absorbs TX power; posterior = confidence; degrades gracefully when a proxy drops out | Independence assumption overstates confidence (mitigated with temperature softening); Gaussian is an approximation of multipath RSSI | **Primary** |
+| (b) Bayesian Gaussian per room/proxy | Works with ~10-20 signal samples per room; missing-proxy (not-heard) is first-class evidence; per-device calibration absorbs TX power; posterior = confidence; degrades gracefully when a proxy drops out | Independence assumption overstates confidence (mitigated with temperature softening); Gaussian is an approximation of multipath RSSI | **Primary** |
 | (c) Geometric trilateration | Gives coordinates; no per-room calibration | Path-loss exponent varies per wall/floor/path; Bermuda's own distances swung 15→131 ft in 20 s; proxy coordinates would need surveying; room label still needs a polygon step on top of noisy coordinates | Rejected for room label; revisit only if a floor-plan view is wanted |
 
 Recommendation: (b) primary, (a) fallback until every room has at
-least 8 calibration windows, nearest-proxy (Bermuda area) as the
+least 8 calibration signal samples, nearest-proxy (Bermuda area) as the
 display fallback when there is no calibration at all.
 
 Cross-cutting pieces, all in the prototype:
 
-- Observation window: median RSSI per proxy over a rolling 10 s
-  window (matches Bermuda cadence; median kills advertisement spikes).
+- Observation signal sample: median RSSI per proxy over a rolling 10 s
+  signal sample (matches Bermuda cadence; median kills advertisement spikes).
 - Smoothing: exponential posterior smoothing (alpha 0.35).
 - Hysteresis: challenger must beat incumbent by 0.15 posterior for 3
-  consecutive windows (~30 s) before the reported room switches.
+  consecutive signal samples (~30 s) before the reported room switches.
   Boundary seats (couch) stay put; real room changes land within
   about half a minute.
 - Missing proxies: detection-rate miss term in Bayes; offline proxies
@@ -129,7 +129,7 @@ names so output matches Bermuda areas):
    proxy, and the spot Pete actually occupies (couch arm, desk chair,
    kitchen counter). Boundary spots matter most.
 2. At each spot, dwell 60 s. The panel (phase 2) records a labeled
-   window every 10 s, giving 6 windows per spot, 18 per room.
+   signal sample every 10 s, giving 6 signal samples per spot, 18 per room.
 3. Labeling: Pete taps the room name in the IRK panel before each
    dwell (phase 2 UI), or, for a pre-UI session, says the room and
    spot and the timestamps are logged. Ground truth is Pete's label,
@@ -139,11 +139,11 @@ names so output matches Bermuda areas):
 5. Repeat the couch spot last, phone on couch arm, as the regression
    fixture against Dec 15.
 
-Storage: calibration windows stored per device in HA `.storage`
+Storage: calibration signal samples stored per device in HA `.storage`
 (versioned JSON: schema version, device id, proxy MACs, room, spot,
 timestamp, per-proxy median RSSI), exportable/importable from the
 panel so a reinstall or a second device does not lose the session.
-Models are refit from stored windows on load; raw windows are kept,
+Models are refit from stored signal samples on load; raw signal samples are kept,
 not just fitted parameters, so the algorithm can change without
 recalibrating.
 
@@ -154,7 +154,7 @@ removed, or relocated.
 ## 5. Integration plan
 
 - Runs inside the IRK enrollment integration: Bluetooth callback
-  subscription, IRK address resolution, 10 s observation windows,
+  subscription, IRK address resolution, 10 s observation signal samples,
   classifier per enrolled device.
 - Feeds the Device Locations tab: room (classifier) next to Bermuda
   area, confidence, runner-up room when posterior margin < 0.2, and
@@ -163,7 +163,7 @@ removed, or relocated.
 - Optional entities per device (phase 3, Pete approval): `room`
   sensor + `room_confidence`, so automations can use classifier room
   instead of Bermuda area.
-- Update cadence: classify every 10 s window; panel pushes on room
+- Update cadence: classify every 10 s signal sample; panel pushes on room
   change or confidence change > 0.05.
 
 Phases:
@@ -206,7 +206,7 @@ is public, push-based, and scoped to enrolled devices.
 Debounce (`distance_debounce.py`), per device per proxy: sanity cap
 150 ft; outlier/step gate (ratio > 2.2 held as pending, promoted only
 by agreeing samples, so 15 -> 67 -> 131 ft in 20 s is discarded as
-noise and output stays near 15 ft); rolling median (60 s window);
+noise and output stays near 15 ft); rolling median (60 s signal sample);
 EMA alpha 0.35; jump limit 6 ft/s radial; stale after 60 s = proxy
 absent, excluded from scoring rather than treated as far.
 
@@ -217,7 +217,7 @@ with the tablet excluded.
 
 Built in 0.5.0: ingestion + entity enabling for tracked devices,
 debounce bank, classifier tick (5 s), calibration capture UI in the
-panel (device/room/spot/dwell, 5 s windows, versioned `.storage`,
+panel (device/room/spot/dwell, 5 s signal samples, versioned `.storage`,
 export/import/delete, refit from raw), shadow columns on Device
 Locations (classifier room + confidence + runner-up, debounced
 per-proxy distances, differs flag). Tests: debounce noise trace,

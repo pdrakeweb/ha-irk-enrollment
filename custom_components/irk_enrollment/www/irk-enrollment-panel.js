@@ -974,6 +974,12 @@ class IrkEnrollmentPanel extends HTMLElement {
         .cal-selected-detail { margin-top: 8px; font-size: 13px;
           color: var(--secondary-text-color); }
         .cal-selected-detail b { color: var(--primary-text-color); }
+        .cal-progress { min-width: 150px; }
+        .cal-progress .bar { min-width: 110px; }
+        @media (max-width: 620px) {
+          .cal-progress { min-width: 104px; }
+          .cal-progress .bar { min-width: 84px; }
+        }
         .cal-connections { margin-top: 6px; }
         .cal-connections summary { min-height: 32px; }
         .cal-result-banner { border: 1px solid var(--divider-color);
@@ -987,7 +993,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         .cal-result-banner h3 { margin-top: 0; font-size: 17px; }
         @media (max-width: 620px) {
           .cal-room-table { min-width: 0; font-size: 12px; }
-          .cal-room-table .col-floor { display: none; }
+          .cal-room-table .col-floor, .cal-room-table .col-last {
+            display: none; }
           .cal-room-table th, .cal-room-table td { padding: 5px 4px; }
           .cal-room-table .cal-room { padding: 6px 4px; }
           .cal-room-table .th-full { display: none; }
@@ -2293,7 +2300,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       readout(detail.pct == null ? "-" : `${detail.pct}%`, "Classifier confidence") +
       readout(margin, "Margin over #2") +
       readout(ratio, "#2 distance / nearest") +
-      readout(`${loc.calibration_windows || 0}`, "Calibration windows") +
+      readout(`${loc.calibration_windows || 0}`, "Calibration signal samples") +
       `</div></div>` +
       `<div class="table-wrap"><table class="find-table" aria-label="Instrument proxy detail"><thead><tr>` +
       `<th>#</th><th>Proxy</th><th>RSSI</th><th>Delta dB</th><th>Est ft</th><th>Raw ft</th><th>Last detected</th><th>Detection</th>` +
@@ -3827,7 +3834,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `<p class="warn">No device selected. Check at least one device.</p>`
         : notHeard.map((d) =>
             `<p class="warn">${this._esc(label(d))} is not currently heard. ` +
-            `Check Bluetooth and proxy health before starting; its windows ` +
+            `Check Bluetooth and proxy health before starting; its signal samples ` +
             `will record as all-absent until a proxy hears it.</p>`
           ).join("")) +
       (checks.manual_capture_running
@@ -3861,11 +3868,79 @@ class IrkEnrollmentPanel extends HTMLElement {
     const windowsFor = (area) => devices.reduce(
       (sum, d) => sum +
         (Number((d.calibration_counts || {})[area.name]) || 0), 0);
+    // Per-room progress: windows vs 18 per selected device
+    // (3 spots x 30 s at 5 s ticks) plus spot coverage.
+    // Bar = half windows progress + half spots progress.
+    const readiness = (payload.readiness_by_device || [])
+      .filter((row) => picked.includes(row.device_index));
+    const skippedSpots = {};
+    for (const run of payload.recent_runs || []) {
+      if (run.type !== "calibration") continue;
+      for (const item of run.items || []) {
+        if (item.status === "skipped" && item.room && item.spot &&
+            !(item.room in skippedSpots)) {
+          skippedSpots[item.room] = item.spot;
+        }
+      }
+    }
+    const progressFor = (area) => {
+      const windows = windowsFor(area);
+      const target = 18 * Math.max(1, devices.length);
+      const categories = ["center", "far corner", "occupied"];
+      const spotsDone = categories.filter((cat) =>
+        readiness.length && readiness.every((row) => {
+          const room = (row.rooms || [])
+            .find((r) => r.area_id === area.area_id);
+          return room && (room.spot_categories || {})[cat] > 0;
+        })).length;
+      const pct = Math.round(100 * (
+        0.5 * Math.min(1, windows / target) + 0.5 * (spotsDone / 3)));
+      const status = windows === 0 && spotsDone === 0
+        ? "Not started"
+        : windows >= target && spotsDone === 3
+          ? "Calibrated" : "Partial";
+      const last = readiness.map((row) => {
+        const room = (row.rooms || [])
+          .find((r) => r.area_id === area.area_id);
+        return room && room.last_calibrated_at;
+      }).filter(Boolean).sort().pop() || null;
+      const qualities = readiness.map((row) => {
+        const room = (row.rooms || [])
+          .find((r) => r.area_id === area.area_id);
+        return room && room.quality;
+      }).filter((q) => q && q.score != null);
+      const avg = (fn) => qualities.length
+        ? Math.round(qualities.reduce((sum, q) => sum + fn(q), 0)
+            / qualities.length) : null;
+      const quality = qualities.length ? {
+        score: avg((q) => q.score),
+        components: Object.fromEntries(
+          ["samples", "spots", "proxy_coverage",
+           "signal_stability", "freshness"].map((key) => {
+            const vals = qualities
+              .map((q) => q.components[key])
+              .filter((v) => v != null);
+            return [key, vals.length ? Math.round(
+              vals.reduce((a, b) => a + b, 0) / vals.length) : null];
+          })),
+        proxiesHeard: Math.max(
+          ...qualities.map((q) => q.proxies_heard || 0)),
+        hearingRate: avg((q) => q.hearing_rate_pct || 0),
+      } : null;
+      if (quality) {
+        quality.grade = quality.score >= 85 ? "A"
+          : quality.score >= 70 ? "B" : quality.score >= 55 ? "C"
+          : quality.score >= 40 ? "D" : "F";
+      }
+      return { windows, target, spotsDone, pct, status, last,
+        quality, skipped: skippedSpots[area.name] || null };
+    };
     // One dense table replaces the room-card grid and the separate
     // "Rooms in this run" checkbox list: checkbox = in this run,
     // room name button = calibrate only that room.
     const rows = areas.map((area) => {
       const pressed = selectedRooms.has(area.area_id);
+      const prog = progressFor(area);
       return `<tr${pressed ? ' class="selected"' : ""}>` +
         `<td><input type="checkbox" data-guided-room="${this._esc(area.area_id)}"` +
         `${pressed ? " checked" : ""} ` +
@@ -3876,9 +3951,34 @@ class IrkEnrollmentPanel extends HTMLElement {
         `aria-label="Calibrate ${this._esc(area.name)} only">` +
         `${this._esc(area.name)}</button></td>` +
         `<td class="col-floor">${this._esc(area.floor_name || "Floor unknown")}</td>` +
-        `<td class="num">${windowsFor(area)}</td>` +
-        `<td class="num">${touches(edges, area.area_id).length}</td>` +
-        `<td class="num">${touches(unknown, area.area_id).length}</td></tr>`;
+        `<td class="cal-progress">${this._bar(prog.pct,
+            `${area.name} calibration`)}` +
+        `<span class="sub">${prog.windows}/${prog.target} signal samples · ` +
+        `${prog.pct}% · ${prog.status}</span></td>` +
+        `<td class="cal-progress" title="${prog.quality
+          ? `Quality = samples 25% + spots 25% + proxy coverage 20% ` +
+            `+ signal stability 15% + freshness 15%. ` +
+            `Samples ${prog.quality.components.samples}, ` +
+            `spots ${prog.quality.components.spots}, ` +
+            `proxy coverage ${prog.quality.components.proxy_coverage} ` +
+            `(${prog.quality.proxiesHeard} proxies, ` +
+            `${prog.quality.hearingRate}% samples heard), ` +
+            `stability ${prog.quality.components.signal_stability ?? "n/a"}, ` +
+            `freshness ${prog.quality.components.freshness ?? "n/a"}. ` +
+            `Classifier confidence not scored per room until a walk test.`
+          : "No signal samples yet — quality not scored."}">` +
+        (prog.quality
+          ? `${this._bar(prog.quality.score,
+              `${area.name} calibration quality`)}` +
+            `<span class="sub">${prog.quality.score}/100 · ` +
+            `grade ${prog.quality.grade}</span>`
+          : `<span class="sub">Not scored</span>`) + `</td>` +
+        `<td>${prog.spotsDone}/3 spots` +
+        `${prog.skipped ? `<span class="sub">${this._esc(prog.skipped)} skipped</span>` : ""}</td>` +
+        `<td class="col-last">${prog.last
+          ? this._esc(String(prog.last).slice(0, 10)) : "Never"}</td>` +
+        `<td class="num">${touches(edges, area.area_id).length} conf · ` +
+        `${touches(unknown, area.area_id).length} unk</td></tr>`;
     }).join("");
     const selectedAreas = areas.filter((a) => selectedRooms.has(a.area_id));
     const selectedIds = new Set(selectedAreas.map((a) => a.area_id));
@@ -3899,7 +3999,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const detail = selectedAreas.length
       ? `<p class="cal-selected-detail">Selected: <b>` +
         `${selectedAreas.map((a) => this._esc(a.name)).join(", ")}</b> · ` +
-        `${selectedAreas.reduce((sum, a) => sum + windowsFor(a), 0)} windows ` +
+        `${selectedAreas.reduce((sum, a) => sum + windowsFor(a), 0)} signal samples ` +
         `(${devices.length} selected device${devices.length === 1 ? "" : "s"}) · ` +
         `${selectedEdges.length} confirmed · ` +
         `${selectedUnknown.length} unknown connections</p>`
@@ -3921,9 +4021,11 @@ class IrkEnrollmentPanel extends HTMLElement {
       `aria-label="Calibration rooms"><table class="compact-table ` +
       `cal-room-table"><thead><tr><th scope="col">Run</th>` +
       `<th scope="col">Room</th><th scope="col" class="col-floor">Floor</th>` +
-      `<th scope="col" class="num"><span class="th-full">Windows</span><span class="th-short">Win</span></th>` +
-      `<th scope="col" class="num"><span class="th-full">Confirmed</span><span class="th-short">Conf</span></th>` +
-      `<th scope="col" class="num"><span class="th-full">Unknown</span><span class="th-short">Unk</span></th></tr></thead>` +
+      `<th scope="col" title="A signal sample is one 5-second Bluetooth snapshot: which proxies heard the device and at what estimated distance.">Calibration progress</th>` +
+      `<th scope="col">Quality</th>` +
+      `<th scope="col">Spots</th>` +
+      `<th scope="col" class="col-last">Last calibrated</th>` +
+      `<th scope="col" class="num">Connections</th></tr></thead>` +
       `<tbody>${rows}</tbody></table></div>` +
       detail + connections + `</div>`;
   }
@@ -3968,7 +4070,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         (sum, i) => sum + (i.windows || 0), 0);
       const spots = items.filter((i) => i.room === room).map((i) =>
         `${i.spot}: ${i.status === "done"
-          ? `${i.windows || 0} windows saved` : i.status}`).join(" · ");
+          ? `${i.windows || 0} signal samples saved` : i.status}`).join(" · ");
       return `<tr><td>${this._esc(room)}</td>` +
         `<td class="num">${roomWindows}</td><td>${this._esc(spots)}</td></tr>`;
     }).join("");
@@ -3978,7 +4080,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<h3>${ok ? "Calibration saved" : "Calibration ended"}` +
       `${rooms.length ? ` — ${rooms.map((r) => this._esc(r)).join(", ")}` : ""}</h3>` +
       `<p>${done.length} spot${done.length === 1 ? "" : "s"} recorded, ` +
-      `<b>${windows} windows saved</b>` +
+      `<b>${windows} signal samples saved</b>` +
       `${devices.length ? ` for ${devices.map((d) => this._esc(d)).join(", ")}` : ""}` +
       `${skipped.length ? ` · ${skipped.length} skipped (progress kept)` : ""}` +
       `${failed.length ? ` · ${failed.length} failed` : ""}` +
@@ -3987,7 +4089,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `<div class="compact-scroll" tabindex="0" role="region" ` +
           `aria-label="Calibration result by room">` +
           `<table class="compact-table"><thead><tr><th scope="col">Room</th>` +
-          `<th scope="col" class="num">Windows saved</th>` +
+          `<th scope="col" class="num">Signal samples saved</th>` +
           `<th scope="col">Spots</th></tr></thead><tbody>${perRoom}` +
           `</tbody></table></div>` : "") +
       `<div class="guided-actions"><button class="secondary" ` +
@@ -4054,7 +4156,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<select id="guided-duration">` +
         [15, 20, 30, 45, 60].map((sec) =>
           `<option value="${sec}"${Number(form.duration) === sec ? " selected" : ""}>` +
-          `${sec} seconds (about ${Math.round(sec / 5)} windows)</option>`
+          `${sec} seconds (about ${Math.round(sec / 5)} signal samples)</option>`
         ).join("") + `</select></div>` +
         `<div><label for="guided-settle">Settle seconds</label>` +
         `<input id="guided-settle" type="number" min="0" max="60" value="${form.settle}"></div>` +
@@ -4145,7 +4247,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       const perDevice = result.devices_result || [];
       const perDeviceHtml = perDevice.length > 1
         ? `<div class="table-wrap"><table><tr><th>Device</th>` +
-          `<th>Heard windows</th><th>Windows</th></tr>` +
+          `<th>Heard signal samples</th><th>Signal samples</th></tr>` +
           perDevice.map((d) => `<tr><td>${this._esc(
             [d.person_label, d.device_label].filter(Boolean).join(" / ") ||
             "Device")}</td><td>${d.heard_windows}</td>` +
@@ -4155,10 +4257,10 @@ class IrkEnrollmentPanel extends HTMLElement {
       resultHtml = result.ok
         ? this._statStrip(result.windows != null
             ? [[result.windows,
-                `Windows${perDevice.length > 1 ? " (each device)" : ""}`],
+                `Signal samples${perDevice.length > 1 ? " (each device)" : ""}`],
                ...(perDevice.length > 1 ? []
-                 : [[result.heard_windows, "Heard windows"],
-                    [result.all_absent_windows, "All-absent windows"]]),
+                 : [[result.heard_windows, "Heard signal samples"],
+                    [result.all_absent_windows, "All-absent signal samples"]]),
                [result.proxies_heard, "Proxies heard"]]
             : [[result.latency_seconds == null ? "-"
                   : result.latency_seconds + "s", "Threshold latency"],
@@ -4188,7 +4290,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `${row.room} / ${row.spot}`
         : `${row.from_room} to ${row.to_room}${row.kind === "relocate" ? " (relocate)" : ""}`;
       const detail = row.kind === "spot"
-        ? `${row.windows || 0} windows, ${row.proxies_heard || 0} proxies`
+        ? `${row.windows || 0} signal samples, ${row.proxies_heard || 0} proxies`
         : row.latency_seconds == null ? "-" : `${row.latency_seconds}s latency`;
       return `<tr><td>${index + 1}</td><td>${this._esc(label)}</td>` +
         `<td class="status-${this._esc(row.status)}">${this._esc(row.status)}</td>` +
@@ -4280,7 +4382,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       const passes = (room.passes || []).map((pass) =>
         `${pass.pass}: ${pass.windows}w/${pass.sessions}s`).join("; ") || "-";
       return `<tr><td>${this._esc(room.room)}</td><td>${room.windows}/${room.windows_target}</td>` +
-        `<td>${this._bar(pct, room.room + " windows")}</td><td>${room.sessions}</td>` +
+        `<td>${this._bar(pct, room.room + " signal samples")}</td><td>${room.sessions}</td>` +
         `<td>${this._esc((room.missing_spots || []).join(", ") || "None")}</td>` +
         `<td>${this._esc(spots)}</td><td>${this._esc(passes)}</td></tr>`;
     }).join("");
@@ -4290,7 +4392,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     ).join("");
     const thresholds = payload.thresholds || {};
     const thresholdLabels = {
-      windows_per_room_min: "Windows per room minimum",
+      windows_per_room_min: "Signal samples per room minimum",
       confirmed_accuracy_min_pct: "Confirmed accuracy minimum %",
       credible_coverage_min_pct: "Credible coverage minimum %",
       credible_coverage_max_pct: "Credible coverage maximum %",
@@ -4317,7 +4419,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<select id="guided-readiness-device">${this._guidedDeviceOptions(form.readinessDevice)}</select>` +
       `<h3>Calibration coverage</h3>` +
       (rooms
-        ? `<div class="table-wrap"><table><tr><th>Room</th><th>Windows</th><th></th><th>Sessions</th><th>Missing spots</th><th>Spots</th><th>Passes</th></tr>${rooms}</table></div>`
+        ? `<div class="table-wrap"><table><tr><th>Room</th><th>Signal samples</th><th></th><th>Sessions</th><th>Missing spots</th><th>Spots</th><th>Passes</th></tr>${rooms}</table></div>`
         : `<p class="hint">No selected rooms.</p>`) +
       `<h3>Transition edge coverage ${readiness.edge_coverage_pct == null ? "" : readiness.edge_coverage_pct + "%"}</h3>` +
       this._bar(readiness.edge_coverage_pct, "Transition edge coverage") +
@@ -4463,7 +4565,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const rooms = [...new Set([...Object.keys(totals), ...Object.keys(sessionCounts),
       ...this._setup.selected.map((id) => this._areaName(id))])].sort();
     if (!rooms.length) return '<p class="hint">No calibration counts yet.</p>';
-    return `<table><tr><th>Room</th><th>Windows</th><th>vs 8</th><th>Sessions</th></tr>${
+    return `<table><tr><th>Room</th><th>Signal samples</th><th>vs 8</th><th>Sessions</th></tr>${
       rooms.map((room) => {
         const n = totals[room] || 0;
         const width = Math.min(100, Math.round((n / 8) * 1000) / 10);
@@ -4828,7 +4930,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       }).join("") + "</tr>").join("");
     return `<h3>${this._esc(title)}</h3>` + tiles + warnings +
       (roomRows
-        ? `<div class="table-wrap"><table aria-label="Geometry prior strength"><tr><th>Room</th><th>Measured windows</th><th>Prior strength</th><th>Prior weight</th><th></th><th>Coverage</th></tr>${roomRows}</table></div>`
+        ? `<div class="table-wrap"><table aria-label="Geometry prior strength"><tr><th>Room</th><th>Measured signal samples</th><th>Prior strength</th><th>Prior weight</th><th></th><th>Coverage</th></tr>${roomRows}</table></div>`
         : "") +
       (heatRows
         ? `<div class="table-wrap"><table class="geometry-heat" aria-label="Proxy room expected distances"><tr><th>Room / spot</th>${proxies.map((p) => `<th>${this._esc(p.name)}</th>`).join("")}</tr>${heatRows}</table></div>`
@@ -4854,7 +4956,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `${settings.enabled ? " checked" : ""}> Enable geometry priors</label>` +
       `<p class="hint">Defaults are estimates. Measured calibration progressively replaces prior weight; geometry alone cannot confirm a room.</p>` +
       `<div class="rowflex">` +
-      field("strength_windows", "Prior strength (windows)", "0.5") +
+      field("strength_windows", "Prior strength (signal samples)", "0.5") +
       field("distance_scale", "Bermuda / physical distance scale", "0.1") +
       field("path_loss_exponent", "Path-loss exponent", "0.1") +
       field("sigma_log10", "Sigma (log10 ft)", "0.01") +
@@ -4979,7 +5081,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<input type="checkbox" data-area="${this._esc(a.area_id)}"` +
         `${s.selected.includes(a.area_id) ? " checked" : ""}> ` +
         `${this._esc(a.name)}${a.floor_name || a.floor_id ? ` <span class="hint">${this._esc(a.floor_name || a.floor_id)}</span>` : ""}` +
-        `${a.calibration_windows ? ` <span class="badge">${a.calibration_windows} cal windows</span>` : ""}</label>`
+        `${a.calibration_windows ? ` <span class="badge">${a.calibration_windows} signal samples</span>` : ""}</label>`
       ).join("");
       const anyVisible = s.areas.some(
         (a) => !query || a.name.toLowerCase().includes(query));
@@ -5609,7 +5711,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     statusEl.textContent = active
       ? `Capturing ${active.room} / ${active.spot}: ` +
         `${active.seconds_remaining}s left, ` +
-        `${active.windows_collected} windows. Stay at the spot.`
+        `${active.windows_collected} signal samples. Stay at the spot.`
       : cal.last_capture_error ||
         "No capture running. Start a capture at each spot.";
     root.getElementById("cal-start").disabled = Boolean(active) || this._busy;
@@ -5617,7 +5719,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const sessionsEl = root.getElementById("cal-sessions");
     const sessions = cal.sessions || [];
     const html = sessions.length
-      ? `<table><tr><th>Room</th><th>Spot</th><th>Windows</th>
+      ? `<table><tr><th>Room</th><th>Spot</th><th>Signal samples</th>
            <th>Captured</th><th></th></tr>${sessions
           .map(
             (s) => `<tr><td>${this._esc(s.room)}</td>
@@ -5642,7 +5744,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           .reduce((a, b) => a + (Number(b) || 0), 0), 0);
       const summary = this._statStrip([
         [sessions.length, "Sessions"],
-        [windows, "Windows"],
+        [windows, "Signal samples"],
         [(cal.rooms || []).length, "HA areas"],
         [cal.shadow_mode ? "Shadow" : "-", "Mode"],
       ]);

@@ -69,12 +69,12 @@ Kalman-smoothed to −72…−68 dBm, mapped-distance variance still
 | Advertising channel (37/38/39 @ 2402/2426/2480 MHz) | per-channel RSSI means differ (e.g. −68 / −64.5 / −68 dBm, SDs 1.8/2/5 dBm in one static test); channel not reported in standard advertisement reports, so per-channel correction is normally impossible | FACT: Gentner et al., IEEE Access, 2022-01-06; Sensors 19:3487, 2019-08-08 |
 | TX power / device differences | 1 m calibration value varies per beacon/device (typical −59 dBm); configured TX differences don't translate 1:1 into RSSI across vendors/platforms | FACT: Radius Networks, 2014-12-04; Paek, Mobile Information Systems, 2016 |
 | Walls / floors | additive dB losses per partition; n rises toward 4–6.5 on obstructed paths | FACT: PMC9739514, 2022 |
-| Advertisement / scan rate | BLE ads typically every ~1–10 s per device class; proxy scan window/interval duty cycle decides what fraction is heard; ESPHome recommends interval=window=1100 ms for near-continuous listening on Ethernet proxies | FACT: ESPHome Bluetooth Proxy docs, n.d., accessed 2026-12-15 |
+| Advertisement / scan rate | BLE ads typically every ~1–10 s per device class; proxy scan signal sample/interval duty cycle decides what fraction is heard; ESPHome recommends interval=signal sample=1100 ms for near-continuous listening on Ethernet proxies | FACT: ESPHome Bluetooth Proxy docs, n.d., accessed 2026-12-15 |
 | Bermuda's own pre-filtering | max-velocity rejection (default 3 m/s; humans ~1.42 m/s), smoothing_samples (10 moderate, 20 reliable, asymmetric: slows distance *increases*), area decisions ~1 s, sensor update interval default 5 s | FACT: Bermuda wiki Settings, n.d., accessed 2026-12-15 |
 
 INFERENCE — double smoothing: the ~10 s entity cadence observed here
 is already downstream of Bermuda's ~1 s backend, velocity filter,
-and smoothing window. Stacking a 50 s median on top makes the
+and smoothing signal sample. Stacking a 50 s median on top makes the
 effective memory ~60 s+. That is acceptable for room presence (not
 for motion tracking) *only if* the room classifier's hysteresis is
 budgeted against the same total lag (§4), not added blindly.
@@ -102,10 +102,10 @@ identifier literature, SAS blog 2021-06-01). Causal median-k rejects
 excursions shorter than (k+1)/2 samples and steps after the same
 count — symmetric, predictable lag. Median-5 at 10 s cadence:
 rejects trace A's 2-sample excursion entirely, confirms a sustained
-step at +20 s. Failure: window by sample count stretches in wall
+step at +20 s. Failure: signal sample by sample count stretches in wall
 time when a proxy hears intermittently — bound by time as well (§4).
 
-**Lower-quantile window (q30–q35 of 5, log domain).** INFERENCE,
+**Lower-quantile signal sample (q30–q35 of 5, log domain).** INFERENCE,
 motivated by Bermuda's own asymmetry: fades only ever make distance
 longer, so a below-median quantile estimates the least-faded level.
 Simulation: q35+EMA matches median on trace A, settles couch at
@@ -149,12 +149,12 @@ the load-bearing detail.
 **Hampel / MAD outlier rejection.** FACT: flag if
 |x − rolling median| > h·1.4826·MAD, h≈3 (SAS 2021-06-01).
 Simulation: perfect on trace A (peak 14.5 ft) but *locks out a
-genuine step forever* — replaced outliers keep the window median at
+genuine step forever* — replaced outliers keep the signal sample median at
 the old level, so every new-level sample is also an outlier
 (step traces: never crosses). Hampel needs a step-escape (consecutive
-agreeing outliers re-seed the window), at which point it converges
+agreeing outliers re-seed the signal sample), at which point it converges
 to the gated-hybrid design in §4. Also needs a MAD floor (flat
-window → MAD=0 → everything rejected); floor σ at 0.12 dex in sim.
+signal sample → MAD=0 → everything rejected); floor σ at 0.12 dex in sim.
 
 **Particle filtering.** FACT: PF + Kalman-preprocessed RSSI reached
 1.16 m median accuracy in a beacon testbed, +24.1% vs legacy IPS
@@ -172,11 +172,11 @@ no particles; that is the fingerprint-smoothing layer below.
 not just distances: posterior EMA α=0.35 crosses 0.5 one sample
 after a sustained challenger posterior of 0.8 appears (0.20→0.41→
 0.55); α=0.20 takes 3 samples. Hysteresis (challenger margin +
-consecutive-window confirm) is what absorbs a 30 s single-proxy
+consecutive-signal sample confirm) is what absorbs a 30 s single-proxy
 fade that no per-proxy filter can distinguish from a move.
 INFERENCE: budget total lag = debounce confirm (≈20–30 s) +
 posterior/hysteresis (≈10–30 s); target room-change latency
-30–60 s, and do not stack 3-window hysteresis on top of a 50 s
+30–60 s, and do not stack 3-signal sample hysteresis on top of a 50 s
 median without checking the sum.
 
 **Walking-speed jump limits.** FACT: usual adult walking speed
@@ -214,8 +214,8 @@ carry no channel, so per-channel debiasing is unavailable on this
 input; median/quantile over ≥5 samples averages across channels
 only if samples actually span channels — at 10 s entity cadence
 that is Bermuda's backend averaging, already done. INFERENCE: if a
-future raw-advertisement feed is used, log adv count per window;
-windows with <3 ads get low confidence regardless of value.
+future raw-advertisement feed is used, log adv count per signal sample;
+signal samples with <3 ads get low confidence regardless of value.
 
 ## 3. Simulation
 
@@ -299,7 +299,7 @@ Failure modes worth naming: clamp-before-gate destroys level
 disagreement (clamping 131→80 makes it "agree" with 67 within
 ×1.4 and confirms a false step — gate on raw, clamp only accepted
 values); Hampel lockout; sign-only innovation gating; gate
-anchoring at warm-up; median window stretching when a proxy hears
+anchoring at warm-up; median signal sample stretching when a proxy hears
 intermittently; stale value frozen as evidence; absent proxy
 imputed as "far" when the proxy itself is offline (tablet
 backgrounding, FACT per brief).
@@ -332,11 +332,11 @@ points for log-driven tuning (§5), not constants of nature.
    Pending sample that disagrees with pending level *and* with
    output (the 67→131 pattern) clears pending as noise. A normal
    in-gate sample also clears pending.
-4. **Robust window + light EMA.** Accepted samples → trailing
-   window of last 5 accepted within 70 s (min 3, else
-   low-confidence); window statistic q35 of log values; EMA
+4. **Robust signal sample + light EMA.** Accepted samples → trailing
+   signal sample of last 5 accepted within 70 s (min 3, else
+   low-confidence); signal sample statistic q35 of log values; EMA
    α=0.50 on that statistic (τ≈14 s). On confirmed step, re-seed
-   window with pending samples and move output 65% of the log gap
+   signal sample with pending samples and move output 65% of the log gap
    immediately, then EMA takes over. Expected: trace A peak
    ~14.4 ft; genuine step crosses log-midpoint at +20 s, within
    20% at +30 s; walking ramp ≥28 ft ~20 s after arrival.
@@ -354,16 +354,16 @@ points for log-driven tuning (§5), not constants of nature.
    device-not-heard in state and logs.
 7. **Offsets + classifier interface.** Classifier consumes
    debounced log-distance minus offset(device,proxy) (§2), plus
-   per-proxy confidence (warm-up / window fill / staleness /
+   per-proxy confidence (warm-up / signal sample fill / staleness /
    censored count). Room posterior EMA α≈0.4, challenger margin
-   0.12, confirm 2 windows with multi-proxy coherence else 3.
+   0.12, confirm 2 signal samples with multi-proxy coherence else 3.
    Total budgeted room-change latency ≈30–60 s; if that is too
    slow for a use case, shorten confirm counts — do not shrink the
-   median window below 5, which re-admits trace-A excursions.
+   median signal sample below 5, which re-admits trace-A excursions.
 
 Justification vs cadence: every constant is in samples at ~10 s.
 If Bermuda's update interval is later lowered (FACT: default 5 s,
-backend ~1 s), re-derive window/confirm counts in seconds, not
+backend ~1 s), re-derive signal sample/confirm counts in seconds, not
 samples, or the stack silently halves its memory.
 
 ## 5. What to log for evidence-based tuning
@@ -373,7 +373,7 @@ weeks: timestamp; raw Bermuda distance (unclamped, ft) and entity
 id; debounced output + confidence; gate decision
 (accepted / pending / step-confirmed / cleared-as-noise /
 censored-far / rejected-sanity) with pending level and count;
-window fill and span; seconds since last accepted; proxy-online
+signal sample fill and span; seconds since last accepted; proxy-online
 flag (last advertisement heard from that scanner, any device);
 Bermuda area + nearest scanner/RSSI at that moment for comparison.
 

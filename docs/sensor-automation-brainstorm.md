@@ -96,24 +96,24 @@ floor (≥ 60 log-only, ≥ 70 notify), **K** = status `known`,
 | HVAC zone hint (setback occupied zones) | `confirmed_room` + dwell via event `dwell_seconds`, floor sensor | Physical (later) | Long dwell (≥ 10 min), C+K, whole-house occupancy from Bermuda/person | Log zone hint + helper; no setpoint writes |
 | Media follow (music/TV follows room) | `transition` event, `to_area_id` | Physical (later) | S+C+K, only if media already playing, CD | Notify with target room; manual cast |
 | Security arming hint (everyone out / in bedroom) | `exited` events for all tracked devices + status `outside`, Bermuda/person away | Physical (later, high stakes) | Never classifier alone; person/Bermuda authoritative, long sustain | Notify "classifier thinks empty" disagreement log only |
-| Kids home / arrived room (parent notify) | `entered`/`transition` event per kid device, `to_area_id` = entry area | Notify | C+F+CD, school-hours window optional | `room_entered_notification_shadow` blueprint |
+| Kids home / arrived room (parent notify) | `entered`/`transition` event per kid device, `to_area_id` = entry area | Notify | C+F+CD, school-hours signal sample optional | `room_entered_notification_shadow` blueprint |
 | Pet / tag location (collar tag room) | Same sensors if tag is IRK-enrolled/tracked; `nearest_proxy` | Notify/dashboard | C, status between shown honestly | Dashboard card with credible set |
 | Lost item (keys/wallet tag, phone) | `get_room_state` service, `nearest_proxy` + distance, `last_seen` | On-demand query | Show credible set + data age, not a false precise room | Script/voice: "last confirmed Kitchen, 82%, 3 min ago, nearest Tablet 12 ft" |
 | Occupancy history / room time budget | Recorder history of `confirmed_room`, event log | Analysis | Confirmed room only (argmax flaps at boundaries) | Weekly template/logbook summary; observation-log export for replay |
 | Cleaning robot room targeting | `confirmed_room` per person + status | Physical (later) | Only clean rooms confirmed empty ≥ 15 min, all tracked devices | Notify suggested room; manual start |
 | Boundary-seat honesty (couch between rooms) | Status `between`, credible set, runner-up | Dashboard | Show both rooms + %; no automation on argmax | Markdown card (examples §5–6) |
 | Proxy health / moved proxy alert | `proxies_heard`, proxy-health websocket, calibration status `stale` | Notify | Heartbeat age, censored-far rate from observation export | Weekly proxy-health check notification; `calibration_reminder_shadow` blueprint covers `stale` |
-| Recalibration reminder | `calibration_status` (enable first), `calibration_windows` attribute | Notify | Status not `ready`: a selected room < 8 windows, none yet, or newest session > 90 days (`stale`) | `calibration_reminder_shadow` blueprint (daily check) |
+| Recalibration reminder | `calibration_status` (enable first), `calibration_windows` attribute | Notify | Status not `ready`: a selected room < 8 signal samples, none yet, or newest session > 90 days (`stale`) | `calibration_reminder_shadow` blueprint (daily check) |
 | Classifier vs Bermuda disagreement audit | Event `agrees_with_bermuda` (`null` ≠ disagreement), room attrs | Log | Transition events only | Logbook disagreements (examples §3.2, `room_transition_log_shadow` blueprint); walk-test input |
 | Stale data / tablet backgrounded alert | `last_seen` value age, or `data_age` sensor (enable first), `proxies_online` drop | Notify | F inverted (> 15 min), CD | Notify (examples §3.4, `stale_data_alert_shadow` blueprint) |
-| Morning routine hint (bedroom -> kitchen) | `transition` from bedroom area, time window | Notify/helper | C+K+S, once per morning | Helper + notify; no appliance control |
+| Morning routine hint (bedroom -> kitchen) | `transition` from bedroom area, time signal sample | Notify/helper | C+K+S, once per morning | Helper + notify; no appliance control |
 | Desk/office focus mode hint | `confirmed_room` = office + dwell | Helper/notify | Dwell ≥ 5 min, work hours | Mirror to helper for dashboard/voice |
 | Guest/untracked-person caveat | — (invisible by design) | — | Never infer empty house from tracked devices alone | Documented in every occupancy use above |
 
 ## Promotion gate (leaving shadow)
 
 All of: adjacency confirmed by Pete for the rooms that matter,
-calibration ≥ 8 accepted windows/room (target 3 spots × 60 s) for
+calibration ≥ 8 accepted signal samples/room (target 3 spots × 60 s) for
 selected rooms, labeled walk test with per-room accuracy, proxy
 health clean, shadow soak with flap rate from the disagreement log
 acceptable, and Pete's explicit promotion. (Gate stated in full in

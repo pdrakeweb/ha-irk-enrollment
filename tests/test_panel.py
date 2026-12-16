@@ -635,7 +635,7 @@ class ShadowLocationsPanelTest(unittest.TestCase):
             "Proxy Health", "tab-proxy-health", "Bermuda active proxies",
             "Connected proxies", "Last BLE advertisement",
             "Last tracked device", "Devices heard${",
-            "Calibration windows",
+            "Calibration signal samples",
             '"known"', '"between"', '"unknown"',
             "First-run checklist", "Select locating areas",
             "Calibrate 3 spots per room",

@@ -7,8 +7,8 @@ Council medium: A + reduced C shadow. Map spec/validator/Quest guide delivered a
    - `active_proxies=set(distances)` makes absent term unreachable -> proxy-online set from heartbeat (any tracked device heard recently / entity available + fresh), absent gated off on stale heartbeat.
    - Empty distances freezes -> classify every tick; HMM diffusion to unknown/outside.
    - `_rediscover` enables regardless of disabled_by -> respect `disabled_by: user`, tracked opt-in only, record rollback list.
-   - Calibration fit drops all-absent windows / proxy universe -> keep windows, universe from known proxies.
-2. Debounce upgrade per research-noise: log domain, censor >90 ft raw, q35 warm-up seed, ratio gate x2.2 + level-agree step confirm, q35 window + EMA a=.50, stale decay 25s/absent 60s, log-rate cap. Keep phase-2 API if possible; tests incl 15->67->131 trace peak <20 ft, step midpoint ~+20 s.
+   - Calibration fit drops all-absent signal samples / proxy universe -> keep signal samples, universe from known proxies.
+2. Debounce upgrade per research-noise: log domain, censor >90 ft raw, q35 warm-up seed, ratio gate x2.2 + level-agree step confirm, q35 signal sample + EMA a=.50, stale decay 25s/absent 60s, log-rate cap. Keep phase-2 API if possible; tests incl 15->67->131 trace peak <20 ft, step midpoint ~+20 s.
 3. HMM layer new module `room_hmm.py`: rooms + outside_or_unseen, generic transition (self-loop + epsilon teleport, adjacency edges when confirmed), continuous-time dt scaling, spot-mixture observation likelihood from classifier posteriors or direct, tempering, belief + credible set + status known/between/unknown/outside. No separate hysteresis. Event layer: entry >=0.75 confirm 10-20 s min dwell 30-60 s, shadow-namespaced.
 4. Raw observation logging: ring buffer + .storage export (ts, device ref hashed, per-proxy raw/debounced, heartbeat, belief, params version) for replay. No MAC/IRK in exports.
 5. Adjacency store: editable, placeholder default labeled, confirmed flag per edge; services get/set adjacency; map import (rooms/adjacency/proxies subset of irk-house-map v1) with validator logic ported, dry-run diff.

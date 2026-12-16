@@ -44,7 +44,7 @@ Residual risk, stated plainly: with no `configuration.yaml` change,
 each capture event payload, including the IRK, remains in the
 recorder database until it ages out under `purge_keep_days`
 (10 days by default) and the nightly purge runs. Anyone with access
-to the recorder database or a backup containing it in that window
+to the recorder database or a backup containing it in that signal sample
 can read the key. The Activity panel reads from the same database.
 
 Optional closure, if you accept one YAML block:

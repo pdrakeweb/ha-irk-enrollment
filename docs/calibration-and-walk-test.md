@@ -27,14 +27,14 @@ calibration ~6–8 min/room (3 spots × 60 s dwell + transit + settling),
 splittable by floor; outside calibration ~10 min; walk test ~45–60 min
 per pass, two passes on different days; stationary flap test 60 min
 of normal couch sitting. "Good" target is 3 spots × 2 days = 6
-sessions/room — the binding constraint is sessions, not windows
-(5 s windows inside one 60 s dwell are ~1–2 effective samples, not 12).
+sessions/room — the binding constraint is sessions, not signal samples
+(5 s signal samples inside one 60 s dwell are ~1–2 effective samples, not 12).
 
 Floorplan priors (v0.9.0): importing a measured irk-house-map seeds
 weak geometry pseudo-evidence and shows proxy-room expected distances
 in Setup Wizard step 4 / import dry-run. This does not replace the
 calibration walk: geometry-only rooms cannot confirm, prior weight is
-capped and falls as measured windows accumulate, and placeholder
+capped and falls as measured signal samples accumulate, and placeholder
 geometry is blocked. Use the prior table to spot wrong proxy positions,
 room mapping, or attenuation assumptions before calibrating.
 
@@ -176,22 +176,22 @@ spot, and never reuse a label for a different physical spot.
    the carry position for this pass (§2.3), doors in the state for
    this pass (§2.4).
 2. Wait 10 s after arriving before starting capture (debouncer
-   settling; the first windows must not contain the walk in).
+   settling; the first signal samples must not contain the walk in).
 3. Start capture for that room + spot label. Dwell **60 s** (90 s for
    the "good" pass). Stay at the spot; normal small movements are
    fine, leaving the spot is not. Do not hold the phone up to "help"
    it hear proxies.
-4. Confirm the capture recorded windows and note proxies heard. A
+4. Confirm the capture recorded signal samples and note proxies heard. A
    spot where **no** proxy hears the device is still data — all-absent
-   windows are retained, never dropped; they are what makes absence
+   signal samples are retained, never dropped; they are what makes absence
    evidence and sparse narrowing work. Record it, do not redo it
    hoping for signal.
 5. Move to the next spot (unlabeled transit), repeat from step 1.
 
-Yield: 60 s at 5 s windows = 12 windows/spot, 36 windows/room per
+Yield: 60 s at 5 s signal samples = 12 signal samples/spot, 36 signal samples/room per
 pass at 3 spots (18/room is the plan target counting accepted
-windows; ≥ 8 windows/room is the publish-gate minimum — a room under
-8 accepted windows is not calibrated, whatever the session count).
+signal samples; ≥ 8 signal samples/room is the publish-gate minimum — a room under
+8 accepted signal samples is not calibrated, whatever the session count).
 
 **Invalid session — discard and redo, do not keep:** a proxy was
 offline/backgrounded during capture; phone left at another spot;
@@ -238,7 +238,7 @@ silent house and expect weekday accuracy.
 
 Repeat the full walk on a different day (Pass A minimum). Target:
 3 spots × 2 days = 6 sessions/room. After each room, check the
-panel: windows/room vs the 8-window threshold, model in use, and a
+panel: signal samples/room vs the 8-signal sample threshold, model in use, and a
 self-test classification at the occupied spot. Disagreement between
 classifier and Bermuda at this stage is data, not failure — log it.
 
@@ -419,7 +419,7 @@ research starting points
 | Outside detection | `outside`/`unknown` within 3 min of exit or phone-off; no confident room after that |
 
 Publish gate (all required before entities are enabled for a device):
-calibration ≥ 8 windows/room for every expected room, this walk test
+calibration ≥ 8 signal samples/room for every expected room, this walk test
 reported per room, proxy health showing all expected proxies heard
 in the last hour, adjacency confirmed for rooms in scope, and Pete's
 explicit enable. Then 1–2 weeks shadow soak alongside Bermuda with

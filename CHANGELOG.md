@@ -1,9 +1,20 @@
 # Changelog
 
+## 0.14.4 — 2026-12-16
+
+- Per-room calibration progress bar: signal samples vs target
+  (18 per device), Not started / Partial / Calibrated status,
+  spots completed/skipped, last calibrated date.
+- Per-room calibration quality score/grade from measured data:
+  samples, spots, proxy coverage/diversity, signal stability,
+  freshness; classifier confidence excluded until walk test.
+- User-facing "windows" renamed to "signal samples" in panel
+  and docs, with a definition tooltip.
+
 ## 0.14.2 — 2026-12-16
 
 - Compact panel layout: Calibration rooms are one dense table
-  (run checkbox, room, floor, windows, confirmed, unknown) with
+  (run checkbox, room, floor, signal samples, confirmed, unknown) with
   selected-room detail only; connection pairs are counts with
   collapsed lists, never a chip per pair. Empty Locations rooms
   collapse to one compact section; Map rooms are a table; Setup
@@ -190,14 +201,14 @@
   physical distances, expected Bermuda distances, wide log-distance
   variance, and detection probabilities per room/proxy/spot.
 - Geometry is weak pseudo-evidence only. Prior weight is capped at
-  35% beside measured calibration and falls as measured windows grow;
+  35% beside measured calibration and falls as measured signal samples grow;
   matched spots blend per proxy. Geometry-only rooms can read
   between/unknown but cannot confirm a room or fire transition
   events. Placeholder origin/room/floor/proxy/spot geometry is
   blocked and never seeds the classifier. No map means prior behavior
   is unchanged.
 - Setup Wizard step 4 and map import dry-run show prior status,
-  per-room measured windows vs prior weight bars, proxy-room expected
+  per-room measured signal samples vs prior weight bars, proxy-room expected
   distance/detection heatmap, blocked placeholder rows, enable/disable,
   and editable strength, distance scale, path-loss exponent, sigma,
   and attenuation-class estimates. Settings persist in locating config
@@ -217,7 +228,7 @@
   dwell labels, belief snapshots, latency/accuracy/confusion/
   credible-coverage/flap/impossible-transition scoring, and JSON
   export. Unknown room pairs are blocked, never invented.
-- Readiness view: windows/sessions by room, spot, and pass; missing
+- Readiness view: signal samples/sessions by room, spot, and pass; missing
   center/far-corner/occupied spots; transition edge coverage;
   explicit editable thresholds; recent runs and exports. No
   automatic promotion. Shadow mode and default-off notifications
@@ -242,10 +253,10 @@
   room-transition events. Fixes the Dec 15 defect where a default
   single-area selection published known at 99% for the wrong room.
 - Sparse seed rooms no longer force kNN for the whole classifier:
-  spot Bayes runs once at least half the rooms have 8+ windows;
+  spot Bayes runs once at least half the rooms have 8+ signal samples;
   sparse spots get a widened sigma floor and Beta-smoothed
   detection rates. Enables importing Saturday Dec 12 seed
-  calibration (kitchen 4 windows) beside fuller rooms.
+  calibration (kitchen 4 signal samples) beside fuller rooms.
 - Regression tests: Dec 15 master-bedroom fixture gate; Saturday
   seed + tonight bedside spot classifies Master Bedroom.
 
@@ -272,7 +283,7 @@ no physical-state automations):
 
 - Log-domain debounce: censor > 90 ft, q35 warm-up/re-warm-up seed,
   ratio gate x2.2 with level-agreeing 3-sample step confirm, q35
-  window + EMA 0.50, log-rate cap, confidence decay 25 s / absent
+  signal sample + EMA 0.50, log-rate cap, confidence decay 25 s / absent
   60 s. Phase-2 API preserved.
 - Spot-mixture Bayes observation model (Beta-smoothed detection
   rates, common-mode offset, outlier mixture) feeding a graph HMM
@@ -283,8 +294,8 @@ no physical-state automations):
   to unknown.
 - Defect fixes: proxy-online heartbeat set gates the absent term;
   `_rediscover` respects `disabled_by: user`, tracked devices only,
-  persisted rollback list; calibration fit keeps all-absent windows
-  and the known-proxy universe; capture keeps all-absent windows.
+  persisted rollback list; calibration fit keeps all-absent signal samples
+  and the known-proxy universe; capture keeps all-absent signal samples.
 - Wizard backend storage + websocket: locating config
   (selected areas, adjacency edges, proxy room/intersection
   locations with optional x/y/z), house-map export/import with
@@ -322,5 +333,5 @@ Room classifier shadow mode, complementing Bermuda:
   Device Locations beside Bermuda area; Bermuda stays authoritative
   and no automations consume classifier output.
 - Calibration capture in the panel: room + spot label, 60 s dwell,
-  windows stored versioned in HA `.storage`, export/import JSON,
-  session delete, refit from raw windows.
+  signal samples stored versioned in HA `.storage`, export/import JSON,
+  session delete, refit from raw signal samples.

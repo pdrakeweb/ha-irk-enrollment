@@ -95,6 +95,12 @@ panel._guided.payload = {
       missing_spots: ["far corner", "occupied"],
       spots: [{ spot: "center", windows: 4, sessions: 1 }],
       passes: [{ pass: "existing/manual", windows: 4, sessions: 1 }],
+      spot_categories: { center: 4, "far corner": 0, occupied: 0 },
+      last_calibrated_at: "2026-12-16T19:39:02+00:00",
+      quality: { score: 62, grade: "D", proxies_heard: 3,
+        hearing_rate_pct: 92,
+        components: { samples: 67, spots: 33, proxy_coverage: 71,
+          signal_stability: 80, freshness: 100, classifier: null } },
     }],
     edges: [{
       from_room: "Kitchen", to_room: "Living Room",
@@ -124,7 +130,7 @@ assert(html.includes("Door state"));
 // Kitchen windows = 12 (Pixel) + 0 (watch not selected yet) = 12.
 assert(html.includes('data-cal-room="kitchen"'));
 assert(html.includes('aria-label="Calibrate Kitchen only"'));
-assert(html.includes("12 windows (1 selected device)"));
+assert(html.includes("12 signal samples (1 selected device)"));
 assert(html.includes("1 confirmed · 1 unknown connections"));
 assert(html.includes('class="compact-table cal-room-table"'));
 assert(!html.includes("cal-edge"), "no connection chips");
@@ -138,6 +144,14 @@ assert(html.includes('data-guided-device="0"'));
 assert(html.includes('data-guided-device="1"'));
 assert(html.includes("not heard now"));
 assert(html.includes("Start guided calibration (2 rooms · 1 device)"));
+// Progress bar: Kitchen 12/18 samples, 1/3 spots -> 50% Partial.
+assert(html.includes("12/18 signal samples · 50% · Partial"));
+assert(html.includes("1/3 spots"));
+assert(html.includes("2026-12-16"));
+assert(html.includes("62/100 · grade C"));
+assert(html.includes("Quality = samples 25%"));
+assert(html.includes("Classifier confidence not scored"));
+assert(html.includes("A signal sample is one 5-second"));
 
 // Check the watch too: both devices capture together, counts add up.
 panel._shellRendered = false;
@@ -147,7 +161,7 @@ panel._guidedFormChange({ target: {
 } });
 assert.deepStrictEqual(panel._guidedSelectedDeviceIndexes(), [0, 1]);
 html = panel._guidedSetupHtml();
-assert(html.includes("16 windows (2 selected devices)"));
+assert(html.includes("16 signal samples (2 selected devices)"));
 assert(html.includes("Start guided calibration (2 rooms · 2 devices)"));
 assert(html.includes("Galaxy Watch Ultra is not currently heard"));
 
@@ -226,7 +240,7 @@ panel._guided.payload.active_run.last_result = {
 html = panel._guidedActiveHtml(panel._guided.payload.active_run);
 assert(html.includes("Capturing together: Peter / Pixel 10 Pro, " +
   "Peter / Galaxy Watch Ultra"));
-assert(html.includes("Windows (each device)"));
+assert(html.includes("Signal samples (each device)"));
 assert(html.includes("<td>11</td>"));
 assert(html.includes("<td>5</td>"));
 assert(!html.includes("All-absent windows"));
@@ -272,8 +286,8 @@ panel._guided.form.rooms = null;
 html = panel._guidedSetupHtml();
 assert(html.includes("where you normally sit or stand"));
 assert(html.includes('value="30" selected'));
-assert(html.includes("30 seconds (about 6 windows)"));
-assert(html.includes("15 seconds (about 3 windows)"));
+assert(html.includes("30 seconds (about 6 signal samples)"));
+assert(html.includes("15 seconds (about 3 signal samples)"));
 panel._guided.payload.recent_runs.unshift({
   id: "office-run", type: "calibration", status: "completed",
   created_at: "2026-12-16T19:39:02+00:00",
@@ -287,8 +301,8 @@ panel._guided.payload.recent_runs.unshift({
 });
 html = panel._guidedSetupHtml();
 assert(html.includes("Calibration saved — Office"));
-assert(html.includes("<b>24 windows saved</b>"));
-assert(html.includes("center: 12 windows saved"));
+assert(html.includes("<b>24 signal samples saved</b>"));
+assert(html.includes("center: 12 signal samples saved"));
 assert(html.includes("occupied: skipped"));
 assert(html.includes("1 skipped (progress kept)"));
 assert(html.includes('data-guided-dismiss-result="office-run"'));

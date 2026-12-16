@@ -72,7 +72,7 @@ key was distributed.
 
 Galaxy Watch Ultra, Gear Tracker II: first capture landed and
 Private BLE validation failed with `irk=irk_not_found` after the
-full retry window (both byte orders tried). Subsequent ceremonies
+full retry signal sample (both byte orders tried). Subsequent ceremonies
 showed a memorized `IRK Capture` in Gear Tracker II; tapping it
 errored and no capture event fired while the station advertised.
 Renaming the station to `IRK HR 7F3A` and reverting did not fix

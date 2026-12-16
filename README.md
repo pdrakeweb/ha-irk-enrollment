@@ -191,7 +191,7 @@ spots (center, far corner, occupied, boundary, or custom), capture
 and settle durations, carry position, door state, and pass/day label.
 The wizard then prompts room by room and spot by spot through move
 (transit records nothing), settle countdown, capture countdown, and
-result windows/proxies heard, with pause/resume, skip, redo, and
+result signal samples/proxies heard, with pause/resume, skip, redo, and
 abandon. State is stored server-side, so panel reload resumes the
 run; an HA restart pauses it at the same item for explicit resume.
 Guided captures use the same calibration storage/refit as manual
@@ -211,7 +211,7 @@ confirmed and belief accuracy, confusion, credible-set coverage,
 flap rate, and impossible transitions per room and connection, with
 JSON export.
 
-Readiness and results shows windows/sessions by room, spot, and
+Readiness and results shows signal samples/sessions by room, spot, and
 pass; missing center/far-corner/occupied spots; transition edge
 coverage; explicit editable thresholds; gates; and recent guided
 runs/exports. Thresholds do not promote the classifier. Promotion
@@ -239,7 +239,7 @@ verification, and last update, in list or map view, with the shadow
 classifier room shown beside Bermuda for comparison. Devices Bermuda
 has not picked up yet show under "Awaiting Bermuda". The
 **Calibration** tab runs labeled room/spot captures and shows
-sessions, windows per room, the walk-test checklist, and proxy
+sessions, signal samples per room, the walk-test checklist, and proxy
 health. The **Setup Wizard** tab builds the locating config in four
 steps: **1 Locating areas** (subset of all HA areas used as
 classifier states), **2 Room connections** (adjacency edges with
@@ -288,7 +288,7 @@ explicit decision. Design and brainstorm:
   memory only for the count and never persisted or shown.
 - Each per-proxy distance is debounced in the log domain: censoring
   above 90 ft, q35 warm-up seed, ratio gate with level-agreeing step
-  confirmation, q35 window + EMA, log-rate cap, stale/absent after
+  confirmation, q35 signal sample + EMA, log-rate cap, stale/absent after
   60 s. The observed 15 -> 67 -> 131 ft noise trace stays in a sane
   band.
 - A spot-mixture Bayesian observation model (per calibration spot,
@@ -309,8 +309,8 @@ explicit decision. Design and brainstorm:
   distance is adjusted by editable Bermuda/physical distance scale,
   path-loss exponent, and wall/opening/floor-slab attenuation
   estimates. Variance stays wide and detection probability is
-  explicit. Prior strength defaults to 4 pseudo-windows, influence
-  beside measured calibration is capped at 35%, and measured windows
+  explicit. Prior strength defaults to 4 pseudo-signal samples, influence
+  beside measured calibration is capped at 35%, and measured signal samples
   progressively dominate per room/proxy/spot. A geometry-only room
   may read between/unknown, with confidence capped, but cannot become
   the confirmed room or fire a transition event. Placeholder origin,
@@ -355,7 +355,7 @@ Admin-only services (no service drives physical state):
 House-map import dry-run computes the floorplan prior table before
 apply: eligible/blocked rooms and proxies, physical and expected
 proxy-room distances, attenuation crossings, detection probability,
-and measured-window vs prior-weight bars. Applying the import keeps
+and measured-signal sample vs prior-weight bars. Applying the import keeps
 local prior settings; Setup Wizard step 4 edits and disables them.
 House-map import/export uses the irk-house-map format:
 [`docs/map-format/SPEC.md`](docs/map-format/SPEC.md).
@@ -380,5 +380,5 @@ in the panel; 60 s recommended) while standing/sitting at that spot.
 Three spots per room (center, far corner, occupied spot) is the
 recommended session. Sessions are stored versioned in Home Assistant
 storage, exportable/importable as JSON, and the classifier refits
-from the raw windows — including all-absent windows, which are
+from the raw signal samples — including all-absent signal samples, which are
 detection-rate evidence, not failures.

@@ -37,7 +37,7 @@ reasons and evidence in §1.
 Three findings from reading the current code matter more than any algorithm
 choice (§0.2): absent-proxy evidence currently never fires, the zero-proxy
 case currently freezes instead of diffusing to unknown, and calibration
-windows in which *no* proxy heard the device are dropped before fitting.
+signal samples in which *no* proxy heard the device are dropped before fitting.
 Fixing those three is what makes Pete's "narrowing when multiple distances
 are not available" possible at all; the HMM is what makes it honest.
 
@@ -63,17 +63,17 @@ are not available" possible at all; the HMM is what makes it honest.
   ones already in the design doc; adjacency examples use `room_a`/`room_b`
   placeholders.
 - **FACT (code, `distance_debounce.py`):** debouncer defaults — 60 s rolling
-  median window, max 12 samples, EMA alpha 0.35 per accepted sample, outlier
+  median signal sample, max 12 samples, EMA alpha 0.35 per accepted sample, outlier
   ratio gate 2.2×, step confirmation needs 2 agreeing samples, output rate
   limit 6 ft/s, stale/absent after 60 s without an accepted sample.
 - **FACT (code, `const.py` / `room_tracking.py`):** classification tick every
-  5 s; calibration windows sampled every 5 s.
+  5 s; calibration signal samples sampled every 5 s.
 - **FACT (code, `room_classifier.py`):** feature is `log10(distance_ft)`
   clipped to [1, 150] ft; per room/proxy Gaussian (mean, sigma floored at
   0.08, capped at 0.60 log10-ft) plus detection rate; miss probability
   clamped to [0.02, 0.98]; posterior temperature 0.5 applied to the whole
   log-score; exponential posterior smoothing alpha 0.35; hysteresis margin
-  0.15 for 3 consecutive windows; kNN fallback when any room has < 8 windows,
+  0.15 for 3 consecutive signal samples; kNN fallback when any room has < 8 signal samples,
   missing-proxy penalty 0.5 log10-ft, k = 5.
 
 ### 0.2 Code audit findings that block sparse narrowing (FACT, read 2026-12-15)
@@ -94,14 +94,14 @@ in flight; the code may already have moved by the time this is read.
    so the reported room/confidence simply persists at its last value
    indefinitely. There is no diffusion toward unknown and no `outside`
    state. This is the exact opposite of honest degradation (§2.6).
-3. **All-absent calibration windows are dropped.** `fit_classifier` skips
-   windows with empty `obs`, and the proxy universe is built only from
-   proxies heard in some window. Consequences: detection rates are biased
-   upward (denominator excludes the most informative windows), and a proxy
+3. **All-absent calibration signal samples are dropped.** `fit_classifier` skips
+   signal samples with empty `obs`, and the proxy universe is built only from
+   proxies heard in some signal sample. Consequences: detection rates are biased
+   upward (denominator excludes the most informative signal samples), and a proxy
    never heard during calibration vanishes from the model instead of
    contributing "heard now ⇒ not in any calibrated room" evidence.
 4. **Spot identity is stored but not fitted.** Calibration sessions record
-   `room` + `spot`, but `fit_classifier` pools all windows by room. A room
+   `room` + `spot`, but `fit_classifier` pools all signal samples by room. A room
    with a couch spot and a far-corner spot becomes one wide Gaussian whose
    mean sits where Pete never sits. §4.2 recommends fitting a mixture over
    spots instead — this is also the most likely reason weighted kNN beats
@@ -165,7 +165,7 @@ hold-out likelihood (§4.5), not by within-dwell variance alone.
 
 ### 1.2 Method-by-method
 
-Notation: R rooms (+1 outside state), P = 5 proxies, N calibration windows,
+Notation: R rooms (+1 outside state), P = 5 proxies, N calibration signal samples,
 M particles, G grid cells. Compute is per classification tick, pure Python,
 no numpy assumption (HA core environment; INFERENCE: keep it dependency-free
 like the current modules).
@@ -207,7 +207,7 @@ like the current modules).
   the detection-rate term, identical for a proxy that hears the device 95%
   of the time in that room and one that hears it 5%. Vote share is not a
   posterior and does not degrade honestly to "unknown between X/Y".
-- **Compute:** O(N·P); N ≈ R × 18 ≈ 216 windows → ~1k operations/tick.
+- **Compute:** O(N·P); N ≈ R × 18 ≈ 216 signal samples → ~1k operations/tick.
   Negligible. Storage trivial.
 - **Verdict:** run it in parallel forever as (i) cold-start fallback before
   Bayes has data, (ii) a disagreement detector — when kNN and Bayes/HMM
@@ -323,7 +323,7 @@ like the current modules).
 
 **INFERENCE:** multinomial logistic regression on
 `[log-distance_p, heard_p]` features would handle proxy correlation better
-than naive Bayes and often wins with enough labelled windows. It loses here
+than naive Bayes and often wins with enough labelled signal samples. It loses here
 on the sparse axis: missing values need imputation, absence-as-evidence must
 be hand-encoded, and extrapolation to "proxy offline" patterns never seen in
 calibration is uncontrolled. Keep as an offline challenger in evaluation;
@@ -390,7 +390,7 @@ For room r, calibration spot s in r, proxy p, tick t:
 
 ```
 x_p        = log10(clip(distance_ft, 1, 150))          # heard value, if heard
-q_rsp      = P(proxy p hears device in window | room r, spot s)
+q_rsp      = P(proxy p hears device in signal sample | room r, spot s)
 mu_rsp     = mean of x_p when heard
 sigma_rp   = pooled/shrunk sigma (shared across spots, maybe across rooms)
 b          ~ N(0, sigma_b^2)   # common-mode offset: pocket/hand, TX variation
@@ -435,13 +435,13 @@ The current clamp [0.02, 0.98] on miss probability is a cruder version of
 the same idea; Beta smoothing additionally encodes *how much data* backs
 each q, which matters when rooms have unequal calibration. Cap the
 per-proxy absent log-likelihood-ratio contribution (e.g. ±3 nats per
-independent window) so one sick proxy cannot veto a room.
+independent signal sample) so one sick proxy cannot veto a room.
 
 **Window-matching requirement (INFERENCE, important):** q_rsp is defined
-relative to an absence window — currently "no accepted sample in 60 s"
-(debouncer stale time). Calibration windows must be scored with the *same*
-absence definition as live ticks, or q is meaningless. If the stale window
-changes, q must be refit from stored raw windows (another reason raw windows
+relative to an absence signal sample — currently "no accepted sample in 60 s"
+(debouncer stale time). Calibration signal samples must be scored with the *same*
+absence definition as live ticks, or q is meaningless. If the stale signal sample
+changes, q must be refit from stored raw signal samples (another reason raw signal samples
 are kept). Note the corollary: absence evidence arrives on a ~60 s timescale
 no matter how fast the tick is. A proxy that goes silent at t contributes
 nothing until t + 60 s, then contributes its full miss term. The HMM
@@ -510,7 +510,7 @@ that; this formulation expresses it automatically.
 
 ### 2.4 Tempering: autocorrelated ticks must not multiply evidence
 
-**FACT:** tick = 5 s, debouncer median window = 60 s, stale window = 60 s,
+**FACT:** tick = 5 s, debouncer median signal sample = 60 s, stale signal sample = 60 s,
 Bermuda cadence ≈ 10 s. **INFERENCE:** consecutive ticks share almost all
 their underlying samples. Applying the full likelihood every 5 s counts one
 minute of evidence ~12 times; posteriors saturate and the HMM becomes
@@ -527,12 +527,12 @@ stack EMA posterior smoothing on top of the HMM — the HMM *is* the temporal
 filter; smoothing + HMM + hysteresis is triple lag. Hysteresis survives only
 in the event layer (§3.5).
 
-The same correction applies to calibration: windows sampled every 5 s during
+The same correction applies to calibration: signal samples sampled every 5 s during
 a 60 s dwell are ~1–2 effective samples, not 12 (at lag-1 autocorrelation
 ρ = 0.9, N_eff ≈ N(1−ρ)/(1+ρ) ≈ 0.6 for N = 12). **INFERENCE:** all
-sample-count thresholds ("≥8 windows ⇒ Bayes") and sigma estimates should
-be thought of in *sessions/spots*, not windows. Leave-one-session-out is the
-honest validation split (§4.6); random window splits will flatter every
+sample-count thresholds ("≥8 signal samples ⇒ Bayes") and sigma estimates should
+be thought of in *sessions/spots*, not signal samples. Leave-one-session-out is the
+honest validation split (§4.6); random signal sample splits will flatter every
 method.
 
 ### 2.5 Last-known + transition priors, dwell and time-of-day priors
@@ -617,7 +617,7 @@ door contact / light / TV / desk: event LRs, decaying with time since event
 2. **Asymmetry:** motion-present is decent positive evidence; motion-absent
    is weak negative evidence (still person, PIR blind spots). mmWave
    presence is stronger both ways but still not identity.
-3. **Decay:** an event's LR should relax to 1 over its relevance window
+3. **Decay:** an event's LR should relax to 1 over its relevance signal sample
    (motion: ~1–3 min; door: ~30 s), implemented as log-LR × exp(−age/tau),
    applied once per event — not re-applied every tick while a sensor stays
    "on" (that is the tempering bug again, §2.4). Edge-trigger on state
@@ -864,7 +864,7 @@ Per §2.2, concretely:
    calibration sessions, w_rs ∝ spot dwell share (or uniform; fit on
    hold-out). Rooms with one spot degenerate to current model.
 3. Detection rates Beta-smoothed; absent term capped at ±3 nats/proxy/
-   independent window; all-absent calibration windows retained (§0.2.3).
+   independent signal sample; all-absent calibration signal samples retained (§0.2.3).
 4. Sigma pooled: `sigma_rp` shrunk toward per-proxy pooled sigma; floor
    0.12 log10-ft initially (fit, §1.1); outlier mixture eps ≈ 0.03 uniform
    over the clipped range so one wild debounced value cannot veto a room.
@@ -910,13 +910,13 @@ marked ★:
 | Carry position | One consistent (note which) | Both pocket and hand, labelled ★ (fits sigma_b) |
 | Door state | As-found, noted | Open and closed for rooms with doors ★ |
 | Other people | Note if present | One session with household moving normally ★ |
-| Absent windows | Retained, never dropped ★ | Same; verify q_rp table looks sane per proxy |
+| Absent signal samples | Retained, never dropped ★ | Same; verify q_rp table looks sane per proxy |
 | Transit data | Discarded | ★ Labelled walks kept as a *separate* transition dataset (route + timestamps), never mixed into room fingerprints |
 | Outside | Hand-set q ≈ 0.02 | ★ 2 min just outside each entry + phone-off/left-behind episode, labelled |
-| Proxy health | Note proxy set online during session | ★ Session invalid if a proxy was offline; record health alongside windows |
+| Proxy health | Note proxy set online during session | ★ Session invalid if a proxy was offline; record health alongside signal samples |
 
 **INFERENCE on quantities:** the binding constraint is *sessions*, not
-windows (§2.4). 3 spots × 2 days = 6 sessions/room is a reasonable "good"
+signal samples (§2.4). 3 spots × 2 days = 6 sessions/room is a reasonable "good"
 target; at ~10 rooms that is roughly 1.5–2.5 hours of Pete's time total,
 splittable by floor. Rooms Pete rarely enters can stay at minimum viable —
 the credible set will honestly widen there, which is acceptable if
@@ -937,7 +937,7 @@ rooms automations care about.
 consumes this:**
 
 1. **Splits:** leave-one-session-out and leave-one-spot-out per room.
-   Never random-window splits (§2.4). Report per-room and overall.
+   Never random-signal sample splits (§2.4). Report per-room and overall.
 2. **Confusion matrix:** time-weighted (seconds in true room i reported as
    j, belief argmax and confirmed room separately) + event-based
    (confirmed transitions vs labelled crossings).
@@ -987,7 +987,7 @@ after gates pass; display can show belief from day one.
 | 1 | **Tablet backgrounding** (FACT: recurring) | Boundary proxy vanishes; without health signal, absence reads as "left living/kitchen" | Three-valued observation + any-device proxy health (§0.2.6, §2.1); tablet-offline ticks exclude it entirely; panel shows proxy health |
 | 2 | **Couch on living/kitchen boundary** (FACT) | Belief legitimately ~50/50; nearest-proxy flips to Kitchen | Spot mixture (couch is a spot), credible set "between", event-layer threshold+dwell (§3.5); automations for these rooms designed for `between` |
 | 3 | **Two kitchen proxies + tablet cluster** | Correlated evidence triple-counted → overconfident kitchen/living; far rooms starved of witnesses | Tempering (§2.4), common-mode offset (§2.2), pooled sigma; honest wide credible sets upstairs/basement |
-| 4 | **Basement big-antenna adapter hears through floors** (FACT, task brief) | Basement proxy heard from living room etc.; "heard by basement" ≠ "in basement"; its distance is weakly informative vertically | Fingerprint learns this (q and mu per room absorb it) — *provided* calibration includes basement-heard windows from other rooms, which it will; cap its absent/heard LR like any proxy; never use nearest-proxy logic |
+| 4 | **Basement big-antenna adapter hears through floors** (FACT, task brief) | Basement proxy heard from living room etc.; "heard by basement" ≠ "in basement"; its distance is weakly informative vertically | Fingerprint learns this (q and mu per room absorb it) — *provided* calibration includes basement-heard signal samples from other rooms, which it will; cap its absent/heard LR like any proxy; never use nearest-proxy logic |
 | 5 | **Attic proxy hears upstairs through ceiling** | Same vertical leakage, mirrored | Same as #4; bedroom vs attic-adjacent confusion shows in credible set |
 | 6 | **Phone left behind / charging / off** | Device location ≠ Pete location; belief confidently reports the charger's room | Outside/unseen state handles off/away; left-behind is indistinguishable from BLE alone — motion LRs (§2.7) and "no transitions + no motion for hours" can raise a `device_stationary` flag; automations should not equate device-room with Pete-room without that check |
 | 7 | **Other household members + dog** | Motion in rooms Pete is not in; bodies shadow BLE paths | Capped motion LRs (§2.7); sigma floor + outlier mixture absorb shadowing; calibration session with household active (§4.5) |
@@ -995,7 +995,7 @@ after gates pass; display can show belief from day one.
 | 9 | **Proxy moved / replaced / firmware change** | Fingerprint silently stale; confident wrong rooms | kNN-vs-Bayes disagreement alarm, unmodelled-transition count, 5-min spot-check protocol (§4.5); key proxies by scanner MAC, not name (FACT: stale names exist in registry) |
 | 10 | **Graph incomplete / room missing** | Pete transits a space not in the room list; belief forced into wrong rooms | Epsilon teleport + unmodelled-transition log (§3.3); add node, don't suppress harder |
 | 11 | **Doors closed vs open** | Attenuation step-change on paths through a doorway | Calibrate both states for doored rooms (§4.5); outlier mixture + tempering ride out single-door changes |
-| 12 | **2.4 GHz interference / microwave / WiFi load** | MAR loss bursts; detection rates dip house-wide | Miss floor + capped absent LR; house-wide simultaneous absence should raise P(outside)/unknown, not pick a far room — check: if all proxies' absence is simultaneous and abrupt, suspect pipeline, weight absent terms down for that window (INFERENCE) |
+| 12 | **2.4 GHz interference / microwave / WiFi load** | MAR loss bursts; detection rates dip house-wide | Miss floor + capped absent LR; house-wide simultaneous absence should raise P(outside)/unknown, not pick a far room — check: if all proxies' absence is simultaneous and abrupt, suspect pipeline, weight absent terms down for that signal sample (INFERENCE) |
 | 13 | **Feedback loops** | Time-of-day prior / learned transitions trained on own output entrench errors | Caps, shrinkage, hand-set v1, hold-out judgement (§2.5, §3.2) |
 | 14 | **HA restart / long silence** | Stale confident room resurrected | Persist belief with timestamp; diffuse by elapsed time on load (§4.1) |
 | 15 | **Debouncer step-gate rejects a real move** | Fast walk through a doorway held as pending step; distance lags | HMM transition prior + detection-set changes carry the move; hazard modulation if latency measured bad (§3.4); do not loosen debouncer for room ID |
@@ -1018,7 +1018,7 @@ after gates pass; display can show belief from day one.
 **Build order (INFERENCE):**
 
 1. Three-valued observation + proxy health; retain all-absent calibration
-   windows; fix `active_proxies` semantics so absent terms fire (§0.2).
+   signal samples; fix `active_proxies` semantics so absent terms fire (§0.2).
    *This alone* enables sparse narrowing in the current classifier.
 2. Spot-mixture fit + Beta-smoothed q + pooled sigma + outlier mixture +
    common-mode offset; tempering on likelihood only.

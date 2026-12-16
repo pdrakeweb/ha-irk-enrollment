@@ -745,6 +745,80 @@ def _spot_category(spot: str) -> str | None:
     return None
 
 
+def _room_quality(room_sessions, categories, last_calibrated_at):
+    """Calibration quality from measured data only.
+
+    Components (0-100): signal samples vs 18, spot coverage /3,
+    proxy coverage/diversity, signal stability (log-distance
+    spread), freshness. Classifier confidence/confusion is not
+    per-room until a walk test scores it, so it stays None and
+    its weight is redistributed, never fabricated.
+    """
+    samples = [w for s in room_sessions for w in (s.get("windows") or [])]
+    total = len(samples)
+    if not total:
+        return {"score": None, "grade": None, "components": {
+            "samples": 0, "spots": 0, "proxy_coverage": None,
+            "signal_stability": None, "freshness": None,
+            "classifier": None},
+            "proxies_heard": 0, "avg_proxies_per_sample": 0,
+            "hearing_rate_pct": None, "mean_log_stddev": None}
+    per_proxy: dict[str, list[float]] = {}
+    heard_counts = []
+    for sample in samples:
+        distances = sample.get("distances") or {}
+        heard = {k: v for k, v in distances.items()
+                 if isinstance(v, (int, float)) and v > 0}
+        heard_counts.append(len(heard))
+        for proxy, dist in heard.items():
+            per_proxy.setdefault(proxy, []).append(math.log(dist))
+    hearing_rate = sum(1 for c in heard_counts if c > 0) / total
+    diversity = min(1.0, len(per_proxy) / 4)
+    proxy_coverage = round(100 * (0.5 * hearing_rate + 0.5 * diversity))
+    stddevs = [statistics.pstdev(v) for v in per_proxy.values()
+               if len(v) >= 2]
+    mean_std = statistics.fmean(stddevs) if stddevs else None
+    stability = (round(100 * max(0.0, 1 - mean_std / 0.8))
+                 if mean_std is not None else None)
+    freshness = None
+    if last_calibrated_at:
+        try:
+            when = datetime.fromisoformat(
+                str(last_calibrated_at).replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            age_days = max(0.0, (datetime.now(timezone.utc) - when)
+                           .total_seconds() / 86400)
+            freshness = round(100 if age_days <= 30 else
+                              max(0.0, 100 * (180 - age_days) / 150))
+        except ValueError:
+            freshness = None
+    components = {
+        "samples": round(100 * min(1.0, total / 18)),
+        "spots": round(100 * sum(1 for c in categories.values()
+                                 if c > 0) / 3),
+        "proxy_coverage": proxy_coverage,
+        "signal_stability": stability,
+        "freshness": freshness,
+        "classifier": None,
+    }
+    weights = {"samples": 25, "spots": 25, "proxy_coverage": 20,
+               "signal_stability": 15, "freshness": 15}
+    available = {k: v for k, v in components.items()
+                 if k in weights and v is not None}
+    score = round(sum(available[k] * weights[k] for k in available)
+                  / sum(weights[k] for k in available))
+    grade = ("A" if score >= 85 else "B" if score >= 70 else
+             "C" if score >= 55 else "D" if score >= 40 else "F")
+    return {"score": score, "grade": grade, "components": components,
+            "proxies_heard": len(per_proxy),
+            "avg_proxies_per_sample": round(
+                sum(heard_counts) / total, 2),
+            "hearing_rate_pct": round(100 * hearing_rate),
+            "mean_log_stddev": (round(mean_std, 3)
+                                if mean_std is not None else None)}
+
+
 def readiness_summary(
     *,
     sessions: Iterable[Mapping],
@@ -797,6 +871,13 @@ def readiness_summary(
             "passes": sorted(passes.values(), key=lambda r: r["pass"].lower()),
             "spot_categories": categories,
             "missing_spots": [spot for spot, count in categories.items() if count == 0],
+            "last_calibrated_at": (last_calibrated := max(
+                (str(s.get("finished_at") or s.get("started_at") or "")
+                 for s in room_sessions),
+                default="",
+            ) or None),
+            "quality": _room_quality(
+                room_sessions, categories, last_calibrated),
         })
 
     edges = sorted({tuple(sorted(edge)) for edge in confirmed_edges})

@@ -26,7 +26,7 @@ concurrently; line-level facts may drift, structure is what matters.
 | Panel tabs: Device Locations (landing, calibration form embedded), Enrollments / History, New Enrollment (4-page wizard) | §3 keeps 3 top tabs, adds segmented views and a Calibration tab; calibration form outgrows Device Locations |
 | Panel styling uses HA theme variables (`--primary-background-color`, `--card-background-color`, …). No Refined Instrument Dark tokens in tree | Refined Instrument Dark is Pete's design of record from the tablet proxy (Dec 14, 2026), not yet in this panel. §3.1: extract exact tokens from the tablet app/mock-ups; do not invent hex values here |
 | `room_tracking.py`: shadow mode, 5 s tick, enables Bermuda per-proxy `distance_to_*` entities for Private BLE devices, debounces, classifies, calibration capture, `.storage` calibration store v1 | Ingestion choice already made in code; §4.1 ratifies it with guardrails and names two defects to fix before entities publish |
-| `room_classifier.py`: Bayes/kNN posterior, smoothing alpha 0.35, hysteresis margin 0.15 × 3 windows; `distance_debounce.py`: median+EMA+step gate, stale after 60 s | Event firing and sensor write policy build on hysteresis output, not raw posterior, §1.4/§2.1 |
+| `room_classifier.py`: Bayes/kNN posterior, smoothing alpha 0.35, hysteresis margin 0.15 × 3 signal samples; `distance_debounce.py`: median+EMA+step gate, stale after 60 s | Event firing and sensor write policy build on hysteresis output, not raw posterior, §1.4/§2.1 |
 | Calibration stored per `device_key` = Private BLE config entry id, room as a name string; export JSON contains the entry id | Rename/orphan risks, §4.4. Rooms must key on HA `area_id`, not name |
 | Enrollment labels join to Private BLE entries by creation order (records store no key/address) | Entity naming can attach the wrong person label after a delete/recreate. §1.3 requires a stored tracked-device registry before entities publish |
 | `docs/room-triangulation-design.md`: Bermuda authoritative, classifier shadow, entities were phase 3 with Pete approval; 5 proxies, 3 floors, Bermuda ~10 s cadence, distances noisy (15→131 ft in 20 s) | Publish gate in §0.1. Nothing in this document switches automations off Bermuda |
@@ -45,7 +45,7 @@ concurrently; line-level facts may drift, structure is what matters.
 | D8 | Map dot honesty | With only a room posterior, the dot sits at the room polygon centroid with an uncertainty radius. No fake precise position. §3.4 |
 
 Publish gate (all required before D1 entities are enabled for a device):
-calibration ≥ 8 windows/room for every room the device is expected in,
+calibration ≥ 8 signal samples/room for every room the device is expected in,
 labeled walk test with per-room accuracy reported, proxy-health view
 showing all expected proxies heard in the last hour, and Pete's
 explicit enable. Until then the classifier is panel-only shadow, as
@@ -78,7 +78,7 @@ Optional, later, off by default:
 | Entity | State | Notes |
 |---|---|---|
 | `binary_sensor.<room>_tracked_occupancy` per mapped room | `on` if ≥ 1 opted-in device publishes that room at confidence ≥ threshold (default 55 %) | `device_class: occupancy`, on the hub device (§1.3), disabled by default. Name must say "tracked-device" — a phone on the couch is not a person, and untracked people are invisible. Attributes: device labels currently counted, unrecorded |
-| `sensor.<device>_calibration_windows` | Total windows | Diagnostic, disabled. Panel already shows per-room counts; entity only if automations need a recalibration reminder trigger |
+| `sensor.<device>_calibration_windows` | Total signal samples | Diagnostic, disabled. Panel already shows per-room counts; entity only if automations need a recalibration reminder trigger |
 
 Not created: per-proxy distance sensors of our own (Bermuda already has
 `distance_to_*`; duplicating them doubles recorder load for the same
@@ -309,7 +309,7 @@ Firing rules:
   faster A→B→A sequence publishes the net state and one event with
   `reason: classifier`, rather than three events automations must
   debounce themselves. (Classifier dwell is already ~15 s at 3 × 5 s
-  windows; this is a floor, not the primary debounce.)
+  signal samples; this is a floor, not the primary debounce.)
 - Refit/recalibration that changes the current room fires `transition`
   with `reason: refit` — automations that only care about physical
   moves can condition on `reason == 'classifier'`.
@@ -335,9 +335,9 @@ room history of named people is sensitive even inside one HA instance.
 | Service | Admin | Target / fields | Response | Notes |
 |---|---|---|---|---|
 | `irk_enrollment.start_calibration` | yes | `device_id` (selector filtered to this integration), `room` (area selector), `spot` (text), `duration_seconds` (number, 10–180, default 60) | optional: `{session_id, ends_at}` | Same validation as websocket path; one capture at a time per device, error if busy |
-| `irk_enrollment.stop_calibration` | yes | `device_id` optional | none | Stops and *discards* partial capture; finishing early with ≥ 3 windows is a separate explicit `finish` flag, never implicit |
+| `irk_enrollment.stop_calibration` | yes | `device_id` optional | none | Stops and *discards* partial capture; finishing early with ≥ 3 signal samples is a separate explicit `finish` flag, never implicit |
 | `irk_enrollment.delete_calibration_session` | yes | `session_id` (text) | none | Panel is the primary UI; service exists for scripts/cleanup |
-| `irk_enrollment.refit_classifier` | yes | `device_id` optional (all devices if omitted — but required-target guidance says don't fall back silently [HA-ACTIONS]; make omission an explicit `all_devices: true` boolean) | optional: per-device `{rooms, windows, model}` | No physical effect; safe to call from automations after a proxy move is confirmed |
+| `irk_enrollment.refit_classifier` | yes | `device_id` optional (all devices if omitted — but required-target guidance says don't fall back silently [HA-ACTIONS]; make omission an explicit `all_devices: true` boolean) | optional: per-device `{rooms, signal samples, model}` | No physical effect; safe to call from automations after a proxy move is confirmed |
 | `irk_enrollment.import_map` | yes | `map_json` (multiline text), `dry_run` (bool, default true) | optional: validation summary `{floors, rooms, proxies, errors[]}` | HA services have no file upload; panel file-drop is primary, service is for scripts. Dry-run default prevents a paste error replacing a good map |
 | `irk_enrollment.export_map` | yes | — | only: `{map_json}` | Floorplan is sensitive; admin + response-only [HA-ACTIONS] |
 | `irk_enrollment.set_adjacency` | yes | `area_a`, `area_b` (area selectors), `adjacent` (bool), `edge_type` (`door`/`open`/`stairs`/`unknown`, optional) | none | Symmetric write; setting one pair never rewrites the graph |
@@ -533,7 +533,7 @@ devices with no classifier room group under "No room estimate", never
 
 Row expansion (tap/Enter): posterior top-3 bar chart, per-proxy table
 (raw last Bermuda distance vs debounced, accepted/rejected counts),
-calibration windows per room as mini bars against the 8-window Bayes
+calibration signal samples per room as mini bars against the 8-signal sample Bayes
 threshold, last 5 transitions (from stored transition log, §4.4), and
 actions: Calibrate, Publish/Unpublish entities, Proxy moved (§3.8).
 Disagreement rows are the interesting rows; a filter toggle "Only
@@ -583,14 +583,14 @@ disagreements" serves the shadow-mode comparison job directly.
 
 Replaces the single capture form currently embedded in Device
 Locations. Existing capture mechanics (device/room/spot/duration,
-5 s windows, export/import, session delete) carry over.
+5 s signal samples, export/import, session delete) carry over.
 
 | Step | Content | Gate to advance |
 |---|---|---|
-| 1 Device | Pick tracked device; shows current windows/room bars, model in use, publish state | Device heard in last 5 min, or explicit "continue anyway" |
-| 2 Plan | Room checklist from HA areas (map rooms first if imported): per room, 3 spots (center, far corner, occupied spot) with window counts and target 18/room; rooms can be excluded with reason | ≥ 1 room selected |
-| 3 Capture | Current room/spot, dwell countdown (60 s default), windows collected, proxies heard live with debounced distances, "Stay at the spot" state, Cancel. Auto-advances to next spot; transit time between spots is a separate "Move to <spot>" state with its own Start button so walking data is never labeled | Capture completes or is cancelled per spot |
-| 4 Review | Sessions added, windows accepted/rejected (empty-distance windows dropped, as today), per-room totals vs 8-window threshold, self-test: classify current observation and show posterior | — |
+| 1 Device | Pick tracked device; shows current signal samples/room bars, model in use, publish state | Device heard in last 5 min, or explicit "continue anyway" |
+| 2 Plan | Room checklist from HA areas (map rooms first if imported): per room, 3 spots (center, far corner, occupied spot) with signal sample counts and target 18/room; rooms can be excluded with reason | ≥ 1 room selected |
+| 3 Capture | Current room/spot, dwell countdown (60 s default), signal samples collected, proxies heard live with debounced distances, "Stay at the spot" state, Cancel. Auto-advances to next spot; transit time between spots is a separate "Move to <spot>" state with its own Start button so walking data is never labeled | Capture completes or is cancelled per spot |
+| 4 Review | Sessions added, signal samples accepted/rejected (empty-distance signal samples dropped, as today), per-room totals vs 8-signal sample threshold, self-test: classify current observation and show posterior | — |
 | 5 Done | Refit result, model now in use, link to Device Locations, publish-gate checklist state for this device | — |
 
 Spot-check mode (after proxy move, §3.8) is the same wizard with plan
@@ -698,7 +698,7 @@ fix before publishing entities):
    a missing proxy is always excluded from scoring and the
    classifier's miss term (not-heard as evidence) never fires live.
    Correct set: proxies heard from *any* tracked device or known
-   scanner state within the stale window. A proxy online but not
+   scanner state within the stale signal sample. A proxy online but not
    hearing this device is evidence; a proxy offline for everyone is
    excluded. This is the difference between the design doc's
    algorithm and the current live wiring.
