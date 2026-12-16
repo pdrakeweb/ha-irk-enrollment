@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.11.4 — 2026-12-16
+
+- Pass visibility and distance_available through the locations
+  payload cleaner so panel sighting labels use backend state.
+
 ## 0.11.3 — 2026-12-16
 
 - Device visibility semantics: per-device proxy chips now read

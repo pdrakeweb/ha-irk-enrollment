@@ -571,6 +571,13 @@ def _clean_proxy_health(value: object) -> list[dict]:
                 "state": item.get("state")
                 if item.get("state") in ("heard", "absent", "offline")
                 else None,
+                "visibility": item.get("visibility")
+                if item.get("visibility")
+                in ("heard", "not_heard", "no_recent_sighting")
+                else None,
+                "distance_available": bool(
+                    item.get("distance_available")
+                ),
                 "accepted": item.get("accepted")
                 if isinstance(item.get("accepted"), int)
                 else 0,
