@@ -59,6 +59,7 @@ from .const import (
 )
 from .core import (
     CaptureError,
+    apply_tracking_verification,
     ConsentRecord,
     Watchdog,
     derive_ceremony_state,
@@ -285,6 +286,16 @@ class EnrollmentManager:
             private_ble_loaded=loaded,
             tracker_home=tracker_home,
             bermuda_sensors_present=bermuda_present,
+            last_verification_evidence=(
+                self.records[-1].get("verification_evidence")
+                if self.records
+                else None
+            ),
+            last_verification_at=(
+                self.records[-1].get("verification_at")
+                if self.records
+                else None
+            ),
         )
 
     def enrollment_rows(self) -> list[dict]:
@@ -383,11 +394,28 @@ class EnrollmentManager:
                     "nearest_scanner": found.get("nearest_scanner"),
                     "tracker_state": found.get("tracker_state"),
                     "bermuda_present": bermuda_present,
+                    "verification": record.get("verification"),
+                    "verification_evidence": record.get(
+                        "verification_evidence"
+                    ),
+                    "verification_at": record.get("verification_at"),
                     "last_updated": last_updated,
                     "_loaded": str(entry.state) in ("loaded", "ConfigEntryState.LOADED"),
                 }
             )
         return devices
+
+    async def async_refresh_verification(self) -> None:
+        """Auto-verify enrollments from fresh tracking evidence.
+
+        Called on panel polls. Persists only when a record upgrades;
+        verified and mismatch results never change.
+        """
+        if apply_tracking_verification(
+            self.records, self._private_ble_devices()
+        ):
+            await self._async_save()
+            _LOGGER.info("Enrollment verified by tracking evidence")
 
     def locations_payload(self) -> dict:
         return {"locations": location_rows(self._private_ble_devices())}

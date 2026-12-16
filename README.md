@@ -150,9 +150,12 @@ terms.
 
 Panel Person and Device fields are searchable selectors: people come from Home Assistant `person.*` entities and devices from mobile-app/Bluetooth device-registry entries, shown by display name only. Typing a label manually always works for a person or device that does not exist in Home Assistant yet.
 
-## Panel wizard and locations
+## Panel tabs, wizard, and locations
 
-The admin panel runs enrollment as a four-page wizard that advances
+The admin panel has three top tabs: **Device Locations** (the landing
+tab), **Enrollments / History**, and **New Enrollment**.
+
+The New Enrollment tab runs enrollment as a four-page wizard that advances
 automatically: **1 Select** (person/device pickers, profile suggested
 from the device), **2 Confirm authorization** (owner consent, Start
 disabled until checked), **3 Start and pair** (waiting-for-station on
@@ -161,7 +164,24 @@ instructions, and timeout countdown), **4 Verify connection**
 (verified vs paired-unverified in plain words, Private BLE entry,
 tracker, and Bermuda sensor checks; failures get a retry page).
 
-The **Device locations** section lists every IRK device grouped by
+The **Device Locations** tab lists every IRK device grouped by
 Bermuda area, with floor, distance, nearest scanner, tracker state,
-and last update. Devices Bermuda has not picked up yet show under
-"Awaiting Bermuda".
+verification, and last update. Devices Bermuda has not picked up yet
+show under "Awaiting Bermuda". The **Enrollments / History** tab
+lists consent records with outcome and verification state.
+
+## Verification
+
+Verification is the capture station's check during pairing: does the
+captured IRK resolve the Bluetooth address the device connected from?
+Android phones often connect from their identity address instead of a
+rotating one, so the check is inconclusive and the result is paired,
+unverified. That is a verification gap, not a failure.
+
+Live tracking is stronger evidence. When the Private BLE tracker
+reads home or Bermuda places the device in a room, with a recent
+update, the IRK is resolving the device's rotating advertisements and
+the enrollment is marked **verified by tracking** automatically, with
+the evidence type and timestamp recorded. Verified and mismatch
+results never change. To re-verify manually, forget the pairing on
+the device and run the ceremony again.

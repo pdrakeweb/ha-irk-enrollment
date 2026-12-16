@@ -14,6 +14,27 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 VERIFICATIONS = ("verified", "unverified", "mismatch")
+# Record-level verification states. "verified_by_tracking" is set after
+# enrollment when live tracking proves the IRK resolves; it is never a
+# station capture result, so it stays out of VERIFICATIONS above.
+RECORD_VERIFICATIONS = VERIFICATIONS + ("verified_by_tracking",)
+VERIFICATION_EVIDENCE = ("tracker_home", "bermuda")
+# Tracking evidence must be this fresh to auto-verify an enrollment.
+TRACKING_EVIDENCE_MAX_AGE_SECONDS = 30 * 60
+
+VERIFICATION_HELP = (
+    "Verification is the capture station's check during pairing: does "
+    "the captured IRK resolve the Bluetooth address the device "
+    "connected from? Android phones often connect from their identity "
+    "address instead of a rotating one, so the check is inconclusive "
+    "and the result is paired, unverified. That is a verification gap, "
+    "not a failure. Live tracking is stronger evidence: if the "
+    "Private BLE tracker reads home or Bermuda places the device in a "
+    "room, the IRK is resolving the device's rotating advertisements, "
+    "and the enrollment is marked verified by tracking automatically. "
+    "To re-verify manually, forget the pairing on the device and run "
+    "the ceremony again."
+)
 PROFILES = ("Heart Sensor", "Keyboard")
 
 _MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}$")
@@ -139,6 +160,8 @@ class ConsentRecord:
     outcome: str = "pending"
     finished_at: str | None = None
     verification: str | None = None
+    verification_evidence: str | None = None
+    verification_at: str | None = None
     scope: str = CONSENT_SCOPE
 
     @classmethod
@@ -170,6 +193,8 @@ class ConsentRecord:
             "finished_at": self.finished_at,
             "outcome": self.outcome,
             "verification": self.verification,
+            "verification_evidence": self.verification_evidence,
+            "verification_at": self.verification_at,
             "scope": self.scope,
         }
 
@@ -267,6 +292,8 @@ def status_payload(
     private_ble_loaded: bool = False,
     tracker_home: bool | None = None,
     bermuda_sensors_present: bool = False,
+    last_verification_evidence: str | None = None,
+    last_verification_at: str | None = None,
 ) -> dict:
     """Shape the panel status response. Labels and states only."""
     return {
@@ -290,8 +317,17 @@ def status_payload(
         ),
         "advertised_name": advertised_name(pending_profile or profile),
         "last_verification": (
-            last_verification if last_verification in VERIFICATIONS else None
+            last_verification
+            if last_verification in RECORD_VERIFICATIONS
+            else None
         ),
+        "last_verification_evidence": (
+            last_verification_evidence
+            if last_verification_evidence in VERIFICATION_EVIDENCE
+            else None
+        ),
+        "last_verification_at": last_verification_at,
+        "verification_help": VERIFICATION_HELP,
         "last_person": last_person,
         "last_device": last_device,
         "last_finished_at": last_finished_at,
@@ -328,7 +364,18 @@ def enrollment_rows(records: object) -> list[dict]:
                 "outcome": str(record.get("outcome", "")),
                 "verification": (
                     record.get("verification")
-                    if record.get("verification") in VERIFICATIONS
+                    if record.get("verification") in RECORD_VERIFICATIONS
+                    else None
+                ),
+                "verification_evidence": (
+                    record.get("verification_evidence")
+                    if record.get("verification_evidence")
+                    in VERIFICATION_EVIDENCE
+                    else None
+                ),
+                "verification_at": (
+                    record.get("verification_at")
+                    if isinstance(record.get("verification_at"), str)
                     else None
                 ),
             }
@@ -409,6 +456,10 @@ def verification_label(verification: str | None) -> str:
         "below is evidence the key is valid.",
         "mismatch": "Mismatch: the captured key did not verify against "
         "the connecting address. Forget the pairing and capture again.",
+        "verified_by_tracking": "Verified by tracking: live tracking "
+        "proves the IRK resolves this device's rotating advertisements. "
+        "That is stronger evidence than the station check during "
+        "pairing.",
     }.get(verification or "", "Verification result not recorded.")
 
 
@@ -462,6 +513,22 @@ def location_rows(devices: object) -> list[dict]:
                     else None
                 ),
                 "bermuda_present": bool(device.get("bermuda_present")),
+                "verification": (
+                    device.get("verification")
+                    if device.get("verification") in RECORD_VERIFICATIONS
+                    else None
+                ),
+                "verification_evidence": (
+                    device.get("verification_evidence")
+                    if device.get("verification_evidence")
+                    in VERIFICATION_EVIDENCE
+                    else None
+                ),
+                "verification_at": (
+                    device.get("verification_at")
+                    if isinstance(device.get("verification_at"), str)
+                    else None
+                ),
                 "last_updated": (
                     device.get("last_updated")
                     if isinstance(device.get("last_updated"), str)
@@ -478,3 +545,72 @@ def location_rows(devices: object) -> list[dict]:
         )
     )
     return rows
+
+
+def _parse_timestamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def tracking_evidence(device: dict, now: datetime) -> str | None:
+    """Evidence type proving an IRK resolves, or None.
+
+    Bermuda room placement is the strongest signal; a home Private BLE
+    tracker also proves resolution. Either must have updated recently,
+    so a stale state cannot verify an enrollment.
+    """
+    updated = _parse_timestamp(device.get("last_updated"))
+    if updated is None:
+        return None
+    age = (now - updated).total_seconds()
+    if age < -60 or age > TRACKING_EVIDENCE_MAX_AGE_SECONDS:
+        return None
+    if device.get("bermuda_present") and device.get("area"):
+        return "bermuda"
+    if device.get("tracker_state") == "home":
+        return "tracker_home"
+    return None
+
+
+def apply_tracking_verification(
+    records: list, devices: list, now: datetime | None = None
+) -> int:
+    """Mark unverified enrollments verified by tracking, in place.
+
+    Records and devices match by enrollment order, the same join the
+    locations view uses (records store no key or address to match on).
+    Only enrolled records with no station verification upgrade;
+    verified and mismatch results never change. Returns the number of
+    records changed. Stores evidence type and timestamp only.
+    """
+    if now is None:
+        now = datetime.now(timezone.utc)
+    enrolled = [
+        r
+        for r in records
+        if isinstance(r, dict)
+        and str(r.get("outcome", "")).startswith(
+            ("enrolled", "private_ble_abort_already_configured")
+        )
+    ]
+    changed = 0
+    for record, device in zip(enrolled, devices):
+        if record.get("verification") not in (None, "unverified"):
+            continue
+        if not isinstance(device, dict):
+            continue
+        evidence = tracking_evidence(device, now)
+        if evidence is None:
+            continue
+        record["verification"] = "verified_by_tracking"
+        record["verification_evidence"] = evidence
+        record["verification_at"] = now.isoformat()
+        changed += 1
+    return changed

@@ -240,7 +240,7 @@ class WizardLogicTest(unittest.TestCase):
               ).read_text()
         for marker in ('id="page-1"', 'id="page-2"', 'id="page-3"',
                        'id="page-4"', "Confirm authorization",
-                       "Verify connection", "Device locations",
+                       "Verify connection", "Device Locations",
                        "irk_enrollment/locations", "_autoAdvance",
                        "Awaiting Bermuda"):
             self.assertIn(marker, js)
@@ -272,3 +272,92 @@ class LocationRowsTest(unittest.TestCase):
 
     def test_non_list(self):
         self.assertEqual(location_rows(None), [])
+
+
+class AutoVerifyTest(unittest.TestCase):
+    def _now(self):
+        from datetime import datetime, timezone
+        return datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+
+    def test_bermuda_evidence_upgrades_unverified(self):
+        from core import apply_tracking_verification
+        records = [{"outcome": "enrolled", "verification": "unverified"}]
+        devices = [{"bermuda_present": True, "area": "Living Room",
+                    "tracker_state": "home",
+                    "last_updated": "2026-01-01T11:59:00+00:00"}]
+        self.assertEqual(
+            apply_tracking_verification(records, devices, self._now()), 1)
+        self.assertEqual(records[0]["verification"], "verified_by_tracking")
+        self.assertEqual(records[0]["verification_evidence"], "bermuda")
+        self.assertIn("2026-01-01", records[0]["verification_at"])
+
+    def test_tracker_home_evidence_and_stale_rejected(self):
+        from core import apply_tracking_verification
+        records = [{"outcome": "enrolled", "verification": None}]
+        stale = [{"bermuda_present": False, "area": None,
+                  "tracker_state": "home",
+                  "last_updated": "2026-01-01T10:00:00+00:00"}]
+        self.assertEqual(
+            apply_tracking_verification(records, stale, self._now()), 0)
+        fresh = [dict(stale[0],
+                      last_updated="2026-01-01T11:58:00+00:00")]
+        self.assertEqual(
+            apply_tracking_verification(records, fresh, self._now()), 1)
+        self.assertEqual(
+            records[0]["verification_evidence"], "tracker_home")
+
+    def test_never_downgrades_or_touches_failures(self):
+        from core import apply_tracking_verification
+        device = {"bermuda_present": True, "area": "Kitchen",
+                  "tracker_state": "home",
+                  "last_updated": "2026-01-01T11:59:30+00:00"}
+        for record in (
+            {"outcome": "enrolled", "verification": "verified"},
+            {"outcome": "enrolled", "verification": "verified_by_tracking"},
+            {"outcome": "mismatch_recapture", "verification": "mismatch"},
+            {"outcome": "stopped", "verification": None},
+        ):
+            before = dict(record)
+            self.assertEqual(
+                apply_tracking_verification([record], [device],
+                                            self._now()), 0)
+            self.assertEqual(record, before)
+
+    def test_rows_and_label_carry_verified_by_tracking(self):
+        rows = enrollment_rows([{
+            "person_label": "A", "device_label": "Phone",
+            "profile": "Keyboard", "outcome": "enrolled",
+            "verification": "verified_by_tracking",
+            "verification_evidence": "bermuda",
+            "verification_at": "2026-01-01T12:00:00+00:00",
+            "irk": FAKE_IRK_HEX,
+        }])
+        self.assertEqual(rows[0]["verification"], "verified_by_tracking")
+        self.assertEqual(rows[0]["verification_evidence"], "bermuda")
+        self.assertNotIn(FAKE_IRK_HEX, str(rows))
+        locs = location_rows([{
+            "person_label": "A", "device_label": "Phone",
+            "area": "Living Room", "bermuda_present": True,
+            "verification": "verified_by_tracking",
+            "verification_evidence": "bermuda",
+        }])
+        self.assertEqual(locs[0]["verification"], "verified_by_tracking")
+        self.assertIn("Verified by tracking",
+                      verification_label("verified_by_tracking"))
+        from core import VERIFICATION_HELP
+        self.assertIn("identity", VERIFICATION_HELP)
+        self.assertIn("forget the pairing", VERIFICATION_HELP)
+
+
+class PanelTabsTest(unittest.TestCase):
+    def test_tabs_present_locations_default_keyboard(self):
+        js = (pathlib.Path(__file__).resolve().parent.parent
+              / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
+              ).read_text()
+        for marker in ('role="tablist"', 'data-tab="locations"',
+                       'data-tab="enrollments"', 'data-tab="wizard"',
+                       "Device Locations", "Enrollments / History",
+                       "New Enrollment", 'this._tab = "locations"',
+                       "ArrowRight", "ArrowLeft", "aria-selected",
+                       "Verified by tracking", "verification-help"):
+            self.assertIn(marker, js)

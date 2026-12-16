@@ -53,6 +53,7 @@ async def ws_status(
     if manager is None:
         connection.send_error(msg["id"], "not_set_up", "IRK Enrollment is not set up")
         return
+    await manager.async_refresh_verification()
     connection.send_result(msg["id"], manager.status_payload())
 
 
@@ -113,6 +114,7 @@ async def ws_enrollments(
     if manager is None:
         connection.send_error(msg["id"], "not_set_up", "IRK Enrollment is not set up")
         return
+    await manager.async_refresh_verification()
     connection.send_result(msg["id"], {"enrollments": manager.enrollment_rows()})
 
 
@@ -128,4 +130,5 @@ async def ws_locations(
     if manager is None:
         connection.send_error(msg["id"], "not_set_up", "IRK Enrollment is not set up")
         return
+    await manager.async_refresh_verification()
     connection.send_result(msg["id"], manager.locations_payload())

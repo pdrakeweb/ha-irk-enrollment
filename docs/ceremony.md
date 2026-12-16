@@ -30,7 +30,15 @@ stores this record without the key and without the device address.
    advances automatically; **4 Verify connection** reports verified
    vs paired-unverified, Private BLE entry, tracker, and Bermuda
    sensors, with a retry page on failure. The panel's **Device
-   locations** section shows every IRK device grouped by room.
+   Locations** tab (the landing tab) shows every IRK device grouped
+   by room; **Enrollments / History** lists past ceremonies.
+   Verification is the station's pairing-time check that the IRK
+   resolves the connecting address. Android phones often connect
+   from their identity address, making it inconclusive: paired,
+   unverified is a gap, not a failure. Once the tracker reads home
+   or Bermuda places the device, the enrollment is marked verified
+   by tracking automatically. Manual re-verify: forget the pairing
+   and run the ceremony again.
    - Heart Sensor: Apple devices, Android watches. Advertises
      `IRK Capture`.
    - Keyboard: Android phones. Advertises `Logitech K380`.

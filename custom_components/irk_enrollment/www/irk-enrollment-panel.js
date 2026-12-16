@@ -24,6 +24,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._pickerSignature = "";
     this._deviceLabels = [];
     this._step = 1;
+    this._tab = "locations";
     this._seenOutcomeKey = null;
     this._profileTouched = false;
   }
@@ -123,7 +124,10 @@ class IrkEnrollmentPanel extends HTMLElement {
     const s = this._status || {};
     const active = s.ceremony_state && s.ceremony_state !== "idle";
     if (active) {
-      if (this._step < 3) this._step = 3;
+      if (this._step < 3) {
+        this._step = 3;
+        this._tab = "wizard";
+      }
       return;
     }
     const key = s.last_outcome
@@ -190,6 +194,21 @@ class IrkEnrollmentPanel extends HTMLElement {
       .replace(/"/g, "&quot;");
   }
 
+  _verificationLabel(verification, evidence) {
+    return {
+      verified: "Verified",
+      verified_by_tracking:
+        "Verified by tracking" +
+        (evidence === "bermuda"
+          ? " (Bermuda)"
+          : evidence === "tracker_home"
+            ? " (tracker home)"
+            : ""),
+      unverified: "Paired, unverified",
+      mismatch: "Mismatch",
+    }[verification] || "-";
+  }
+
   _stateLabel(state) {
     return {
       idle: "Idle",
@@ -244,9 +263,29 @@ class IrkEnrollmentPanel extends HTMLElement {
         .steps span.current { background: var(--primary-color);
           color: var(--text-primary-color, #fff); border-color: transparent; }
         .big { font-size: 18px; font-weight: 600; }
+        .tabs { display: flex; gap: 4px; flex-wrap: wrap;
+          border-bottom: 1px solid var(--divider-color);
+          margin: 0 0 12px; }
+        .tabs button { margin: 0; border-radius: 8px 8px 0 0;
+          background: transparent; color: var(--secondary-text-color);
+          border: 1px solid transparent; border-bottom: 0; }
+        .tabs button[aria-selected="true"] {
+          color: var(--primary-text-color);
+          background: var(--secondary-background-color);
+          border-color: var(--divider-color); }
+        .tabs button:focus-visible { outline: 2px solid var(--primary-color);
+          outline-offset: -2px; }
       </style>
       <div class="card">
         <h1>IRK Enrollment</h1>
+        <div class="tabs" role="tablist" aria-label="IRK Enrollment">
+          <button role="tab" id="tab-btn-locations" data-tab="locations"
+            aria-controls="tab-locations" aria-selected="true">Device Locations</button>
+          <button role="tab" id="tab-btn-enrollments" data-tab="enrollments"
+            aria-controls="tab-enrollments" aria-selected="false" tabindex="-1">Enrollments / History</button>
+          <button role="tab" id="tab-btn-wizard" data-tab="wizard"
+            aria-controls="tab-wizard" aria-selected="false" tabindex="-1">New Enrollment</button>
+        </div>
         <table>
           <tr><th>Status</th><td id="st-state">-</td>
               <th>Station</th><td id="st-station">-</td></tr>
@@ -257,12 +296,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         </table>
         <div class="error" id="error" hidden></div>
       </div>
-      <div class="card">
-        <h2>Device locations</h2>
+      <div class="card" role="tabpanel" id="tab-locations"
+        aria-labelledby="tab-btn-locations">
+        <h2>Device Locations</h2>
+        <p class="hint" id="verification-help-locations"></p>
         <div id="locations"><p class="hint">Loading locations.</p></div>
       </div>
-      <div class="card">
-        <h2>Capture and load an IRK</h2>
+      <div class="card" role="tabpanel" id="tab-wizard"
+        aria-labelledby="tab-btn-wizard" hidden>
+        <h2>New Enrollment</h2>
         <div class="steps" id="steps">
           <span data-step="1">1 Select</span>
           <span data-step="2">2 Confirm authorization</span>
@@ -328,14 +370,43 @@ class IrkEnrollmentPanel extends HTMLElement {
             <tr><th>Bermuda sensors</th><td id="verify-bermuda">-</td></tr>
           </table>
           <p class="hint" id="verify-guidance"></p>
+          <p class="hint" id="verification-help"></p>
           <button class="secondary" id="retry">Capture again</button>
           <button class="primary" id="done">Done</button>
         </div>
       </div>
-      <div class="card">
-        <h2>Enrollments</h2>
+      <div class="card" role="tabpanel" id="tab-enrollments"
+        aria-labelledby="tab-btn-enrollments" hidden>
+        <h2>Enrollments / History</h2>
         <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
       </div>`;
+    const tabButtons = [...root.querySelectorAll(".tabs button")];
+    const selectTab = (tab, focus) => {
+      this._tab = tab;
+      this._update();
+      if (focus) {
+        const btn = root.getElementById(`tab-btn-${tab}`);
+        if (btn) btn.focus();
+      }
+    };
+    tabButtons.forEach((btn, index) => {
+      btn.addEventListener("click", () => selectTab(btn.dataset.tab, false));
+      btn.addEventListener("keydown", (event) => {
+        let next = null;
+        if (event.key === "ArrowRight")
+          next = tabButtons[(index + 1) % tabButtons.length];
+        else if (event.key === "ArrowLeft")
+          next = tabButtons[
+            (index - 1 + tabButtons.length) % tabButtons.length
+          ];
+        else if (event.key === "Home") next = tabButtons[0];
+        else if (event.key === "End") next = tabButtons[tabButtons.length - 1];
+        if (next) {
+          event.preventDefault();
+          selectTab(next.dataset.tab, true);
+        }
+      });
+    });
     const onFormInput = () => {
       const device = root.getElementById("device").value;
       if (!this._profileTouched) {
@@ -367,6 +438,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     });
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
+      this._tab = "locations";
       root.getElementById("consent").checked = false;
       this._update();
     });
@@ -375,8 +447,8 @@ class IrkEnrollmentPanel extends HTMLElement {
 
   _locationsHtml() {
     if (!this._locations.length) {
-      return '<p class="hint">No IRK devices yet. Enroll a device below ' +
-        "and its room location will appear here.</p>";
+      return '<p class="hint">No IRK devices yet. Enroll a device in ' +
+        "the New Enrollment tab and its room location will appear here.</p>";
     }
     const groups = new Map();
     for (const loc of this._locations) {
@@ -403,12 +475,14 @@ class IrkEnrollmentPanel extends HTMLElement {
             <td>${this._esc(dist)}</td>
             <td>${this._esc(loc.nearest_scanner || "-")}</td>
             <td>${this._esc(loc.tracker_state || "-")}</td>
+            <td>${this._esc(this._verificationLabel(loc.verification, loc.verification_evidence))}</td>
             <td>${this._esc(updated)}</td></tr>`;
         })
         .join("");
       html += `<h3>${this._esc(area)}</h3>
         <table><tr><th>Device</th><th>Floor</th><th>Distance</th>
-        <th>Nearest scanner</th><th>Tracker</th><th>Updated</th></tr>${rows}</table>`;
+        <th>Nearest scanner</th><th>Tracker</th><th>Verification</th>
+        <th>Updated</th></tr>${rows}</table>`;
     }
     return html;
   }
@@ -465,6 +539,18 @@ class IrkEnrollmentPanel extends HTMLElement {
       errorEl.hidden = !this._error;
       if (this._error) errorEl.textContent = this._error;
     }
+    // Tabs: toggle visibility only; selected tab survives polls.
+    for (const tab of ["locations", "enrollments", "wizard"]) {
+      const panel = root.getElementById(`tab-${tab}`);
+      if (panel) panel.hidden = tab !== this._tab;
+      const btn = root.getElementById(`tab-btn-${tab}`);
+      if (btn) {
+        btn.setAttribute("aria-selected", String(tab === this._tab));
+        btn.tabIndex = tab === this._tab ? 0 : -1;
+      }
+    }
+    setText("verification-help", s.verification_help || "");
+    setText("verification-help-locations", s.verification_help || "");
     // Wizard pages + step indicator.
     for (let page = 1; page <= 4; page++) {
       const el = root.getElementById(`page-${page}`);
@@ -558,10 +644,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         verified:
           "Verified: the station confirmed the key resolves the " +
           "connecting address.",
+        verified_by_tracking:
+          "Verified by tracking: live tracking proves the IRK " +
+          "resolves this device's rotating advertisements. Stronger " +
+          "evidence than the station check during pairing.",
         unverified:
           "Paired, unverified: the station could not confirm during " +
-          "pairing. Not a failure; a home tracker is evidence the " +
-          "key is valid.",
+          "pairing. Not a failure. This clears automatically once " +
+          "the tracker reads home or Bermuda places the device, or " +
+          "forget the pairing and run the ceremony again.",
         mismatch:
           "Mismatch: forget the pairing on the device and capture again.",
       }[s.last_verification] || s.last_verification || "-"
@@ -588,8 +679,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? "Check station power and Wi-Fi, forget any partial pairing " +
             "on the device, then capture again."
         : s.bermuda_sensors_present
-          ? "Bermuda is tracking this device; see Device locations " +
-              "above. Forget the pairing on the device."
+          ? "Bermuda is tracking this device; see the Device " +
+              "Locations tab. Forget the pairing on the device."
           : "Bermuda area/distance sensors may take a few minutes to " +
               "appear. If they do not, select the device in Bermuda " +
               "Configure. Forget the pairing on the device."
@@ -608,7 +699,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           <td>${this._esc(r.profile || "-")}</td>
           <td>${this._esc((r.finished_at || r.started_at || "").slice(0, 10))}</td>
           <td>${this._esc(r.outcome)}</td>
-          <td>${this._esc(r.verification || "-")}</td>
+          <td>${this._esc(this._verificationLabel(r.verification, r.verification_evidence))}</td>
         </tr>`
       )
       .join("");
