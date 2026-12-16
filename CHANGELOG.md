@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.7 — 2026-12-16
+
+- Device-type RSSI adjustment profiles in Setup Wizard > Proxy
+  locations: reusable profiles (ATOM proxy preset, +34 dB) with
+  per-proxy profile assignment and override. Saving writes each
+  managed proxy's effective offset to Bermuda's per-scanner
+  `rssi_offsets`; unmanaged scanners (attic/global calibration)
+  are untouched. Locating payload reports adjustment, effective
+  offset, and current Bermuda offset per proxy.
+
 ## 0.11.6 — 2026-12-16
 
 - Setup Wizard proxy locations collapse stale Bermuda scanner

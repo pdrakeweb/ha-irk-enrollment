@@ -20,7 +20,19 @@ Stored shape (schema version 1, HA ``.storage`` via the manager)::
                           "mode": "room"|"intersection",
                           "room_ids": [area_id] or [area_id, area_id],
                           "x": float|null, "y": ..., "z": ...}],
+     "proxy_adjustment_profiles": [{"id": slug, "name": str,
+                                    "rssi_offset_db": float}],
+     "proxy_adjustments": [{"proxy_id": opaque ref,
+                            "profile_id": slug|null,
+                            "rssi_offset_override_db": float|null}],
      "updated_at": iso8601 | null}
+
+Adjustment profiles are device-type RSSI offsets (Pete Dec 16,
+2026: one ATOM profile reused by future ATOM proxies). A proxy's
+effective offset is its override when set, else its profile's
+offset, else 0. The manager writes effective offsets through to
+Bermuda's per-scanner ``rssi_offsets`` on save; attic/global
+calibration is never touched by a profile.
 
 Semantics:
 
@@ -89,6 +101,9 @@ PROXY_MODES = ("room", "intersection")
 MAX_AREAS = 200
 MAX_EDGES = 2000
 MAX_PROXIES = 100
+MAX_PROFILES = 50
+OFFSET_MIN_DB = -60.0
+OFFSET_MAX_DB = 60.0
 _MAX_COORD = 10000.0
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 
@@ -110,9 +125,24 @@ def empty_config() -> dict:
         "selected_area_ids": [],
         "adjacency": [],
         "proxy_locations": [],
+        "proxy_adjustment_profiles": [],
+        "proxy_adjustments": [],
         "geometry_priors": validate_geometry_settings(None),
         "updated_at": None,
     }
+
+
+def _offset_db(value: Any, field: str) -> float | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{field} must be a number or null")
+    number = float(value)
+    if not math.isfinite(number) or not OFFSET_MIN_DB <= number <= OFFSET_MAX_DB:
+        raise ValueError(
+            f"{field} must be {OFFSET_MIN_DB:g} to {OFFSET_MAX_DB:g} dB"
+        )
+    return round(number, 2)
 
 
 def _check_id(value: Any, field: str) -> str:
@@ -247,6 +277,53 @@ def validate_locating_config(
             "z": _coord(raw.get("z"), "proxy location z"),
         }
 
+    profiles_in = data.get("proxy_adjustment_profiles") or []
+    if not isinstance(profiles_in, list) or len(profiles_in) > MAX_PROFILES:
+        raise ValueError("proxy_adjustment_profiles must be a list")
+    profiles: dict[str, dict] = {}
+    for raw in profiles_in:
+        if not isinstance(raw, Mapping):
+            raise ValueError("adjustment profile must be a mapping")
+        profile_id = _check_id(raw.get("id"), "profile.id")
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            raise ValueError("profile.name is required")
+        offset = _offset_db(raw.get("rssi_offset_db"), "profile.rssi_offset_db")
+        if offset is None:
+            raise ValueError("profile.rssi_offset_db is required")
+        profiles[profile_id] = {
+            "id": profile_id,
+            "name": name.strip(),
+            "rssi_offset_db": offset,
+        }
+
+    adjustments_in = data.get("proxy_adjustments") or []
+    if not isinstance(adjustments_in, list) or len(adjustments_in) > MAX_PROXIES:
+        raise ValueError("proxy_adjustments must be a list")
+    adjustments: dict[str, dict] = {}
+    for raw in adjustments_in:
+        if not isinstance(raw, Mapping):
+            raise ValueError("proxy adjustment must be a mapping")
+        pid = _check_id(raw.get("proxy_id"), "proxy_adjustments.proxy_id")
+        if known_proxies is not None and pid not in known_proxies:
+            raise ValueError(f"unknown proxy id: {pid}")
+        profile_id = raw.get("profile_id")
+        if profile_id is not None:
+            profile_id = _check_id(profile_id, "proxy_adjustments.profile_id")
+            if profile_id not in profiles:
+                raise ValueError(f"unknown adjustment profile: {profile_id}")
+        override = _offset_db(
+            raw.get("rssi_offset_override_db"),
+            "proxy_adjustments.rssi_offset_override_db",
+        )
+        if profile_id is None and override is None:
+            continue  # no adjustment: drop rather than store a no-op
+        adjustments[pid] = {
+            "proxy_id": pid,
+            "profile_id": profile_id,
+            "rssi_offset_override_db": override,
+        }
+
     geometry_priors = validate_geometry_settings(data.get("geometry_priors"))
     updated_at = data.get("updated_at")
     if updated_at is not None and not isinstance(updated_at, str):
@@ -257,6 +334,12 @@ def validate_locating_config(
         "adjacency": adjacency,
         "proxy_locations": sorted(
             proxy_locations.values(), key=lambda p: p["proxy_id"]
+        ),
+        "proxy_adjustment_profiles": sorted(
+            profiles.values(), key=lambda p: p["id"]
+        ),
+        "proxy_adjustments": sorted(
+            adjustments.values(), key=lambda p: p["proxy_id"]
         ),
         "geometry_priors": geometry_priors,
         "updated_at": updated_at,
@@ -297,6 +380,28 @@ def proxy_location_for(config: Mapping, pid: str) -> dict | None:
         if location["proxy_id"] == pid:
             return dict(location)
     return None
+
+
+def proxy_adjustment_for(config: Mapping, pid: str) -> dict | None:
+    for adjustment in config.get("proxy_adjustments", []):
+        if adjustment["proxy_id"] == pid:
+            return dict(adjustment)
+    return None
+
+
+def effective_proxy_offset_db(config: Mapping, pid: str) -> float:
+    """Override wins, then device-type profile, else 0 dB."""
+    adjustment = proxy_adjustment_for(config, pid)
+    if adjustment is None:
+        return 0.0
+    override = adjustment.get("rssi_offset_override_db")
+    if override is not None:
+        return float(override)
+    profile_id = adjustment.get("profile_id")
+    for profile in config.get("proxy_adjustment_profiles", []):
+        if profile["id"] == profile_id:
+            return float(profile["rssi_offset_db"])
+    return 0.0
 
 
 def set_adjacency_edge(

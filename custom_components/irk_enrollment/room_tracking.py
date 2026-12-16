@@ -92,9 +92,11 @@ from .locating_config import (
     config_to_house_map,
     confirmed_edges,
     device_ref,
+    effective_proxy_offset_db,
     empty_config,
     house_map_to_config,
     merge_config_into_map,
+    proxy_adjustment_for,
     proxy_location_for,
     proxy_ref,
     set_adjacency_edge,
@@ -1486,6 +1488,11 @@ class RoomTracker:
                         "heartbeat_age_s"
                     ),
                     "location": location_by_ref.get(ref),
+                    "adjustment": proxy_adjustment_for(self.locating, ref),
+                    "effective_offset_db": effective_proxy_offset_db(
+                        self.locating, ref
+                    ),
+                    "bermuda_offset_db": self._bermuda_offsets().get(pid),
                 }
                 for ref, pid in sorted(
                     canonical.items(),
@@ -1503,6 +1510,53 @@ class RoomTracker:
             "shadow": True,
         }
 
+    def _bermuda_offsets(self) -> dict[str, float]:
+        """Current Bermuda per-scanner RSSI offsets by scanner MAC."""
+        for entry in self.hass.config_entries.async_entries("bermuda"):
+            offsets = entry.options.get("rssi_offsets") or {}
+            return {
+                str(mac).lower(): float(value)
+                for mac, value in offsets.items()
+                if isinstance(value, (int, float))
+            }
+        return {}
+
+    def _apply_bermuda_offsets(self, config: dict) -> None:
+        """Write effective profile/override offsets to Bermuda.
+
+        Only proxies with an adjustment row are managed; every other
+        scanner's Bermuda offset (attic included) is left exactly
+        as-is. Bermuda reloads itself on options update.
+        """
+        canonical, _aliases = self._canonical_proxies()
+        managed = {
+            canonical[row["proxy_id"]]: effective_proxy_offset_db(
+                config, row["proxy_id"]
+            )
+            for row in config.get("proxy_adjustments", [])
+            if row["proxy_id"] in canonical
+        }
+        if not managed:
+            return
+        for entry in self.hass.config_entries.async_entries("bermuda"):
+            options = dict(entry.options)
+            offsets = dict(options.get("rssi_offsets") or {})
+            changed = False
+            for mac, offset in managed.items():
+                if offsets.get(mac) != offset:
+                    offsets[mac] = offset
+                    changed = True
+            if changed:
+                options["rssi_offsets"] = offsets
+                self.hass.config_entries.async_update_entry(
+                    entry, options=options
+                )
+                _LOGGER.info(
+                    "Applied proxy RSSI offsets to Bermuda: %s",
+                    {mac: managed[mac] for mac in managed},
+                )
+            return
+
     async def async_save_locating_config(self, data: dict) -> dict:
         config = validate_locating_config(
             data,
@@ -1515,6 +1569,7 @@ class RoomTracker:
         config["updated_at"] = _now_iso()
         self.locating = config
         await self._async_save_locating()
+        self._apply_bermuda_offsets(config)
         if self.house_map is not None:
             try:
                 merged = merge_config_into_map(
@@ -1620,6 +1675,13 @@ class RoomTracker:
         # Preserve operator geometry settings across a map import;
         # the map carries geometry, not local prior assumptions.
         config["geometry_priors"] = self.locating.get("geometry_priors")
+        # Adjustment profiles are local calibration, not map data.
+        config["proxy_adjustment_profiles"] = self.locating.get(
+            "proxy_adjustment_profiles", []
+        )
+        config["proxy_adjustments"] = self.locating.get(
+            "proxy_adjustments", []
+        )
         config = validate_locating_config(config)
         diff = diff_house_maps(current, parsed)
         geometry = self._geometry_result(

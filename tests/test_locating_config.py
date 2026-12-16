@@ -230,6 +230,54 @@ class LocatingConfigTest(unittest.TestCase):
         }
         self.assertFalse(kinds[("basement", "kitchen")])
 
+    def test_adjustment_profiles_effective_offset(self):
+        config = lc.validate_locating_config(
+            {
+                "selected_area_ids": ["living_room"],
+                "proxy_adjustment_profiles": [
+                    {"id": "atom", "name": "ATOM proxy",
+                     "rssi_offset_db": 34},
+                ],
+                "proxy_adjustments": [
+                    {"proxy_id": "proxy_abc", "profile_id": "atom"},
+                    {"proxy_id": "proxy_def", "profile_id": "atom",
+                     "rssi_offset_override_db": 30},
+                ],
+            },
+            known_area_ids=AREAS,
+            known_proxy_ids=PROXIES,
+        )
+        self.assertEqual(
+            lc.effective_proxy_offset_db(config, "proxy_abc"), 34.0
+        )
+        # Per-proxy override wins over the device-type profile.
+        self.assertEqual(
+            lc.effective_proxy_offset_db(config, "proxy_def"), 30.0
+        )
+        self.assertEqual(
+            lc.effective_proxy_offset_db(config, "proxy_missing"), 0.0
+        )
+
+    def test_adjustment_validation(self):
+        with self.assertRaises(ValueError):
+            lc.validate_locating_config(
+                {"proxy_adjustments": [
+                    {"proxy_id": "proxy_abc", "profile_id": "nope"}]},
+                known_proxy_ids=PROXIES,
+            )
+        with self.assertRaises(ValueError):
+            lc.validate_locating_config(
+                {"proxy_adjustment_profiles": [
+                    {"id": "atom", "name": "ATOM",
+                     "rssi_offset_db": 99}]},
+            )
+        # No-op adjustment rows are dropped, not stored.
+        config = lc.validate_locating_config(
+            {"proxy_adjustments": [{"proxy_id": "proxy_abc"}]},
+            known_proxy_ids=PROXIES,
+        )
+        self.assertEqual(config["proxy_adjustments"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

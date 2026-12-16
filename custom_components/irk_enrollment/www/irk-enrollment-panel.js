@@ -3131,6 +3131,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     // placement (config.proxy_locations, mirrored as proxies[].location).
     const savedById = new Map(
       (cfg.proxy_locations || []).map((loc) => [loc.proxy_id, loc]));
+    const adjustmentById = new Map(
+      (cfg.proxy_adjustments || []).map((adj) => [adj.proxy_id, adj]));
+    const profiles = (cfg.proxy_adjustment_profiles || []).map((p) => ({
+      id: p.id, name: p.name || p.id,
+      rssi_offset_db: p.rssi_offset_db == null ? "" : p.rssi_offset_db,
+    })).filter((p) => p.id);
     const liveRows = root.proxies || cfg.proxies || [];
     const seenProxyIds = new Set();
     const toProxy = (row, saved) => {
@@ -3147,6 +3153,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         online: row.online == null ? null : Boolean(row.online),
         heartbeat_age_s: row.heartbeat_age_s == null
           ? null : row.heartbeat_age_s,
+        profile_id: (adjustmentById.get(row.proxy_id || row.id) || {})
+          .profile_id || "",
+        rssi_offset_override_db: (() => {
+          const adj = adjustmentById.get(row.proxy_id || row.id) || {};
+          return adj.rssi_offset_override_db == null
+            ? "" : adj.rssi_offset_override_db;
+        })(),
+        bermuda_offset_db: row.bermuda_offset_db == null
+          ? null : row.bermuda_offset_db,
       };
     };
     const proxies = [];
@@ -3178,7 +3193,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? areas.filter((a) => a.selected).map((a) => a.area_id)
         : [...(cfg.selected_area_ids || cfg.selected || [])];
     return {
-      areas, adjacency, proxies,
+      areas, adjacency, proxies, profiles,
       selected: [...effective],
       effectiveSelected: effective,
       selectionSource: root.selection_source || null,
@@ -3219,9 +3234,12 @@ class IrkEnrollmentPanel extends HTMLElement {
       effectiveSelected: [], selectionSource: null, unknownPairs: [],
       adjacencyPlaceholder: false, hasHouseMap: false, shadow: true,
       geometryPriors: null, geometrySettings: null,
+      profiles: [],
       proxies: [...proxyNames].sort().map((name) => ({
         proxy_id: name, proxy_name: name, mode: "room", room_ids: [],
-        x: "", y: "", z: "", online: null, heartbeat_age_s: null })),
+        x: "", y: "", z: "", online: null, heartbeat_age_s: null,
+        profile_id: "", rssi_offset_override_db: "",
+        bermuda_offset_db: null })),
     };
   }
 
@@ -3294,6 +3312,18 @@ class IrkEnrollmentPanel extends HTMLElement {
           if (p[axis] !== "" && p[axis] != null && !Number.isFinite(Number(p[axis]))) {
             errors.push(`${p.proxy_name}: ${axis} must be a number or empty.`);
           }
+        }
+        const override = p.rssi_offset_override_db;
+        if (override !== "" && override != null &&
+            (!Number.isFinite(Number(override)) ||
+             Number(override) < -60 || Number(override) > 60)) {
+          errors.push(`${p.proxy_name}: offset override must be -60 to 60 dB or empty.`);
+        }
+      }
+      for (const profile of s.profiles || []) {
+        const value = Number(profile.rssi_offset_db);
+        if (!Number.isFinite(value) || value < -60 || value > 60) {
+          errors.push(`Profile ${profile.name}: offset must be -60 to 60 dB.`);
         }
       }
     }
@@ -3491,6 +3521,25 @@ class IrkEnrollmentPanel extends HTMLElement {
         nav(true, "Next: Proxy locations");
     }
     if (s.step === 3) {
+      const profileRows = (s.profiles || []).map((profile, i) =>
+        `<tr><td>${this._esc(profile.name)}</td>` +
+        `<td><input type="number" step="0.5" min="-60" max="60" ` +
+        `data-profile="${i}" data-field="rssi_offset_db" ` +
+        `value="${this._esc(profile.rssi_offset_db)}" ` +
+        `aria-label="${this._esc(profile.name)} RSSI offset dB"></td>` +
+        `<td><button class="secondary" data-action="profile-remove" ` +
+        `data-index="${i}">Remove</button></td></tr>`).join("");
+      const profilesHtml =
+        `<h3>Device-type RSSI adjustment profiles</h3>` +
+        `<p class="hint">Offset added to a proxy's RSSI in Bermuda. ` +
+        `Positive for insensitive antennas (ATOM ceramic); per-proxy ` +
+        `override wins over the profile. Saving writes effective ` +
+        `offsets to Bermuda; other scanners are untouched.</p>` +
+        `<table><tr><th>Profile</th><th>Offset dB</th><th></th></tr>${
+          profileRows ||
+          '<tr><td colspan="3">No profiles yet.</td></tr>'}</table>` +
+        `<div><button class="secondary" data-action="profile-add-atom">` +
+        `Add ATOM profile</button></div>`;
       const rows = s.proxies.map((p, i) => {
         const cls = p.online === true ? "online" : p.online === false ? "offline" : "";
         return `<h3><span class="dot ${cls}"></span>${this._esc(p.proxy_name)}` +
@@ -3508,7 +3557,22 @@ class IrkEnrollmentPanel extends HTMLElement {
           ["x", "y", "z"].map((axis) =>
             `<div><label>${axis} (optional)</label>` +
             `<input type="number" step="any" data-proxy="${i}" data-field="${axis}" value="${this._esc(p[axis])}"></div>`
-          ).join("") + `</div>`;
+          ).join("") +
+          `<div><label>Adjustment profile</label>` +
+          `<select data-proxy="${i}" data-field="profile_id">` +
+          `<option value=""${p.profile_id ? "" : " selected"}>None</option>` +
+          (s.profiles || []).map((profile) =>
+            `<option value="${this._esc(profile.id)}"${
+              p.profile_id === profile.id ? " selected" : ""}>${
+              this._esc(profile.name)} (${this._esc(profile.rssi_offset_db)} dB)</option>`
+          ).join("") + `</select></div>` +
+          `<div><label>Offset override dB</label>` +
+          `<input type="number" step="0.5" min="-60" max="60" ` +
+          `data-proxy="${i}" data-field="rssi_offset_override_db" ` +
+          `value="${this._esc(p.rssi_offset_override_db)}" ` +
+          `placeholder="${p.bermuda_offset_db == null ? "" :
+            `Bermuda ${p.bermuda_offset_db}`}"></div>` +
+          `</div>`;
       }).join("");
       return banner +
         `<h3>Step 3: Proxy locations</h3>` +
@@ -3517,6 +3581,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `empty to leave a proxy unplaced. Coordinates are ` +
         `optional and only for a measured position; leave empty when ` +
         `unmeasured.</p></details>` +
+        profilesHtml +
         (rows || '<p class="hint">No proxies discovered yet.</p>') +
         nav(true, "Next: Review and save");
     }
@@ -3623,6 +3688,24 @@ class IrkEnrollmentPanel extends HTMLElement {
       s.adjacency.splice(Number(btn.dataset.index), 1);
       this._setupDirty();
       this._renderSetup();
+    } else if (action === "profile-add-atom") {
+      s.profiles = s.profiles || [];
+      if (!s.profiles.some((p) => p.id === "atom")) {
+        s.profiles.push({ id: "atom", name: "ATOM proxy",
+          rssi_offset_db: 34 });
+      }
+      this._setupDirty();
+      this._renderSetup();
+    } else if (action === "profile-remove") {
+      const removed = (s.profiles || [])[Number(btn.dataset.index)];
+      s.profiles.splice(Number(btn.dataset.index), 1);
+      if (removed) {
+        for (const p of s.proxies) {
+          if (p.profile_id === removed.id) p.profile_id = "";
+        }
+      }
+      this._setupDirty();
+      this._renderSetup();
     } else if (action === "setup-discard") {
       if (!s.dirty || window.confirm("Discard unsaved setup changes?")) {
         s.loaded = false;
@@ -3681,6 +3764,9 @@ class IrkEnrollmentPanel extends HTMLElement {
       } else if (field === "room0" || field === "room1") {
         proxy.room_ids[field === "room0" ? 0 : 1] = el.value;
         this._setupDirty();
+      } else if (field === "profile_id") {
+        proxy.profile_id = el.value;
+        this._setupDirty();
       }
     }
   }
@@ -3706,7 +3792,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._setupDirty();
       return;
     }
-    if (el.dataset.proxy != null && ["x", "y", "z"].includes(el.dataset.field)) {
+    if (el.dataset.profile != null) {
+      const profile = (s.profiles || [])[Number(el.dataset.profile)];
+      if (profile) {
+        profile[el.dataset.field] = el.value;
+        this._setupDirty();
+      }
+      return;
+    }
+    if (el.dataset.proxy != null &&
+        ["x", "y", "z", "rssi_offset_override_db"].includes(el.dataset.field)) {
       const proxy = s.proxies[Number(el.dataset.proxy)];
       if (proxy) {
         proxy[el.dataset.field] = el.value;
@@ -3733,6 +3828,17 @@ class IrkEnrollmentPanel extends HTMLElement {
           proxy_id: p.proxy_id, mode: p.mode,
           room_ids: p.room_ids.filter(Boolean),
           x: num(p.x), y: num(p.y), z: num(p.z) })),
+      proxy_adjustment_profiles: (s.profiles || []).map((profile) => ({
+        id: profile.id, name: profile.name,
+        rssi_offset_db: Number(profile.rssi_offset_db) })),
+      proxy_adjustments: s.proxies
+        .filter((p) => p.profile_id ||
+          (p.rssi_offset_override_db !== "" &&
+           p.rssi_offset_override_db != null))
+        .map((p) => ({
+          proxy_id: p.proxy_id,
+          profile_id: p.profile_id || null,
+          rssi_offset_override_db: num(p.rssi_offset_override_db) })),
       geometry_priors: s.geometrySettings ? {
         enabled: Boolean(s.geometrySettings.enabled),
         strength_windows: Number(s.geometrySettings.strength_windows),
