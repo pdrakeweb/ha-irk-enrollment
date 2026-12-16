@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.14.6 — 2026-12-16
+
+- Calibration selected-room schematic diagram: center, corners,
+  edges/boundary, occupied spot, and door/transition points with
+  measured/skipped/missing status and signal samples per spot.
+  Tap a spot to calibrate only that spot; tap a transition to open
+  transition calibration. Schematic only, not floor-plan positions.
+
 ## 0.14.5 — 2026-12-16
 
 - Mobile calibration table hides floor/last/connections so

@@ -152,6 +152,21 @@ assert(html.includes("62/100 · grade C"));
 assert(html.includes("Quality = samples 25%"));
 assert(html.includes("Classifier confidence not scored"));
 assert(html.includes("A signal sample is one 5-second"));
+assert(html.includes("Kitchen measurement diagram"));
+assert(html.includes("Schematic only, not floor-plan positions"));
+assert(html.includes('data-cal-spot="center"'));
+assert(html.includes('data-cal-spot="far corner"'));
+assert(html.includes('data-cal-spot="occupied"'));
+assert(html.includes('data-cal-spot="boundary"'));
+assert(html.includes('data-cal-spot="corner"'));
+assert(html.includes("measured · 4 samples"));
+assert(html.includes("Door / transition"));
+assert(html.includes("Living Room · measured"));
+panel._calSpotClick("kitchen", "occupied");
+assert.deepStrictEqual(panel._guided.form.rooms, ["kitchen"]);
+assert.deepStrictEqual(panel._guided.form.spots, ["occupied"]);
+panel._guided.form.rooms = null;
+panel._guided.form.spots = ["center", "far corner", "occupied"];
 
 // Check the watch too: both devices capture together, counts add up.
 panel._shellRendered = false;

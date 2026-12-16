@@ -982,6 +982,34 @@ class IrkEnrollmentPanel extends HTMLElement {
         }
         .cal-connections { margin-top: 6px; }
         .cal-connections summary { min-height: 32px; }
+        .room-schematic-wrap { margin-top: 10px; }
+        .room-schematic { position: relative; max-width: 720px;
+          aspect-ratio: 16 / 10; margin: 8px auto; border: 3px solid
+          var(--secondary-text-color); border-radius: 6px;
+          background: var(--secondary-background-color); }
+        .room-schematic .edge-label { position: absolute;
+          font-size: 11px; color: var(--secondary-text-color);
+          text-transform: uppercase; letter-spacing: .06em; }
+        .spot-marker { position: absolute; transform: translate(-50%,-50%);
+          min-width: 74px; min-height: 40px; padding: 4px 6px;
+          border-radius: 999px; border: 2px solid
+          var(--secondary-text-color); background:
+          var(--card-background-color); color: var(--primary-text-color);
+          font-size: 12px; font-weight: 650; line-height: 1.15; }
+        .spot-marker .sub { display: block; font-weight: 500; }
+        .spot-marker.measured { border-color: var(--success-color,#43a047);
+          box-shadow: inset 0 0 0 2px var(--success-color,#43a047); }
+        .spot-marker.skipped { border-color: var(--warning-color,#f59e0b);
+          box-shadow: inset 0 0 0 2px var(--warning-color,#f59e0b); }
+        .spot-marker.missing { border-style: dashed; }
+        .spot-marker.transition { min-width: 64px; border-radius: 6px; }
+        .schematic-legend { display: flex; gap: 14px; flex-wrap: wrap;
+          justify-content: center; font-size: 12px;
+          color: var(--secondary-text-color); }
+        @media (max-width: 620px) {
+          .spot-marker { min-width: 58px; font-size: 10px; padding: 3px; }
+          .room-schematic { aspect-ratio: 4 / 3; }
+        }
         .cal-result-banner { border: 1px solid var(--divider-color);
           border-left: 4px solid var(--primary-color); border-radius: 8px;
           padding: 10px 12px; margin: 10px 0;
@@ -1637,6 +1665,22 @@ class IrkEnrollmentPanel extends HTMLElement {
       const goto = event.target.closest
         ? event.target.closest("[data-guided-goto-setup]") : null;
       if (goto) { selectTab("setup", false); return; }
+      const calSpot = event.target.closest
+        ? event.target.closest("[data-cal-spot]") : null;
+      if (calSpot) {
+        this._calSpotClick(calSpot.dataset.calArea,
+          calSpot.dataset.calSpot);
+        return;
+      }
+      const calTransition = event.target.closest
+        ? event.target.closest("[data-cal-transition]") : null;
+      if (calTransition) {
+        this._guided.view = "transition";
+        this._guided.form.startArea =
+          calTransition.dataset.calTransition;
+        this._updateGuided(true);
+        return;
+      }
       const calRoom = event.target.closest
         ? event.target.closest("[data-cal-room]") : null;
       if (calRoom) {
@@ -3639,6 +3683,17 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (again) again.focus();
   }
 
+  _calSpotClick(areaId, spot) {
+    this._guided.form.rooms = [areaId];
+    this._guided.form.spots = [spot];
+    this._guided.form.customSpot = "";
+    this._updateGuided(true);
+    const start = this.shadowRoot.querySelector
+      ? this.shadowRoot.querySelector(
+          '[data-guided-start="calibration"]') : null;
+    if (start) start.focus({ preventScroll: false });
+  }
+
   _guidedSelectedDeviceIndexes() {
     const devices = (this._guided.payload || {}).devices || [];
     const known = devices.map((d) => d.index);
@@ -4014,6 +4069,80 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `<details class="cal-connections"><summary>Unknown pairs ` +
           `for selected rooms (${selectedUnknown.length})</summary>` +
           pairList(selectedUnknown) + `</details>` : "");
+    const focus = selectedAreas[0] || areas[0];
+    const spotSamples = (spot) => readiness.reduce((sum, row) => {
+      const room = (row.rooms || [])
+        .find((r) => r.area_id === focus.area_id);
+      if (!room) return sum;
+      const exact = (room.spots || [])
+        .filter((s) => String(s.spot).toLowerCase() ===
+          spot.toLowerCase())
+        .reduce((n, s) => n + (Number(s.windows) || 0), 0);
+      return sum + (exact ||
+        Number((room.spot_categories || {})[spot]) || 0);
+    }, 0);
+    const skipped = new Set();
+    for (const run of payload.recent_runs || []) {
+      if (run.type !== "calibration") continue;
+      for (const item of run.items || []) {
+        if (item.room === focus.name && item.status === "skipped") {
+          skipped.add(String(item.spot).toLowerCase());
+        }
+      }
+    }
+    const marker = (spot, label, x, y) => {
+      const samples = spotSamples(spot);
+      const status = samples > 0 ? "measured"
+        : skipped.has(spot.toLowerCase()) ? "skipped" : "missing";
+      return `<button type="button" class="spot-marker ${status}" ` +
+        `style="left:${x}%;top:${y}%" data-cal-area="${this._esc(focus.area_id)}" ` +
+        `data-cal-spot="${this._esc(spot)}" aria-label="Calibrate ` +
+        `${this._esc(focus.name)} ${this._esc(label)}, ${status}, ` +
+        `${samples} signal samples">${this._esc(label)}` +
+        `<span class="sub">${status} · ${samples} samples</span></button>`;
+    };
+    const transitionRows = [
+      ...touches(edges, focus.area_id).map((e) => ({...e, kind: "confirmed"})),
+      ...touches(unknown, focus.area_id).map((e) => ({...e, kind: "unknown"})),
+    ].slice(0, 6);
+    const transitionMarkers = transitionRows.map((e, i) => {
+      const other = e.a === focus.area_id ? e.b_room : e.a_room;
+      const covered = readiness.some((row) => (row.edges || []).some(
+        (edge) => edge.covered &&
+          ((edge.from_room === focus.name && edge.to_room === other) ||
+           (edge.to_room === focus.name && edge.from_room === other))));
+      const status = covered ? "measured"
+        : e.kind === "confirmed" ? "missing" : "skipped";
+      const x = transitionRows.length === 1 ? 50
+        : 12 + (76 * i / (transitionRows.length - 1));
+      return `<button type="button" class="spot-marker transition ${status}" ` +
+        `style="left:${x}%;top:96%" data-cal-transition="${this._esc(focus.area_id)}" ` +
+        `aria-label="Transition ${this._esc(focus.name)} to ${this._esc(other)}, ` +
+        `${e.kind}, ${covered ? "measured" : "needs measurement"}">` +
+        `Door / transition<span class="sub">${this._esc(other)} · ` +
+        `${covered ? "measured" : e.kind}</span></button>`;
+    }).join("");
+    const schematic = `<div class="room-schematic-wrap">` +
+      `<h3>${this._esc(focus.name)} measurement diagram</h3>` +
+      `<p class="hint">Schematic only, not floor-plan positions. ` +
+      `Tap a spot to calibrate only that spot. Tap a transition ` +
+      `to open transition calibration.</p>` +
+      `<div class="room-schematic" role="group" aria-label="` +
+      `${this._esc(focus.name)} schematic measurement diagram">` +
+      `<span class="edge-label" style="left:46%;top:2%">Edge</span>` +
+      `<span class="edge-label" style="left:46%;bottom:8%">Edge</span>` +
+      marker("corner", "Corner", 8, 10) +
+      marker("far corner", "Far corner", 92, 10) +
+      marker("boundary", "Edge / boundary", 50, 10) +
+      marker("boundary", "Edge / boundary", 8, 50) +
+      marker("center", "Center", 50, 46) +
+      marker("occupied", "Occupied", 72, 68) +
+      marker("corner", "Corner", 8, 86) +
+      marker("corner", "Corner", 92, 86) +
+      transitionMarkers + `</div>` +
+      `<div class="schematic-legend"><span>Green: measured</span>` +
+      `<span>Amber: skipped / unknown</span>` +
+      `<span>Dashed: missing</span></div></div>`;
     return `<div class="cal-diagram"><h3>Rooms and connections</h3>` +
       `<p class="hint">Check rooms for this run, or tap a room name ` +
       `to calibrate only that room. Checked devices capture at the ` +
@@ -4028,7 +4157,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<th scope="col" class="col-last">Last calibrated</th>` +
       `<th scope="col" class="num col-conn">Connections</th></tr></thead>` +
       `<tbody>${rows}</tbody></table></div>` +
-      detail + connections + `</div>`;
+      detail + schematic + connections + `</div>`;
   }
 
   _guidedDeviceChecksHtml() {
