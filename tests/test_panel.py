@@ -603,7 +603,7 @@ class ShadowLocationsPanelTest(unittest.TestCase):
         for marker in (
             "Shadow mode", "Classifier (shadow)", "Bermuda area",
             "Credible set", "credible_set", "credible_set_probs",
-            "confirmed_room", "proxy_health", "Proxy health",
+            "confirmed_room", "proxy_health", "Device visibility by proxy",
             "Debounced per-proxy", "Calibration windows",
             '"known"', '"between"', '"unknown"',
             "First-run checklist", "Select locating areas",
@@ -621,7 +621,7 @@ class ShadowLocationsPanelTest(unittest.TestCase):
         js = _panel_js()
         for marker in (
             "Windows per room", "Walk-test checklist",
-            "Proxy health / debounce", "Accepted / rejected",
+            "Proxy sightings / debounce", "Accepted / rejected",
             "Stationary flap test", 'id="cal-counts"',
             'id="walk-checklist"', 'id="proxy-diagnostics"',
             "irk_enrollment/calibration_start",

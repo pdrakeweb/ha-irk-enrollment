@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.3 — 2026-12-16
+
+- Device visibility semantics: per-device proxy chips now read
+  "Device visibility by proxy" and show heard with distance, not
+  heard, or no recent sighting. Green means that proxy heard that
+  device; a healthy proxy that does not hear the device is no
+  longer shown as green health. Duplicate stale scanner records
+  collapse by proxy name in per-device rows too. Diagnostics
+  renamed to proxy sightings with tracked-device heartbeat age.
+
 ## 0.11.2 — 2026-12-16
 
 - Find Devices list is collapsed by default to device name,

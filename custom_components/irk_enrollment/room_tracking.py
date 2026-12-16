@@ -1183,6 +1183,16 @@ class RoomTracker:
                         else None
                     ),
                     "state": state,
+                    # Visibility is per device: heard means this
+                    # proxy heard this device. It is not proxy
+                    # online/health; a healthy proxy may simply
+                    # not hear this device.
+                    "visibility": (
+                        "heard" if state == "heard"
+                        else "not_heard" if state == "absent"
+                        else "no_recent_sighting"
+                    ),
+                    "distance_available": state == "heard",
                     "raw_ft": diagnostics.get("raw_ft"),
                     "debounced_ft": diagnostics.get("debounced_ft"),
                     "confidence": diagnostics.get("confidence"),
@@ -1194,7 +1204,15 @@ class RoomTracker:
                     ),
                 }
             )
-        return rows
+        # Collapse stale duplicate scanner records by name,
+        # preferring a heard row with a distance.
+        rank = {"heard": 3, "absent": 2, "offline": 1}
+        by_name: dict[str, dict] = {}
+        for row in rows:
+            current = by_name.get(row["proxy"])
+            if current is None or rank[row["state"]] > rank[current["state"]]:
+                by_name[row["proxy"]] = row
+        return sorted(by_name.values(), key=lambda r: r["proxy"])
 
     def _append_observation(
         self, device_key, shadow, distances, active, online,
@@ -1340,6 +1358,10 @@ class RoomTracker:
                 "online" if row["online"]
                 else "stale" if row["heartbeat_age_s"] is not None
                 else "unknown"
+            )
+            row["sighting_state"] = (
+                "hearing_tracked_devices" if row["heard_by_devices"]
+                else "no_recent_tracked_device_sighting"
             )
         return {
             "proxies": deduped,

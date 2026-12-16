@@ -815,7 +815,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         <div id="cal-counts"></div>
         <h3>Walk-test checklist</h3>
         <div id="walk-checklist"></div>
-        <h3>Proxy health / debounce</h3>
+        <h3>Proxy sightings / debounce</h3>
         <div id="proxy-diagnostics"></div>
       </div>
       <div class="card wide" role="tabpanel" id="tab-guided"
@@ -1319,26 +1319,49 @@ class IrkEnrollmentPanel extends HTMLElement {
       : Object.entries(source).map(([name, v]) =>
           typeof v === "object" && v ? { proxy: name, ...v } : { proxy: name, online: v }
         );
-    return rows.map((r) => ({
+    const mapped = rows.map((r) => ({
       name: r.proxy_name || r.proxy || r.name || r.proxy_id || "Proxy",
+      // Per-device sighting state, distinct from proxy online:
+      // heard = this proxy heard this device and a distance is
+      // available; absent = proxy active but device not heard;
+      // offline = no recent tracked-device heartbeat via it.
+      sighting: r.visibility || r.state ||
+        (r.debounced_ft != null || r.distance_ft != null ? "heard" : null),
+      distance: r.debounced_ft != null ? r.debounced_ft : r.distance_ft,
       online:
         r.online != null ? Boolean(r.online)
         : r.status ? ["online", "heard", "ok"].includes(String(r.status).toLowerCase())
         : null,
+      heartbeatState: r.heartbeat_state || null,
       age: r.heartbeat_age_s != null ? r.heartbeat_age_s
         : r.last_heard_age_s != null ? r.last_heard_age_s : r.age_s,
       accepted: r.accepted, rejected: r.rejected,
     }));
+    // Bermuda keeps stale scanner records; collapse duplicates by
+    // name, preferring a heard row with a distance.
+    const rank = (r) => r.sighting === "heard" ? 3
+      : r.sighting === "absent" ? 2 : r.online ? 1 : 0;
+    const byName = new Map();
+    for (const r of mapped) {
+      const cur = byName.get(r.name);
+      if (!cur || rank(r) > rank(cur)) byName.set(r.name, r);
+    }
+    return [...byName.values()];
   }
 
   _healthDots(rows) {
     if (!rows.length) return "-";
     return rows.map((r) => {
-      const cls = r.online === true ? "online" : r.online === false ? "offline" : "";
-      const state = r.online === true ? "online" : r.online === false ? "offline" : "unknown";
-      const age = r.age == null ? "" : `, ${Math.round(r.age)}s`;
-      return `<span class="chip" title="${this._esc(state + age)}">` +
-        `<span class="dot ${cls}"></span>${this._esc(r.name)}</span>`;
+      const heard = r.sighting === "heard";
+      const cls = heard ? "online" : "";
+      const label = heard
+        ? `heard${r.distance == null ? "" : ` ${Number(r.distance).toFixed(1)} ft`}`
+        : r.sighting === "absent" ? "not heard" : "no recent sighting";
+      const title = heard
+        ? "This proxy heard this device; distance available"
+        : "Proxy may be online; it has not heard this device recently";
+      return `<span class="chip" title="${this._esc(title)}">` +
+        `<span class="dot ${cls}"></span>${this._esc(r.name)}: ${this._esc(label)}</span>`;
     }).join("");
   }
 
@@ -1442,7 +1465,7 @@ class IrkEnrollmentPanel extends HTMLElement {
             ).join("")
           : '<tr><td colspan="2">No proxy distances</td></tr>'
       }</table>
-      <div style="margin-top:6px"><span class="hint">Proxy health</span> ${
+      <div style="margin-top:6px"><span class="hint">Device visibility by proxy</span> ${
         health.length ? this._healthDots(health)
           : this._healthDots(debounced.map((d) => ({
               name: d.proxy || d.proxy_name, online: true, age: null })))
@@ -3010,7 +3033,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       ...health.map((h) => h.name),
       ...configured.map((p) => p.proxy_name)])].sort();
     if (!names.length) return '<p class="hint">No proxies heard yet.</p>';
-    return `<table><tr><th>Proxy</th><th>State</th><th>Heartbeat age</th>` +
+    return `<table><tr><th>Proxy</th><th>Sighting state</th><th>Tracked-device heartbeat age</th>` +
       `<th>Devices heard</th><th>Nearest</th><th>Accepted / rejected</th></tr>${
       names.map((name) => {
         const h = health.find((x) => x.name === name);
@@ -3019,7 +3042,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           : heard[name] ? true : null;
         const age = h && h.age != null ? h.age : cfg ? cfg.heartbeat_age_s : null;
         const cls = online === true ? "online" : online === false ? "offline" : "";
-        const state = online === true ? "online" : online === false ? "offline" : "unknown";
+        const state = heard[name] ? "hearing tracked devices" : online === true ? "tracked-device heartbeat recent" : "no recent tracked-device heartbeat";
         return `<tr><td><span class="dot ${cls}"></span>${this._esc(name)}</td>` +
           `<td class="${online === false ? "warn" : ""}">${state}</td>` +
           `<td>${age == null ? "-" : `${Math.round(age)}s`}</td>` +
