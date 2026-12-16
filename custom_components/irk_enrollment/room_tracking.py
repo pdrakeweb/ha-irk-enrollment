@@ -461,6 +461,56 @@ class RoomTracker:
         """{hashed ref: live proxy id} for every known proxy."""
         return {proxy_ref(pid): pid for pid in self._proxy_names}
 
+    def _canonical_proxies(self) -> tuple[dict[str, str], dict[str, str]]:
+        """Collapse stale scanner aliases to one physical proxy.
+
+        Bermuda retains distance entities for old scanner addresses,
+        so one named gateway can appear under several ids. Canonical
+        choice prefers freshest heartbeat, then a saved location,
+        then stable id order. Returns ({canonical ref: proxy id},
+        {any alias ref: canonical ref}).
+        """
+        saved = {
+            loc.get("proxy_id")
+            for loc in self.locating.get("proxy_locations", [])
+        }
+        groups: dict[str, list[str]] = {}
+        for pid, name in self._proxy_names.items():
+            groups.setdefault(" ".join(str(name).split()).casefold(), []).append(pid)
+        canonical: dict[str, str] = {}
+        aliases: dict[str, str] = {}
+        for pids in groups.values():
+            chosen = sorted(
+                pids,
+                key=lambda pid: (
+                    -self._proxy_heartbeat.get(pid, 0.0),
+                    proxy_ref(pid) not in saved,
+                    pid,
+                ),
+            )[0]
+            canonical[proxy_ref(chosen)] = chosen
+            for pid in pids:
+                aliases[proxy_ref(pid)] = proxy_ref(chosen)
+        return canonical, aliases
+
+    def _migrated_proxy_locations(self, locations=None) -> list[dict]:
+        """Saved locations rewritten from alias refs to canonical."""
+        _, aliases = self._canonical_proxies()
+        merged: dict[str, dict] = {}
+        for loc in locations if locations is not None else self.locating.get(
+            "proxy_locations", []
+        ):
+            ref = aliases.get(loc.get("proxy_id"), loc.get("proxy_id"))
+            row = {**loc, "proxy_id": ref}
+            current = merged.get(ref)
+            score = lambda r: (
+                bool(r.get("room_ids")),
+                sum(r.get(k) is not None for k in ("x", "y", "z")),
+            )
+            if current is None or score(row) > score(current):
+                merged[ref] = row
+        return [merged[k] for k in sorted(merged)]
+
     # -- ingestion -----------------------------------------------------
 
     def _rediscover(self) -> None:
@@ -1405,8 +1455,16 @@ class RoomTracker:
             row["proxy_id"]: row
             for row in self.proxy_health_payload()["proxies"]
         }
+        canonical, _aliases = self._canonical_proxies()
+        migrated_locations = self._migrated_proxy_locations()
+        location_by_ref = {
+            loc["proxy_id"]: loc for loc in migrated_locations
+        }
         return {
-            "config": self.locating,
+            "config": {
+                **self.locating,
+                "proxy_locations": migrated_locations,
+            },
             "effective_selected_area_ids": list(config["selected_area_ids"]),
             "selection_source": selection_source,
             "areas": [
@@ -1427,10 +1485,10 @@ class RoomTracker:
                     "heartbeat_age_s": health.get(ref, {}).get(
                         "heartbeat_age_s"
                     ),
-                    "location": proxy_location_for(self.locating, ref),
+                    "location": location_by_ref.get(ref),
                 }
                 for ref, pid in sorted(
-                    self._known_proxy_refs().items(),
+                    canonical.items(),
                     key=lambda kv: self._proxy_names[kv[1]],
                 )
             ],
@@ -1451,6 +1509,9 @@ class RoomTracker:
             known_area_ids=set(self._areas()),
             known_proxy_ids=set(self._known_proxy_refs()),
         )
+        config["proxy_locations"] = self._migrated_proxy_locations(
+            config["proxy_locations"]
+        )
         config["updated_at"] = _now_iso()
         self.locating = config
         await self._async_save_locating()
@@ -1462,7 +1523,7 @@ class RoomTracker:
                     areas=self._areas(),
                     proxies={
                         ref: {"name": self._proxy_names[pid]}
-                        for ref, pid in self._known_proxy_refs().items()
+                        for ref, pid in self._canonical_proxies()[0].items()
                     },
                 )
                 self.house_map = merged
