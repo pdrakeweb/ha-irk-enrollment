@@ -8,7 +8,7 @@ firmware goes on by USB from the laptop (ATOM on COM3).
 ```powershell
 cd $env:USERPROFILE\Source\ha-irk-enrollment
 git fetch origin
-git checkout atom-dual-mode-custom-proxy
+git checkout atom-dual-mode-debug-flash
 git pull
 cd esphome
 powershell -ExecutionPolicy Bypass -File .\flash-office-proxy-debug.ps1
@@ -18,7 +18,7 @@ No clone yet:
 
 ```powershell
 cd $env:USERPROFILE\Source
-git clone -b atom-dual-mode-custom-proxy https://github.com/pdrakeweb/ha-irk-enrollment.git
+git clone -b atom-dual-mode-debug-flash https://github.com/pdrakeweb/ha-irk-enrollment.git
 cd ha-irk-enrollment\esphome
 powershell -ExecutionPolicy Bypass -File .\flash-office-proxy-debug.ps1
 ```
