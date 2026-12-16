@@ -1,0 +1,146 @@
+blueprint:
+  name: "Room entered notification (shadow)"
+  description: >
+    **Shadow / experimental.** Notify when a tracked device's confirmed
+    room becomes the chosen room. Triggers on the IRK Enrollment
+    **Room transition** event entity (`entered` / `transition` event
+    types only; payload read from the entity's state attributes).
+    Bermuda remains authoritative for presence and area until
+    calibration, a labeled walk test, and Pete-confirmed adjacency
+    pass the promotion gate and Pete explicitly promotes the
+    classifier. This blueprint only sends a notification: it performs
+    no physical-state actions, and there is no action-selector input
+    to point it at one. A tracked device in a room is not proof a
+    person is in that room. The `shadow: true` payload check means
+    this stops firing if the classifier is ever promoted, until the
+    automation is reviewed by hand.
+  domain: automation
+  min_version: "2025.12.0"
+  input:
+    transition_event:
+      name: Room transition event entity
+      description: >
+        The **Room transition** entity (`event.*_room_transition`) on
+        the tracked device's "Room classifier (shadow)" device.
+      selector:
+        entity:
+          filter:
+            - domain: event
+              integration: irk_enrollment
+    room:
+      name: Room
+      description: >
+        HA area to watch. Matched against the payload `to_area_id`,
+        so renaming the area does not break the automation. The area
+        must be in the locating subset selected in the Setup Wizard.
+      selector:
+        area: {}
+    min_confidence:
+      name: Minimum confidence (%)
+      description: >
+        Payload `confidence` is percent (0-100). Confirmed events
+        already require belief >= 75% held 15 s, so 75 passes every
+        confirmed entry; raise it to notify only on stronger entries.
+      default: 75
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+          unit_of_measurement: "%"
+    include_initial:
+      name: Notify on initial acquisition
+      description: >
+        Also notify for the first confirmed room after startup
+        (`entered` with `reason: initial`, no previous room).
+      default: true
+      selector:
+        boolean: {}
+    notify_service:
+      name: Notify service
+      description: >
+        Service to call, for example `persistent_notification.create`
+        (default) or `notify.mobile_app_your_phone`. It is called
+        with `title` and `message` only.
+      default: persistent_notification.create
+      selector:
+        text: {}
+    message:
+      name: Message prefix
+      description: >
+        Plain text (not a template). Room, confidence, and the shadow
+        warning are appended by the blueprint.
+      default: "Tracked device entered the watched room."
+      selector:
+        text:
+          multiline: true
+
+variables:
+  transition_event: !input transition_event
+  room: !input room
+  min_confidence: !input min_confidence
+  include_initial: !input include_initial
+  notify_service: !input notify_service
+  message: !input message
+
+mode: queued
+max: 10
+
+triggers:
+  # Event entities publish each event as a timestamp state with the
+  # payload in state attributes (event_type, to_area_id, ...), so the
+  # portable trigger is a state trigger on the entity. The bus mirror
+  # (irk_enrollment_event) carries the same payload; use one route,
+  # not both, or the same move notifies twice.
+  - trigger: state
+    entity_id: !input transition_event
+    not_to:
+      - unknown
+      - unavailable
+
+conditions:
+  - condition: template
+    value_template: >-
+      {% set a = trigger.to_state.attributes %}
+      {{ a.shadow == true
+         and a.event_type in ['entered', 'transition']
+         and a.to_area_id == room
+         and (a.confidence | int(0)) >= (min_confidence | int(0))
+         and (include_initial or a.reason != 'initial')
+         and as_timestamp(a.occurred_at, 0) > as_timestamp(now()) - 180 }}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_service == 'persistent_notification.create' }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: >-
+                irk_room_shadow_entered_{{ transition_event | replace('.', '_') }}
+              title: "Room estimate (shadow)"
+              message: >-
+                {{ message }}
+                {{ trigger.to_state.attributes.person_label }}
+                {{ trigger.to_state.attributes.device_label }}:
+                {{ trigger.to_state.attributes.from_room or 'initial acquisition' }}
+                -> {{ trigger.to_state.attributes.to_room }}
+                at {{ trigger.to_state.attributes.confidence }}% confidence.
+                Shadow only - Bermuda is authoritative.
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_service | length > 0 }}"
+        sequence:
+          - action: "{{ notify_service }}"
+            data:
+              title: "Room estimate (shadow)"
+              message: >-
+                {{ message }}
+                {{ trigger.to_state.attributes.person_label }}
+                {{ trigger.to_state.attributes.device_label }}:
+                {{ trigger.to_state.attributes.from_room or 'initial acquisition' }}
+                -> {{ trigger.to_state.attributes.to_room }}
+                at {{ trigger.to_state.attributes.confidence }}% confidence.
+                Shadow only - Bermuda is authoritative.

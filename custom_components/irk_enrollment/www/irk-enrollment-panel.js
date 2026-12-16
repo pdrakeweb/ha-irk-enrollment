@@ -40,6 +40,14 @@ class IrkEnrollmentPanel extends HTMLElement {
       importMapJson: null, importResult: null,
     };
     this._setupRenderedStep = 0;
+    // Map view (section of Device Locations). The house-map document
+    // is fetched lazily on first open and cached; polls only redraw
+    // device dots from the locations payload already loaded.
+    this._locView = "list";
+    this._map = {
+      loaded: false, loading: false, error: null,
+      doc: null, source: null, floorId: null,
+    };
   }
 
   set hass(hass) {
@@ -394,6 +402,29 @@ class IrkEnrollmentPanel extends HTMLElement {
           background: var(--card-background-color);
           color: var(--primary-text-color); }
         .warn { color: var(--error-color, #db4437); }
+        .viewtoggle { display: flex; gap: 4px; margin: 8px 0; }
+        .viewtoggle button { margin: 0; padding: 5px 14px;
+          background: transparent; color: var(--secondary-text-color);
+          border: 1px solid var(--divider-color); }
+        .viewtoggle button[aria-pressed="true"] {
+          color: var(--primary-text-color);
+          background: var(--secondary-background-color); }
+        .map-svg { width: 100%; height: auto; display: block;
+          border: 1px solid var(--divider-color); border-radius: 8px;
+          background: var(--card-background-color); }
+        .map-room { fill: var(--secondary-background-color);
+          stroke: var(--divider-color); stroke-width: 0.03; }
+        .map-room-label { fill: var(--primary-text-color);
+          text-anchor: middle; dominant-baseline: middle; }
+        .map-proxy { fill: var(--secondary-text-color); }
+        .map-proxy-label { fill: var(--secondary-text-color);
+          text-anchor: middle; }
+        .map-device { fill: var(--primary-color); }
+        .map-device-label { fill: var(--primary-text-color);
+          text-anchor: middle; }
+        .map-uncertainty { fill: var(--primary-color); fill-opacity: 0.12;
+          stroke: var(--primary-color); stroke-opacity: 0.55;
+          stroke-width: 0.02; }
         [hidden] { display: none !important; }
       </style>
       <div class="card">
@@ -430,7 +461,14 @@ class IrkEnrollmentPanel extends HTMLElement {
           classifier.</p>
           <p id="verification-help-locations"></p>
         </details>
+        <div class="viewtoggle" role="group" aria-label="Locations view">
+          <button id="loc-view-list" data-loc-view="list"
+            aria-pressed="true">List</button>
+          <button id="loc-view-map" data-loc-view="map"
+            aria-pressed="false">Map</button>
+        </div>
         <div id="locations"><p class="hint">Loading locations.</p></div>
+        <div id="map-view" hidden></div>
       </div>
       <div class="card" role="tabpanel" id="tab-calibration"
         aria-labelledby="tab-btn-calibration" hidden>
@@ -665,6 +703,26 @@ class IrkEnrollmentPanel extends HTMLElement {
       const tab = event.target.dataset && event.target.dataset.gotoTab;
       if (tab) selectTab(tab, false);
     });
+    root.querySelectorAll("[data-loc-view]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._locView = btn.dataset.locView;
+        if (this._locView === "map") this._loadMap(false);
+        this._update();
+      });
+    });
+    root.getElementById("map-view").addEventListener("click", (event) => {
+      const action = event.target.dataset && event.target.dataset.mapAction;
+      if (action === "refresh") this._loadMap(true);
+    });
+    root.getElementById("map-view").addEventListener("change", (event) => {
+      if (event.target.id === "map-floor") {
+        this._map.floorId = event.target.value;
+        // Blur so the redraw is not skipped as "selector in use";
+        // _update restores focus to the new selector afterwards.
+        event.target.blur();
+        this._update();
+      }
+    });
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
       this._tab = "locations";
@@ -763,15 +821,25 @@ class IrkEnrollmentPanel extends HTMLElement {
           : "unknown");
       const bermuda = loc.area || loc.bermuda_area || "Awaiting Bermuda";
       const agrees = loc.classifier_agrees;
-      const credible = (loc.credible_set || []).map((entry) => {
-        const room = typeof entry === "string" ? entry : entry.room || entry.area;
-        const prob = typeof entry === "object" && entry
-          ? this._pct(entry.probability != null ? entry.probability : entry.prob)
-          : this._pct((loc.credible_set_probs || {})[room]);
+      // Backend: credible_set holds area ids, credible_rooms the
+      // matching names; belief is keyed by area id, belief_by_room
+      // by name. Display names, probabilities from belief_by_room.
+      const credibleNames = (loc.credible_rooms && loc.credible_rooms.length)
+        ? loc.credible_rooms
+        : (loc.credible_set || []).map((entry) =>
+            typeof entry === "string" ? this._areaName(entry)
+              : entry.room || entry.area);
+      const credible = credibleNames.map((room) => {
+        const prob = this._pct((loc.belief_by_room || {})[room] != null
+          ? loc.belief_by_room[room]
+          : (loc.credible_set_probs || {})[room]);
         return `<span class="chip">${this._esc(room)}${prob == null ? "" : ` ${prob}%`}</span>`;
       }).join("");
-      const belief = loc.belief && typeof loc.belief === "object"
-        ? Object.entries(loc.belief)
+      const beliefSource = loc.belief_by_room &&
+          Object.keys(loc.belief_by_room).length
+        ? loc.belief_by_room : loc.belief;
+      const belief = beliefSource && typeof beliefSource === "object"
+        ? Object.entries(beliefSource)
             .map(([room, p]) => [room, this._pct(p)])
             .filter(([, p]) => p != null)
             .sort((a, b) => b[1] - a[1]).slice(0, 5)
@@ -819,6 +887,305 @@ class IrkEnrollmentPanel extends HTMLElement {
               name: d.proxy || d.proxy_name, online: true, age: null })))
       }</div>`;
     }).join("");
+  }
+
+  // ---- map view -----------------------------------------------------
+  // Geometry comes only from the map_export document. Rooms/proxies
+  // flagged placeholder carry invented rectangles/positions (wizard
+  // export), so they are never drawn as a floor plan: with no real
+  // geometry the view shows room tiles with confidence bars instead.
+  async _loadMap(force) {
+    const map = this._map;
+    if (map.loading || (map.loaded && !force)) return;
+    map.loading = true;
+    this._update();
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/map_export",
+      });
+      map.doc = (result && result.map) ||
+        (result && result.map_json ? JSON.parse(result.map_json) : null);
+      map.source = (result && result.source) || null;
+      map.error = null;
+      const { floors, drawnRooms } = this._mapGeometry(map.doc);
+      if (!floors.some((f) => f.id === map.floorId)) {
+        const withGeometry = floors.find((f) =>
+          drawnRooms.some((r) => r.floor_id === f.id));
+        map.floorId = (withGeometry || floors[0] || {}).id || null;
+      }
+    } catch (err) {
+      map.error = (err && err.message) || "Map export failed";
+    }
+    map.loaded = true;
+    map.loading = false;
+    this._update();
+  }
+
+  _mapGeometry(doc) {
+    const rooms = ((doc && doc.rooms) || []).map((room) => {
+      const exterior = (room.polygon && room.polygon.exterior) || [];
+      const points = exterior
+        .filter((p) => Array.isArray(p) &&
+          Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+        .map((p) => [Number(p[0]), Number(p[1])]);
+      const distinct = new Set(points.map((p) => p.join(",")));
+      return {
+        ...room, points,
+        drawn: room.placeholder !== true && distinct.size >= 3,
+      };
+    });
+    return {
+      rooms,
+      floors: (doc && doc.floors) || [],
+      drawnRooms: rooms.filter((r) => r.drawn),
+    };
+  }
+
+  _mapDeviceRows() {
+    return this._locations.map((raw) => {
+      const loc = this._shadowOf(raw);
+      const rawConf = Number(loc.classifier_confidence);
+      const confidence = Number.isFinite(rawConf)
+        ? Math.min(1, Math.max(0, rawConf > 1 ? rawConf / 100 : rawConf))
+        : null;
+      return {
+        who: [loc.person_label, loc.device_label].filter(Boolean).join(" / "),
+        short: loc.device_label || loc.person_label || "Device",
+        roomName: loc.confirmed_room || loc.classifier_room || null,
+        areaId: loc.confirmed_area_id || loc.best_area_id || null,
+        bermuda: loc.area || loc.bermuda_area || null,
+        confidence,
+        pct: this._pct(loc.classifier_confidence),
+        status: loc.status || null,
+      };
+    });
+  }
+
+  _deviceMatchesRoom(device, room) {
+    if (device.areaId && room.ha_area_id) {
+      return device.areaId === room.ha_area_id;
+    }
+    return Boolean(device.roomName) &&
+      (device.roomName === room.name ||
+        device.roomName === room.ha_area_name_hint);
+  }
+
+  _centroid(points) {
+    let twiceArea = 0, cx = 0, cy = 0;
+    for (let i = 0; i < points.length; i++) {
+      const [x1, y1] = points[i];
+      const [x2, y2] = points[(i + 1) % points.length];
+      const cross = x1 * y2 - x2 * y1;
+      twiceArea += cross;
+      cx += (x1 + x2) * cross;
+      cy += (y1 + y2) * cross;
+    }
+    if (!twiceArea) {
+      const n = points.length || 1;
+      return [
+        points.reduce((sum, p) => sum + p[0], 0) / n,
+        points.reduce((sum, p) => sum + p[1], 0) / n,
+      ];
+    }
+    return [cx / (3 * twiceArea), cy / (3 * twiceArea)];
+  }
+
+  _mapTilesHtml(rooms) {
+    const devices = this._mapDeviceRows();
+    const groups = [];
+    const used = new Set();
+    for (const room of rooms || []) {
+      const members = devices.filter((d, i) =>
+        !used.has(i) && this._deviceMatchesRoom(d, room));
+      members.forEach((d) => used.add(devices.indexOf(d)));
+      groups.push({ name: room.name || room.id, members });
+    }
+    const rest = devices.filter((d, i) => !used.has(i));
+    const restByRoom = new Map();
+    for (const d of rest) {
+      const name = d.roomName || d.bermuda || "Unknown room";
+      if (!restByRoom.has(name)) restByRoom.set(name, []);
+      restByRoom.get(name).push(d);
+    }
+    for (const name of [...restByRoom.keys()].sort()) {
+      groups.push({ name, members: restByRoom.get(name) });
+    }
+    if (!groups.length) {
+      return '<p class="hint">No rooms or devices yet.</p>';
+    }
+    return `<div class="grid" data-map-tiles="rooms">${groups.map((g) =>
+      `<div class="tile"><div class="lbl">${this._esc(g.name)}</div>` +
+      `<div class="num">${g.members.length}</div>` +
+      g.members.map((d) =>
+        `<div class="lbl">${this._esc(d.who)}` +
+        `${d.pct == null ? "" : ` ${d.pct}%`}</div>${this._bar(d.pct, "Confidence")}`
+      ).join("") + `</div>`).join("")}</div>`;
+  }
+
+  _mapHtml() {
+    const map = this._map;
+    const refresh =
+      `<button class="secondary" data-map-action="refresh">Refresh map</button>`;
+    if (map.loading && !map.loaded) {
+      return '<p class="hint">Loading map.</p>';
+    }
+    if (map.error && !map.doc) {
+      return `<p class="error">Map unavailable: ${this._esc(map.error)}</p>` +
+        refresh + this._mapTilesHtml([]);
+    }
+    const { rooms, floors, drawnRooms } = this._mapGeometry(map.doc);
+    const floorId = floors.some((f) => f.id === map.floorId)
+      ? map.floorId
+      : ((floors.find((f) => drawnRooms.some((r) => r.floor_id === f.id)) ||
+          floors[0] || {}).id || null);
+    const selector = floors.length > 1
+      ? `<div class="rowflex"><div><label for="map-floor">Floor</label>` +
+        `<select id="map-floor">${floors.map((f) => {
+          const hasGeometry = drawnRooms.some((r) => r.floor_id === f.id);
+          return `<option value="${this._esc(f.id)}"` +
+            `${f.id === floorId ? " selected" : ""}>${this._esc(f.name || f.id)}` +
+            `${hasGeometry ? "" : " (no geometry)"}</option>`;
+        }).join("")}</select></div><div>${refresh}</div></div>`
+      : `<div>${refresh}</div>`;
+    const onFloor = drawnRooms.filter((r) =>
+      !floors.length || r.floor_id === floorId);
+    if (!onFloor.length) {
+      return selector +
+        `<p class="hint" data-map-empty="no-geometry">No floor-plan ` +
+        `geometry${map.source ? ` (map source: ${this._esc(map.source)})` : ""}. ` +
+        `Room tiles show classifier confidence.</p>` +
+        `<details><summary>About map geometry</summary><p>Placeholder ` +
+        `rectangles from the Setup Wizard are not a floor plan and are ` +
+        `not drawn. Import a measured house map in Setup Wizard step 4 ` +
+        `to see rooms, proxies, and devices plotted.</p></details>` +
+        this._mapTilesHtml(rooms);
+    }
+    // Proxies plot only at a measured (non-placeholder) position.
+    const roomById = new Map(rooms.map((r) => [r.id, r]));
+    const geometryFloors = new Set(drawnRooms.map((r) => r.floor_id));
+    const allProxies = (map.doc.proxies || []).filter((p) =>
+      p.placeholder !== true && Array.isArray(p.position) &&
+      Number.isFinite(Number(p.position[0])) &&
+      Number.isFinite(Number(p.position[1])));
+    const proxies = allProxies.filter((p) => {
+      const anchor = roomById.get(p.room_id) ||
+        roomById.get((p.boundary_room_ids || [])[0]);
+      const proxyFloor = p.floor_id || (anchor && anchor.floor_id) || null;
+      return proxyFloor ? proxyFloor === floorId
+        : geometryFloors.size === 1;
+    });
+    const devices = this._mapDeviceRows();
+    const placed = [];
+    const unplaced = [];
+    const perRoomCount = new Map();
+    for (const device of devices) {
+      const room = onFloor.find((r) => this._deviceMatchesRoom(device, r));
+      if (!room) { unplaced.push(device); continue; }
+      const index = perRoomCount.get(room.id) || 0;
+      perRoomCount.set(room.id, index + 1);
+      placed.push({ device, room, index });
+    }
+    const xs = [], ys = [];
+    for (const room of onFloor) {
+      for (const [x, y] of room.points) { xs.push(x); ys.push(y); }
+    }
+    for (const p of proxies) {
+      xs.push(Number(p.position[0])); ys.push(Number(p.position[1]));
+    }
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    const minY = Math.min(...ys), maxY = Math.max(...ys);
+    const span = Math.max(maxX - minX, maxY - minY) || 1;
+    const pad = span * 0.05;
+    const flipY = (y) => minY + maxY - y;
+    const font = span / 34, smallFont = span / 44;
+    const strokeWidth = span / 500, dotR = span / 90, proxyR = span / 70;
+    const num = (v) => Math.round(v * 1000) / 1000;
+    const roomSvg = onFloor.map((room) => {
+      const label = Array.isArray(room.label_position) &&
+        Number.isFinite(Number(room.label_position[0])) &&
+        Number.isFinite(Number(room.label_position[1]))
+        ? [Number(room.label_position[0]), Number(room.label_position[1])]
+        : this._centroid(room.points);
+      const points = room.points
+        .map(([x, y]) => `${num(x)},${num(flipY(y))}`).join(" ");
+      return `<polygon class="map-room" data-map-room="${this._esc(room.id)}" ` +
+        `points="${points}" style="stroke-width:${num(strokeWidth)}">` +
+        `<title>${this._esc(room.name || room.id)}</title></polygon>` +
+        `<text class="map-room-label" x="${num(label[0])}" ` +
+        `y="${num(flipY(label[1]))}" font-size="${num(font)}">` +
+        `${this._esc(room.name || room.id)}</text>`;
+    }).join("");
+    const proxySvg = proxies.map((p) => {
+      const x = Number(p.position[0]), y = flipY(Number(p.position[1]));
+      const diamond = [[x, y - proxyR], [x + proxyR, y], [x, y + proxyR],
+        [x - proxyR, y]].map(([a, b]) => `${num(a)},${num(b)}`).join(" ");
+      return `<polygon class="map-proxy" data-map-proxy="${this._esc(p.name || p.id)}" ` +
+        `points="${diamond}"><title>${this._esc(p.name || p.id)}</title></polygon>` +
+        `<text class="map-proxy-label" x="${num(x)}" y="${num(y - proxyR * 1.6)}" ` +
+        `font-size="${num(smallFont)}">${this._esc(p.name || p.id)}</text>`;
+    }).join("");
+    const deviceSvg = placed.map(({ device, room, index }) => {
+      const [cx, cy] = this._centroid(room.points);
+      const roomXs = room.points.map((p) => p[0]);
+      const roomYs = room.points.map((p) => p[1]);
+      const roomSpan = Math.min(
+        Math.max(...roomXs) - Math.min(...roomXs),
+        Math.max(...roomYs) - Math.min(...roomYs)) || span;
+      const angle = index * 2.39996;
+      const offset = index === 0 ? 0 : dotR * 3.4 * Math.sqrt(index);
+      const x = cx + Math.cos(angle) * offset;
+      const y = flipY(cy + Math.sin(angle) * offset);
+      const conf = device.confidence;
+      // Uncertainty radius: (1 - confidence) x half the room's
+      // smaller span; unknown confidence draws the full dashed ring.
+      const uncertaintyR = conf == null
+        ? roomSpan / 2
+        : (1 - conf) * roomSpan / 2;
+      const label = `${device.who}, ${room.name || room.id}, ` +
+        (device.pct == null ? "confidence unknown" : `${device.pct}%`);
+      return `<circle class="map-uncertainty" cx="${num(x)}" cy="${num(y)}" ` +
+        `r="${num(uncertaintyR)}" data-uncertainty-r="${num(uncertaintyR)}" ` +
+        `data-confidence-pct="${device.pct == null ? "" : device.pct}" ` +
+        `style="stroke-width:${num(strokeWidth)}` +
+        `${conf == null ? `;stroke-dasharray:${num(span / 60)}` : ""}">` +
+        `<title>${this._esc(label)}</title></circle>` +
+        `<circle class="map-device" data-map-device="${this._esc(device.who)}" ` +
+        `cx="${num(x)}" cy="${num(y)}" r="${num(dotR)}">` +
+        `<title>${this._esc(label)}</title></circle>` +
+        `<text class="map-device-label" x="${num(x)}" ` +
+        `y="${num(y + dotR * 2.6)}" font-size="${num(smallFont)}">` +
+        `${this._esc(device.short)}</text>`;
+    }).join("");
+    const floorName = (floors.find((f) => f.id === floorId) || {}).name;
+    const chips =
+      `<span class="chip">${this._esc(floorName || "Floor")}</span>` +
+      `<span class="chip">Rooms ${onFloor.length}</span>` +
+      `<span class="chip">Proxies ${proxies.length}/${allProxies.length}</span>` +
+      `<span class="chip">Devices ${placed.length}/${devices.length}</span>` +
+      (map.source ? `<span class="chip">Source ${this._esc(map.source)}</span>` : "");
+    const deviceTable = devices.length
+      ? `<table><tr><th>Device</th><th>Room</th><th>Confidence</th><th>%</th>` +
+        `<th>On map</th></tr>${devices.map((d) => {
+          const isPlaced = placed.some((p) => p.device === d);
+          return `<tr><td>${this._esc(d.who)}</td>` +
+            `<td>${this._esc(d.roomName || d.bermuda || "unknown")}</td>` +
+            `<td>${this._bar(d.pct, "Confidence")}</td>` +
+            `<td>${d.pct == null ? "-" : d.pct + "%"}</td>` +
+            `<td>${isPlaced ? "yes" : "no"}</td></tr>`;
+        }).join("")}</table>`
+      : '<p class="hint">No devices yet.</p>';
+    return selector + `<div>${chips}</div>` +
+      (map.error ? `<p class="error">Refresh failed: ${this._esc(map.error)}</p>` : "") +
+      `<svg class="map-svg" data-map-svg="floor-plan" role="img" ` +
+      `aria-label="Floor plan, ${this._esc(floorName || "floor")}" ` +
+      `viewBox="${num(minX - pad)} ${num(minY - pad)} ` +
+      `${num(maxX - minX + 2 * pad)} ${num(maxY - minY + 2 * pad)}">` +
+      roomSvg + proxySvg + deviceSvg + `</svg>` +
+      `<details><summary>About this map</summary><p>Device dots sit at ` +
+      `the room centroid; the ring radius is (1 - confidence) times ` +
+      `half the room's smaller span. Diamonds are proxies at measured ` +
+      `positions. Classifier (shadow); Bermuda stays authoritative.</p></details>` +
+      deviceTable;
   }
 
   // ---- calibration tab extras --------------------------------------
@@ -1071,8 +1438,9 @@ class IrkEnrollmentPanel extends HTMLElement {
         const key = [e.a, e.b].sort().join("|");
         if (seen.has(key)) errors.push(`Duplicate connection ${this._areaName(e.a)} - ${this._areaName(e.b)}.`);
         seen.add(key);
-        if (!["door", "open", "stair", "exterior"].includes(e.type)) {
-          errors.push(`Connection type "${e.type}" is not door, open, or stair.`);
+        if (!["door", "open", "stair", "hatch", "elevator", "exterior",
+              "virtual", "unknown"].includes(e.type)) {
+          errors.push(`Connection type "${e.type}" is not a known type.`);
         }
       }
     }
@@ -1080,10 +1448,11 @@ class IrkEnrollmentPanel extends HTMLElement {
       for (const p of s.proxies) {
         const need = p.mode === "intersection" ? 2 : 1;
         const rooms = p.room_ids.filter(Boolean);
-        // No selected areas: placement is paused (HMM off), so an
-        // unplaced proxy does not block saving the empty selection.
-        if (s.selected.length && rooms.length !== need) {
-          errors.push(`${p.proxy_name}: pick ${need === 2 ? "two rooms (intersection)" : "one room"}.`);
+        // A proxy with no rooms is simply unplaced: it is omitted
+        // from proxy_locations on save and does not block saving.
+        // A partial intersection (one of two rooms) is an error.
+        if (rooms.length && rooms.length !== need) {
+          errors.push(`${p.proxy_name}: pick ${need === 2 ? "two rooms (intersection)" : "one room"}, or leave both empty to leave it unplaced.`);
         }
         if (new Set(rooms).size !== rooms.length) {
           errors.push(`${p.proxy_name}: intersection rooms must differ.`);
@@ -1151,6 +1520,20 @@ class IrkEnrollmentPanel extends HTMLElement {
       const typeOptions = (current) =>
         ["door", "open", "stair", ...( ["door", "open", "stair"].includes(current) ? [] : [current])]
           .map((t) => `<option value="${this._esc(t)}"${t === current ? " selected" : ""}>${this._esc(t)}</option>`).join("");
+      // Unknown pairs counted from the draft being edited, matching
+      // the backend rule: selected pairs with no confirmed edge.
+      const confirmedPairs = new Set(s.adjacency
+        .filter((e) => e.confirmed && e.a && e.b)
+        .map((e) => [e.a, e.b].sort().join("|")));
+      let unknownPairCount = 0;
+      for (let i = 0; i < s.selected.length; i++) {
+        for (let j = i + 1; j < s.selected.length; j++) {
+          if (!confirmedPairs.has(
+            [s.selected[i], s.selected[j]].sort().join("|"))) {
+            unknownPairCount += 1;
+          }
+        }
+      }
       const rows = s.adjacency.map((e, i) =>
         `<tr><td><select data-edge="${i}" data-field="a">${this._roomOptions(e.a, true)}</select></td>` +
         `<td><select data-edge="${i}" data-field="b">${this._roomOptions(e.b, true)}</select></td>` +
@@ -1164,8 +1547,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         `connection once. A pair with no row stays unknown; unknown is ` +
         `never treated as connected or as a wall. Only confirmed rows ` +
         `are stored as fact.</p></details>` +
-        (s.unknownPairs && s.unknownPairs.length
-          ? `<p class="hint">${s.unknownPairs.length} selected pair(s) ` +
+        (unknownPairCount
+          ? `<p class="hint">${unknownPairCount} selected pair(s) ` +
             `still unknown (no confirmed connection).</p>` : "") +
         `<table><tr><th>Room A</th><th>Room B</th><th>Type</th><th>Confirmed</th><th></th></tr>${
           rows || '<tr><td colspan="5">No connections yet. All pairs unknown.</td></tr>'
@@ -1196,7 +1579,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       return banner +
         `<h3>Step 3: Proxy locations</h3>` +
         `<details><summary>About this step</summary><p>Each proxy sits in ` +
-        `one room or at the intersection of two rooms. Coordinates are ` +
+        `one room or at the intersection of two rooms; leave the room ` +
+        `empty to leave a proxy unplaced. Coordinates are ` +
         `optional and only for a measured position; leave empty when ` +
         `unmeasured.</p></details>` +
         (rows || '<p class="hint">No proxies discovered yet.</p>') +
@@ -1427,6 +1811,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       s.dirty = false;
       s.error = null;
       s.source = "backend";
+      this._map.loaded = false;
       s.message = s.selected.length
         ? "Locating config saved."
         : "Locating config saved. Room HMM is off (no areas selected).";
@@ -1503,6 +1888,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       };
       s.errors = [];
       if (!dryRun && s.importResult.applied) {
+        this._map.loaded = false;
         s.message = "Map imported.";
         s.dirty = false;
         s.loaded = false;
@@ -1800,8 +2186,37 @@ class IrkEnrollmentPanel extends HTMLElement {
     // Locations + enrollments (targeted innerHTML, no form inputs).
     const locationsEl = root.getElementById("locations");
     if (locationsEl) {
+      locationsEl.hidden = this._locView !== "list";
       const html = this._locationsHtml();
       if (locationsEl.innerHTML !== html) locationsEl.innerHTML = html;
+    }
+    for (const view of ["list", "map"]) {
+      const btn = root.getElementById(`loc-view-${view}`);
+      if (btn) btn.setAttribute("aria-pressed", String(view === this._locView));
+    }
+    const mapEl = root.getElementById("map-view");
+    if (mapEl) {
+      mapEl.hidden = this._locView !== "map";
+      // Redraw dots from fresh locations each poll, but never replace
+      // the floor selector while it is being used.
+      const focused = root.activeElement;
+      if (this._locView === "map" &&
+          !(focused && focused.id === "map-floor")) {
+        const html = this._mapHtml();
+        if (mapEl.innerHTML !== html) {
+          // Replacing the focused control would drop focus to the
+          // HA frontend (quick-search bug); restore it after.
+          const restore = focused && mapEl.contains(focused)
+            ? focused.id || (focused.dataset && focused.dataset.mapAction)
+            : null;
+          mapEl.innerHTML = html;
+          if (restore) {
+            const el = root.getElementById(restore) ||
+              mapEl.querySelector(`[data-map-action="${restore}"]`);
+            if (el) el.focus();
+          }
+        }
+      }
     }
     const firstRunEl = root.getElementById("first-run");
     if (firstRunEl) {

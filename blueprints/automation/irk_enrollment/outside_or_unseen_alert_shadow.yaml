@@ -1,0 +1,112 @@
+blueprint:
+  name: "Outside or unseen alert (shadow)"
+  description: >
+    **Shadow / experimental.** Notify when a tracked device's room
+    status stays `outside` for the chosen dwell. `outside` means the
+    classifier belief for `outside_or_unseen` is at least 70% while
+    proxies are known online and silent; it is not proof the device
+    or person left (device off, shielded, or in an uncalibrated
+    spot can read the same way). Bermuda and person presence remain
+    authoritative until calibration, a labeled walk test, and
+    Pete-confirmed adjacency pass the promotion gate and Pete
+    explicitly promotes the classifier. Notify only: no
+    physical-state actions, and no action-selector input. Fires once
+    per sustained outside period; it does not repeat while the
+    device stays outside.
+  domain: automation
+  min_version: "2025.12.0"
+  input:
+    room_status_sensor:
+      name: Room status sensor
+      description: >
+        The **Room status** entity (`sensor.*_room_status`) on the
+        tracked device's "Room classifier (shadow)" device. Its
+        states are `known`, `between`, `unknown`, and `outside`.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: irk_enrollment
+    dwell:
+      name: Dwell before alerting
+      description: >
+        How long status must stay `outside` continuously. The timer
+        resets if status changes or Home Assistant restarts.
+      default:
+        hours: 0
+        minutes: 10
+        seconds: 0
+      selector:
+        duration: {}
+    notify_service:
+      name: Notify service
+      description: >
+        Service to call, for example `persistent_notification.create`
+        (default) or `notify.mobile_app_your_phone`. It is called
+        with `title` and `message` only.
+      default: persistent_notification.create
+      selector:
+        text: {}
+    message:
+      name: Message prefix
+      description: >
+        Plain text (not a template). The credible rooms and the
+        shadow warning are appended by the blueprint.
+      default: "Tracked device reads outside or unseen."
+      selector:
+        text:
+          multiline: true
+
+variables:
+  room_status_sensor: !input room_status_sensor
+  notify_service: !input notify_service
+  message: !input message
+
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: !input room_status_sensor
+    to: "outside"
+    for: !input dwell
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ state_attr(room_status_sensor, 'shadow') == true
+         and states(room_status_sensor) == 'outside' }}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_service == 'persistent_notification.create' }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: >-
+                irk_room_shadow_outside_{{ room_status_sensor | replace('.', '_') }}
+              title: "Outside or unseen (shadow)"
+              message: >-
+                {{ message }}
+                Room status has been outside for the chosen dwell;
+                credible rooms:
+                {{ (state_attr(room_status_sensor, 'credible_rooms') or [])
+                   | join(', ') or 'none' }}.
+                Shadow only - check Bermuda/person presence before
+                treating this as away.
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_service | length > 0 }}"
+        sequence:
+          - action: "{{ notify_service }}"
+            data:
+              title: "Outside or unseen (shadow)"
+              message: >-
+                {{ message }}
+                Room status has been outside for the chosen dwell;
+                credible rooms:
+                {{ (state_attr(room_status_sensor, 'credible_rooms') or [])
+                   | join(', ') or 'none' }}.
+                Shadow only - check Bermuda/person presence before
+                treating this as away.

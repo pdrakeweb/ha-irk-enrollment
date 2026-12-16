@@ -1,0 +1,110 @@
+blueprint:
+  name: "Room entered helper mirror (shadow)"
+  description: >
+    **Shadow / experimental.** Mirror "tracked device's confirmed
+    room is X" into an `input_boolean` helper for dashboards, and
+    log both directions. Uses the **Confirmed room** sensor (the
+    stable event-layer signal: entry belief >= 75% held 15 s,
+    minimum dwell 45 s), not the raw belief argmax. Bermuda remains
+    authoritative until calibration, a labeled walk test, and
+    Pete-confirmed adjacency pass the promotion gate and Pete
+    explicitly promotes the classifier. Helper write plus logbook
+    only: no physical-state actions, and no action-selector input.
+    Name the helper with "shadow" or "tracked device" in it; a phone
+    in a room is not a person in that room, and nothing should treat
+    this helper as occupancy.
+  domain: automation
+  min_version: "2025.12.0"
+  input:
+    confirmed_room_sensor:
+      name: Confirmed room sensor
+      description: >
+        The **Confirmed room** entity (`sensor.*_confirmed_room`) on
+        the tracked device's "Room classifier (shadow)" device.
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: irk_enrollment
+    room_name:
+      name: Room name
+      description: >
+        Exact HA area name, as the Confirmed room sensor reports it
+        (its state is the area name, or `unknown`).
+      selector:
+        text: {}
+    sustain:
+      name: Sustain before mirroring
+      description: >
+        Extra time the confirmed room must hold before the helper
+        flips. Zero mirrors the confirmed signal as published.
+      default:
+        hours: 0
+        minutes: 0
+        seconds: 30
+      selector:
+        duration: {}
+    helper:
+      name: Helper to mirror into
+      description: >
+        `input_boolean` created in Settings > Devices & services >
+        Helpers.
+      selector:
+        entity:
+          filter:
+            - domain: input_boolean
+
+variables:
+  confirmed_room_sensor: !input confirmed_room_sensor
+  room_name: !input room_name
+
+mode: single
+
+triggers:
+  - trigger: state
+    entity_id: !input confirmed_room_sensor
+    to: !input room_name
+    for: !input sustain
+    id: entered
+  - trigger: state
+    entity_id: !input confirmed_room_sensor
+    from: !input room_name
+    for: !input sustain
+    id: left
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ state_attr(confirmed_room_sensor, 'shadow') == true }}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: entered
+        sequence:
+          - action: input_boolean.turn_on
+            target:
+              entity_id: !input helper
+          - action: logbook.log
+            data:
+              name: "Room classifier (shadow)"
+              entity_id: "{{ confirmed_room_sensor }}"
+              message: >-
+                Confirmed room is {{ room_name }} (sustained,
+                helper on). Shadow only.
+      - conditions:
+          - condition: trigger
+            id: left
+        sequence:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: !input helper
+          - action: logbook.log
+            data:
+              name: "Room classifier (shadow)"
+              entity_id: "{{ confirmed_room_sensor }}"
+              message: >-
+                Left {{ room_name }}; confirmed room now
+                {{ states(confirmed_room_sensor) }} (helper off).
+                Shadow only.

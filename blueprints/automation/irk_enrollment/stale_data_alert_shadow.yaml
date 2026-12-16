@@ -1,0 +1,123 @@
+blueprint:
+  name: "Stale room data alert (shadow)"
+  description: >
+    **Shadow / experimental.** Notify when a tracked device's
+    **Data age** sensor (seconds since the newest accepted Bermuda
+    distance sample) stays above the chosen threshold. The Data age
+    sensor is a diagnostic entity disabled by default: enable it on
+    the "Room classifier (shadow)" device first, or this automation
+    has no state to read and never fires. A device that is genuinely
+    away, off, or out of proxy range also trips this; read it as
+    "classifier input is stale, check proxy health", not as
+    presence. If the device has never been seen, data age is
+    `unknown` and this does not fire. Bermuda remains authoritative
+    until calibration, a labeled walk test, and Pete-confirmed
+    adjacency pass the promotion gate and Pete explicitly promotes
+    the classifier. Notify only: no physical-state actions.
+  domain: automation
+  min_version: "2025.12.0"
+  input:
+    data_age_sensor:
+      name: Data age sensor
+      description: >
+        The **Data age** entity (`sensor.*_data_age`, seconds) on the
+        tracked device's "Room classifier (shadow)" device. Enable
+        it first if it is disabled (diagnostic, disabled by
+        default).
+      selector:
+        entity:
+          filter:
+            - domain: sensor
+              integration: irk_enrollment
+    max_data_age_seconds:
+      name: Maximum data age (seconds)
+      description: Alert when data age rises above this many seconds.
+      default: 900
+      selector:
+        number:
+          min: 60
+          max: 86400
+          step: 60
+          mode: box
+          unit_of_measurement: s
+    sustain:
+      name: Sustain above threshold
+      description: >
+        Extra time data age must stay above the threshold before
+        alerting. Zero alerts on the crossing itself.
+      default:
+        hours: 0
+        minutes: 0
+        seconds: 0
+      selector:
+        duration: {}
+    notify_service:
+      name: Notify service
+      description: >
+        Service to call, for example `persistent_notification.create`
+        (default) or `notify.mobile_app_your_phone`. It is called
+        with `title` and `message` only.
+      default: persistent_notification.create
+      selector:
+        text: {}
+    message:
+      name: Message prefix
+      description: >
+        Plain text (not a template). Current data age and the shadow
+        warning are appended by the blueprint.
+      default: "Room classifier data is stale."
+      selector:
+        text:
+          multiline: true
+
+variables:
+  data_age_sensor: !input data_age_sensor
+  max_data_age_seconds: !input max_data_age_seconds
+  notify_service: !input notify_service
+  message: !input message
+
+mode: single
+
+triggers:
+  - trigger: numeric_state
+    entity_id: !input data_age_sensor
+    above: !input max_data_age_seconds
+    for: !input sustain
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ state_attr(data_age_sensor, 'shadow') == true
+         and (states(data_age_sensor) | float(0))
+             > (max_data_age_seconds | float(0)) }}
+
+actions:
+  - choose:
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_service == 'persistent_notification.create' }}"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: >-
+                irk_room_shadow_stale_{{ data_age_sensor | replace('.', '_') }}
+              title: "Room data stale (shadow)"
+              message: >-
+                {{ message }}
+                Data age is {{ states(data_age_sensor) }} s
+                (threshold {{ max_data_age_seconds }} s). Check proxy
+                health before trusting the room estimate. Shadow
+                only - Bermuda is authoritative.
+      - conditions:
+          - condition: template
+            value_template: "{{ notify_service | length > 0 }}"
+        sequence:
+          - action: "{{ notify_service }}"
+            data:
+              title: "Room data stale (shadow)"
+              message: >-
+                {{ message }}
+                Data age is {{ states(data_age_sensor) }} s
+                (threshold {{ max_data_age_seconds }} s). Check proxy
+                health before trusting the room estimate. Shadow
+                only - Bermuda is authoritative.

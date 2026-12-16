@@ -1,0 +1,166 @@
+blueprint:
+  name: "Room transition log (shadow)"
+  description: >
+    **Shadow / experimental.** Write confirmed room transitions to the
+    logbook, with an optional notification. Triggers on the IRK
+    Enrollment **Room transition** event entity (`entered`, `exited`,
+    and `transition` event types; payload read from the entity's
+    state attributes). Bermuda remains authoritative until
+    calibration, a labeled walk test, and Pete-confirmed adjacency
+    pass the promotion gate and Pete explicitly promotes the
+    classifier. Log/notify only: no physical-state actions, and no
+    action-selector input to point at one. The `shadow: true`
+    payload check means this stops firing if the classifier is ever
+    promoted, until the automation is reviewed by hand.
+  domain: automation
+  min_version: "2025.12.0"
+  input:
+    transition_event:
+      name: Room transition event entity
+      description: >
+        The **Room transition** entity (`event.*_room_transition`) on
+        the tracked device's "Room classifier (shadow)" device.
+      selector:
+        entity:
+          filter:
+            - domain: event
+              integration: irk_enrollment
+    from_room:
+      name: From room (optional)
+      description: >
+        Only log transitions out of this HA area (matched on payload
+        `from_area_id`). Leave blank for any origin. Initial
+        acquisition has no origin, so it never matches a set value.
+      default: ""
+      selector:
+        area: {}
+    to_room:
+      name: To room (optional)
+      description: >
+        Only log transitions into this HA area (matched on payload
+        `to_area_id`). Leave blank for any destination. `exited`
+        (to outside/unseen) has no destination area, so it never
+        matches a set value.
+      default: ""
+      selector:
+        area: {}
+    min_confidence:
+      name: Minimum confidence (%)
+      description: >
+        Payload `confidence` is percent (0-100). Confirmed events
+        already require belief >= 75% held 15 s, so 75 logs every
+        confirmed transition; raise it to log only stronger ones.
+        During a walk test, leave it at 75 so nothing is hidden.
+      default: 75
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 1
+          mode: box
+          unit_of_measurement: "%"
+    notify:
+      name: Also notify
+      description: Send the same line as a notification, not just logbook.
+      default: false
+      selector:
+        boolean: {}
+    notify_service:
+      name: Notify service
+      description: >
+        Service to call when **Also notify** is on, for example
+        `persistent_notification.create` (default) or
+        `notify.mobile_app_your_phone`. Called with `title` and
+        `message` only.
+      default: persistent_notification.create
+      selector:
+        text: {}
+    message:
+      name: Message prefix
+      description: >
+        Plain text (not a template). From/to, confidence, dwell,
+        adjacency, and the Bermuda comparison are appended.
+      default: "Room transition (shadow)."
+      selector:
+        text:
+          multiline: true
+
+variables:
+  transition_event: !input transition_event
+  from_room: !input from_room
+  to_room: !input to_room
+  min_confidence: !input min_confidence
+  notify: !input notify
+  notify_service: !input notify_service
+  message: !input message
+
+mode: queued
+max: 10
+
+triggers:
+  # See room_entered_notification_shadow.yaml: event-entity payload
+  # lives in state attributes; the irk_enrollment_event bus mirror
+  # is the alternative route, not an addition to this one.
+  - trigger: state
+    entity_id: !input transition_event
+    not_to:
+      - unknown
+      - unavailable
+
+conditions:
+  - condition: template
+    value_template: >-
+      {% set a = trigger.to_state.attributes %}
+      {{ a.shadow == true
+         and a.event_type in ['entered', 'exited', 'transition']
+         and (from_room in ['', none] or a.from_area_id == from_room)
+         and (to_room in ['', none] or a.to_area_id == to_room)
+         and (a.confidence | int(0)) >= (min_confidence | int(0))
+         and as_timestamp(a.occurred_at, 0) > as_timestamp(now()) - 180 }}
+
+actions:
+  - variables:
+      log_line: >-
+        {% set a = trigger.to_state.attributes %}
+        {{ message }}
+        {{ a.person_label }} {{ a.device_label }}:
+        {{ a.event_type }}
+        {{ a.from_room or ('initial acquisition' if a.reason == 'initial'
+                            else 'outside/unseen') }}
+        -> {{ a.to_room or 'outside/unseen' }}
+        (confidence {{ a.confidence }}%,
+        dwell {{ a.dwell_seconds if a.dwell_seconds is not none else 'n/a' }}s,
+        adjacent {{ a.adjacent if a.adjacent is not none else 'unknown' }},
+        reason {{ a.reason }});
+        Bermuda said {{ a.bermuda_area or 'unknown' }}
+        (agrees: {{ a.agrees_with_bermuda
+                     if a.agrees_with_bermuda is not none else 'unknown' }}).
+        Shadow only.
+  - action: logbook.log
+    data:
+      name: "Room classifier (shadow)"
+      entity_id: "{{ transition_event }}"
+      message: "{{ log_line }}"
+  - if:
+      - condition: template
+        value_template: "{{ notify }}"
+    then:
+      - choose:
+          - conditions:
+              - condition: template
+                value_template: "{{ notify_service == 'persistent_notification.create' }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: >-
+                    irk_room_shadow_transition_{{ transition_event | replace('.', '_') }}
+                  title: "Room transition (shadow)"
+                  message: "{{ log_line }}"
+          - conditions:
+              - condition: template
+                value_template: "{{ notify_service | length > 0 }}"
+            sequence:
+              - action: "{{ notify_service }}"
+                data:
+                  title: "Room transition (shadow)"
+                  message: "{{ log_line }}"

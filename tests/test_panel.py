@@ -3,6 +3,7 @@
 Run: python3 -m unittest discover tests
 """
 
+import re
 import sys
 import pathlib
 import unittest
@@ -542,7 +543,7 @@ class SetupWizardPanelTest(unittest.TestCase):
             "the room HMM off.",
             "Save anyway?",
             "Room HMM is off (no areas selected).",
-            "placement is paused (HMM off)",
+            "leave it unplaced",
         ):
             self.assertIn(marker, js)
         # Empty selection must not be a hard validation error again.
@@ -577,5 +578,113 @@ class ShadowLocationsPanelTest(unittest.TestCase):
             "Stationary flap test", 'id="cal-counts"',
             'id="walk-checklist"', 'id="proxy-diagnostics"',
             "irk_enrollment/calibration_start",
+        ):
+            self.assertIn(marker, js)
+
+
+class MapViewPanelTest(unittest.TestCase):
+    def test_only_backend_websocket_names(self):
+        js = _panel_js()
+        # Every irk_enrollment/* name the panel mentions must be a
+        # real backend command (const.py WS_* values).
+        backend = {
+            "status", "start_ceremony", "stop_ceremony", "enrollments",
+            "locations", "calibration", "calibration_start",
+            "calibration_cancel", "calibration_delete",
+            "calibration_export", "calibration_import", "locating",
+            "locating_save", "map_export", "map_import", "room_state",
+            "proxy_health",
+        }
+        used = set(re.findall(r"irk_enrollment/([a-z_]+)", js))
+        self.assertLessEqual(used, backend)
+        for banned in ("locating_config/", "map/export", "map/import"):
+            self.assertNotIn(banned, js)
+
+    def test_map_view_toggle_lazy_fetch_and_cache(self):
+        js = _panel_js()
+        for marker in (
+            'data-loc-view="list"', 'data-loc-view="map"',
+            'id="map-view"', 'aria-pressed',
+            "this._locView = \"list\"",
+            "_loadMap(false)", "_loadMap(true)",
+            "map.loading || (map.loaded && !force)",
+            'type: "irk_enrollment/map_export"',
+            "result.map_json", "result.source",
+            "this._map.loaded = false",
+            'data-map-action="refresh"', "Refresh map",
+            # Poll redraw never replaces a focused floor selector.
+            'focused.id === "map-floor"',
+        ):
+            self.assertIn(marker, js)
+        # Map export is fetched from the map view / export button,
+        # never from the 3 s poll.
+        refresh = js.split("async _refresh() {", 1)[1].split(
+            "_autoAdvance", 1)[0]
+        self.assertNotIn("map_export", refresh)
+
+    def test_map_svg_geometry_only_from_real_polygons(self):
+        js = _panel_js()
+        for marker in (
+            'data-map-svg="floor-plan"', "<svg", "viewBox=",
+            'data-map-room="${this._esc(room.id)}"',
+            'data-map-proxy="${this._esc(p.name || p.id)}"',
+            'data-map-device="${this._esc(device.who)}"',
+            "room.placeholder !== true",
+            "p.placeholder !== true",
+            "distinct.size >= 3",
+            "_centroid(room.points)",
+            'id="map-floor"', "floors.length > 1",
+            "(no geometry)",
+            "confirmed_area_id", "best_area_id", "ha_area_id",
+            "ha_area_name_hint",
+        ):
+            self.assertIn(marker, js)
+
+    def test_map_no_geometry_empty_state_and_tiles(self):
+        js = _panel_js()
+        for marker in (
+            'data-map-empty="no-geometry"',
+            "No floor-plan ",
+            "geometry",
+            'data-map-tiles="rooms"',
+            "_mapTilesHtml(rooms)",
+            "_mapTilesHtml([])",
+            "not drawn",
+            "Map unavailable: ",
+        ):
+            self.assertIn(marker, js)
+        # Placeholder geometry is a normal state, not a warning.
+        empty = js.split('data-map-empty="no-geometry"', 1)[0]
+        self.assertTrue(empty.rstrip().endswith('class="hint"'))
+
+    def test_uncertainty_radius_and_confidence_width_formulas(self):
+        js = _panel_js()
+        # Ring radius is exactly (1 - confidence) x half the room's
+        # smaller span; unknown confidence draws the full ring.
+        self.assertIn("(1 - conf) * roomSpan / 2", js)
+        self.assertIn("conf == null", js)
+        self.assertIn('data-uncertainty-r="${num(uncertaintyR)}"', js)
+        # Confidence bar width is the exact percentage of the value:
+        # fraction clamped to [0, 1], scaled by 100 (0.1% steps).
+        self.assertIn(
+            "Math.round(Math.min(1, Math.max(0, frac)) * 1000) / 10", js)
+        self.assertIn('style="width:${pct}%"', js)
+        self.assertIn('data-confidence-pct="${pct}"', js)
+
+    def test_locations_shadow_names_not_area_ids(self):
+        js = _panel_js()
+        # credible_set/belief are keyed by area id; the panel displays
+        # credible_rooms / belief_by_room names.
+        for marker in ("credible_rooms", "belief_by_room",
+                       "loc.credible_set"):
+            self.assertIn(marker, js)
+
+    def test_adjacency_all_backend_types_and_unplaced_proxy(self):
+        js = _panel_js()
+        for marker in (
+            '"hatch", "elevator", "exterior"',
+            '"virtual", "unknown"',
+            "leave both empty to leave it unplaced",
+            "unknownPairCount",
         ):
             self.assertIn(marker, js)

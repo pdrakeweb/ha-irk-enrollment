@@ -11,11 +11,16 @@ hand, and records consent and outcome without storing the key.
 
 | Part | What it does |
 |---|---|
-| `custom_components/irk_enrollment/` | HACS integration: admin panel with ceremony wizard and device locations, ceremony services, capture handling, advertising watchdog, consent records |
+| `custom_components/irk_enrollment/` | HACS integration: admin panel (device locations, calibration, Setup Wizard, enrollments, enrollment wizard), ceremony + room-triangulation services, capture handling, advertising watchdog, consent records |
 | `esphome/atom-lite-irk-capture.yaml` | Capture station firmware config, M5Stack ATOM Lite |
 | `esphome/atoms3-lite-irk-capture.yaml` | Capture station firmware config, M5Stack AtomS3 Lite |
+| `blueprints/automation/irk_enrollment/` | 6 shadow-mode automation blueprints (notify/log/helper only). HACS does not install blueprints; copy into HA config — see `docs/automation-examples.md` §4 |
 | `docs/ceremony.md` | Enrollment ceremony and consent script |
 | `docs/security-model.md` | Security model and residual recorder risk |
+| `docs/automation-examples.md` | Shadow sensor/event/service contract, automation examples, blueprint import |
+| `docs/sensor-automation-brainstorm.md` | Building blocks shipped vs deliberately not shipped, automation brainstorm |
+| `docs/calibration-and-walk-test.md` | Calibration protocol and walk-test acceptance gates |
+| `docs/map-format/SPEC.md` | irk-house-map format specification (rooms, adjacency, proxy locations) |
 
 The capture firmware uses the
 [DerekSeaman/irk-capture](https://github.com/DerekSeaman/irk-capture)
@@ -25,8 +30,8 @@ spare, powered only during enrollment.
 
 ## Requirements
 
-- Home Assistant with Bluetooth proxies (ESPHome or Shelly) covering
-  the rooms you want presence in.
+- Home Assistant 2025.12.0 or newer, with Bluetooth proxies
+  (ESPHome or Shelly) covering the rooms you want presence in.
 - Bermuda installed for room presence. Bermuda tracks Private BLE
   devices automatically; no device selection step is needed for IRK
   devices.
@@ -148,12 +153,18 @@ code is ever vendored or adapted here, that part would need GPL-3.0
 terms.
 
 
-Panel Person and Device fields are searchable selectors: people come from Home Assistant `person.*` entities and devices from mobile-app/Bluetooth device-registry entries, shown by display name only. Typing a label manually always works for a person or device that does not exist in Home Assistant yet.
 
 ## Panel tabs, wizard, and locations
 
-The admin panel has three top tabs: **Device Locations** (the landing
-tab), **Enrollments / History**, and **New Enrollment**.
+The admin panel has five top tabs: **Device Locations** (the landing
+tab), **Calibration**, **Setup Wizard**, **Enrollments / History**,
+and **New Enrollment**.
+
+Panel Person and Device fields are searchable selectors: people come
+from Home Assistant `person.*` entities and devices from
+mobile-app/Bluetooth device-registry entries, shown by display name
+only. Typing a label manually always works for a person or device
+that does not exist in Home Assistant yet.
 
 The New Enrollment tab runs enrollment as a four-page wizard that advances
 automatically: **1 Select** (person/device pickers, profile suggested
@@ -166,9 +177,18 @@ tracker, and Bermuda sensor checks; failures get a retry page).
 
 The **Device Locations** tab lists every IRK device grouped by
 Bermuda area, with floor, distance, nearest scanner, tracker state,
-verification, and last update. Devices Bermuda has not picked up yet
-show under "Awaiting Bermuda". The **Enrollments / History** tab
-lists consent records with outcome and verification state.
+verification, and last update, in list or map view, with the shadow
+classifier room shown beside Bermuda for comparison. Devices Bermuda
+has not picked up yet show under "Awaiting Bermuda". The
+**Calibration** tab runs labeled room/spot captures and shows
+sessions, windows per room, the walk-test checklist, and proxy
+health. The **Setup Wizard** tab builds the locating config in four
+steps: **1 Locating areas** (subset of all HA areas used as
+classifier states), **2 Room connections** (adjacency edges with
+type + confirmed flag), **3 Proxy locations** (one room, or the
+intersection of two, optional precise x/y/z), **4 Review and save**.
+The **Enrollments / History** tab lists consent records with outcome
+and verification state.
 
 ## Verification
 
@@ -226,24 +246,55 @@ explicit decision. Design and brainstorm:
   intersection of two rooms with optional precise x/y/z. Config is
   versioned in HA storage and exportable/importable as an
   irk-house-map document (dry-run diff before apply; wizard geometry
-  is placeholder-labelled).
-- Sensors per tracked device: room, confirmed room, room confidence
-  %, floor, room status, nearest proxy + debounced distance, proxies
-  heard, last seen, plus diagnostic runner-up room, calibration
-  status, and data age (disabled by default). One
-  `room_transition` event entity (`entered` / `exited` /
-  `transition`) with a mirrored `irk_enrollment_event` bus event.
-  No device tracker: home/away stays with Private BLE + Bermuda.
-- Admin services: `start_calibration`, `stop_calibration`,
-  `delete_calibration_session`, `refit_classifier`, `import_map`
-  (dry-run default), `export_map`, `set_adjacency`, `get_adjacency`,
-  `get_room_state`, `export_observations` (redacted raw observation
-  log for replay; no MAC/IRK/entry id).
+  is placeholder-labelled; format in
+  [`docs/map-format/SPEC.md`](docs/map-format/SPEC.md)).
+Entities per tracked device, on a "Room classifier (shadow)" device
+(unique ids `irk_room_<device_ref>_<key>`; full contract, attributes,
+and payload fields in `docs/automation-examples.md` §1):
 
-Calibration: in the panel's Room calibration section, pick the device,
-label the room and spot (ground truth), and start a 60-second capture
-while standing/sitting at that spot. Three spots per room (center,
-far corner, occupied spot) is the recommended session. Sessions are
-stored versioned in Home Assistant storage, exportable/importable as
-JSON, and the classifier refits from the raw windows — including
-all-absent windows, which are detection-rate evidence, not failures.
+| Entity | State | Default |
+|---|---|---|
+| `sensor.*_room` | Area name (status known/between) or `unknown` | Enabled |
+| `sensor.*_confirmed_room` | Event-layer room or `unknown`; the stable signal | Enabled |
+| `sensor.*_room_confidence` | Top-1 belief, integer % | Enabled |
+| `sensor.*_floor` | Floor name or `unknown` | Enabled |
+| `sensor.*_room_status` | `known` / `between` / `unknown` / `outside` | Enabled |
+| `sensor.*_nearest_proxy`, `*_nearest_proxy_distance` | Proxy name, debounced ft | Diagnostic, enabled |
+| `sensor.*_proxies_heard`, `*_last_seen` | Count; timestamp of newest sample | Diagnostic, enabled |
+| `sensor.*_runner_up_room`, `*_calibration_status`, `*_data_age` | Runner-up area; `not_calibrated`/`collecting`/`ready`/`stale`; seconds | Diagnostic, disabled — enable before automations read them |
+| `event.*_room_transition` | `entered` / `exited` / `transition` (mutually exclusive, no device class); payload in state attributes, mirrored on the `irk_enrollment_event` bus event | Enabled |
+
+No device tracker: home/away stays with Private BLE + Bermuda.
+
+Admin-only services (no service drives physical state):
+
+| Service | Response |
+|---|---|
+| `start_calibration`, `stop_calibration`, `refit_classifier`, `import_map` (dry-run default), `set_adjacency` | Optional |
+| `delete_calibration_session` | None |
+| `export_map`, `get_adjacency`, `get_room_state`, `export_observations` (redacted observation log; no MAC/IRK/entry id) | Response-only — call with `response_variable` |
+
+House-map import/export uses the irk-house-map format:
+[`docs/map-format/SPEC.md`](docs/map-format/SPEC.md).
+
+Shadow blueprints in `blueprints/automation/irk_enrollment/`
+(notify/log/helper only, no action selector; copy into HA config,
+HACS does not install them):
+
+| Blueprint | Does |
+|---|---|
+| `room_entered_notification_shadow.yaml` | Notify on confirmed entry to a chosen area |
+| `room_transition_log_shadow.yaml` | Logbook (+ optional notify) with from/to + confidence inputs |
+| `outside_or_unseen_alert_shadow.yaml` | Notify when room status stays `outside` for a dwell |
+| `calibration_reminder_shadow.yaml` | Daily notify while calibration is not `ready` |
+| `stale_data_alert_shadow.yaml` | Notify when data age exceeds a threshold |
+| `room_entered_helper_mirror_shadow.yaml` | Mirror confirmed room into an `input_boolean` + log |
+
+Calibration: in the panel's Calibration tab, pick the device, label
+the room and spot (ground truth), and start a capture (30/60/120 s
+in the panel; 60 s recommended) while standing/sitting at that spot.
+Three spots per room (center, far corner, occupied spot) is the
+recommended session. Sessions are stored versioned in Home Assistant
+storage, exportable/importable as JSON, and the classifier refits
+from the raw windows — including all-absent windows, which are
+detection-rate evidence, not failures.
