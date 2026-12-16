@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.1 — 2026-12-15
+
+- Panel: websocket contract aligned with backend (locating,
+  locating_save, map_export, map_import); credible-set/belief room
+  names; all backend adjacency edge types re-savable; unplaced proxy
+  no longer blocks wizard save.
+- Panel Map view: 2D SVG floor plan from the house-map document
+  (floor selector, room polygons, measured proxy markers, device
+  dots with uncertainty ring scaled by 1 - confidence); honest
+  no-geometry empty state with room confidence tiles when geometry
+  is placeholder or absent — placeholder geometry is never drawn.
+- Six shadow blueprints (room entered notify, transition logbook,
+  outside/unseen alert, calibration reminder, stale-data alert,
+  helper mirror); automation examples audited against shipped
+  sensor/event/service contracts.
+
 ## 0.6.0 — 2026-12-15
 
 Room triangulation core (shadow/experimental; Bermuda authoritative,
