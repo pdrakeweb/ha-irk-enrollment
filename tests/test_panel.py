@@ -23,6 +23,7 @@ from core import (  # noqa: E402
     status_payload,
     suggest_profile,
     verification_label,
+    validate_calibration_start,
     validate_start_request,
     wizard_stage,
 )
@@ -360,4 +361,67 @@ class PanelTabsTest(unittest.TestCase):
                        "New Enrollment", 'this._tab = "locations"',
                        "ArrowRight", "ArrowLeft", "aria-selected",
                        "Verified by tracking", "verification-help"):
+            self.assertIn(marker, js)
+
+
+class CalibrationPanelTest(unittest.TestCase):
+    def test_validate_calibration_start(self):
+        self.assertEqual(
+            validate_calibration_start(
+                {"device_index": 0, "room": " Living Room ",
+                 "spot": "couch arm", "duration_seconds": 60}
+            ),
+            (0, "Living Room", "couch arm", 60),
+        )
+        for bad in (
+            {"device_index": -1, "room": "Kitchen", "spot": "counter"},
+            {"device_index": 0, "room": "", "spot": "counter"},
+            {"device_index": 0, "room": "Kitchen", "spot": " "},
+            {"device_index": 0, "room": "Kitchen", "spot": "counter",
+             "duration_seconds": 5},
+            {"device_index": 0, "room": "Kitchen", "spot": "counter",
+             "duration_seconds": 999},
+        ):
+            with self.assertRaises(ValueError):
+                validate_calibration_start(bad)
+
+    def test_location_rows_carry_shadow_fields(self):
+        rows = location_rows([{
+            "person_label": "A", "device_label": "Phone",
+            "area": "Kitchen", "bermuda_present": True,
+            "classifier_room": "Living Room",
+            "classifier_confidence": 0.9234,
+            "classifier_runner_up": "Kitchen",
+            "classifier_model": "bayes",
+            "classifier_agrees": False,
+            "calibration_windows": 36,
+            "debounced_distances": [
+                {"proxy": "Ble Proxy Tablet", "distance_ft": 12.34},
+                {"proxy": "Kitchen Bluetooth Gateway", "distance_ft": 20.0},
+                {"proxy": FAKE_MAC, "distance_ft": "bogus"},
+            ],
+            "irk": FAKE_IRK_HEX,
+        }])
+        row = rows[0]
+        self.assertEqual(row["classifier_room"], "Living Room")
+        self.assertEqual(row["classifier_confidence"], 0.923)
+        self.assertEqual(row["classifier_agrees"], False)
+        self.assertEqual(row["calibration_windows"], 36)
+        self.assertEqual(
+            [d["proxy"] for d in row["debounced_distances"]],
+            ["Ble Proxy Tablet", "Kitchen Bluetooth Gateway"],
+        )
+        self.assertNotIn(FAKE_IRK_HEX, str(rows))
+
+    def test_panel_has_calibration_and_shadow(self):
+        js = (pathlib.Path(__file__).resolve().parent.parent
+              / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
+              ).read_text()
+        for marker in ("Room calibration (shadow mode)",
+                       "Classifier (shadow)", "Debounced per-proxy",
+                       "irk_enrollment/calibration_start",
+                       "irk_enrollment/calibration_export",
+                       "irk_enrollment/calibration_import",
+                       "Bermuda stays authoritative",
+                       'id="cal-room"', 'id="cal-spot"'):
             self.assertIn(marker, js)

@@ -534,6 +534,47 @@ def location_rows(devices: object) -> list[dict]:
                     if isinstance(device.get("last_updated"), str)
                     else None
                 ),
+                # Classifier shadow mode (phase 2). Display only;
+                # Bermuda area above stays authoritative.
+                "classifier_room": (
+                    device.get("classifier_room")
+                    if isinstance(device.get("classifier_room"), str)
+                    else None
+                ),
+                "classifier_confidence": (
+                    round(float(device["classifier_confidence"]), 3)
+                    if isinstance(
+                        device.get("classifier_confidence"), (int, float)
+                    )
+                    and not isinstance(
+                        device.get("classifier_confidence"), bool
+                    )
+                    else None
+                ),
+                "classifier_runner_up": (
+                    device.get("classifier_runner_up")
+                    if isinstance(device.get("classifier_runner_up"), str)
+                    else None
+                ),
+                "classifier_model": (
+                    device.get("classifier_model")
+                    if device.get("classifier_model")
+                    in ("bayes", "knn", "none")
+                    else None
+                ),
+                "classifier_agrees": (
+                    device.get("classifier_agrees")
+                    if isinstance(device.get("classifier_agrees"), bool)
+                    else None
+                ),
+                "calibration_windows": (
+                    int(device["calibration_windows"])
+                    if isinstance(device.get("calibration_windows"), int)
+                    else 0
+                ),
+                "debounced_distances": _debounced_rows(
+                    device.get("debounced_distances")
+                ),
             }
         )
     rows.sort(
@@ -614,3 +655,55 @@ def apply_tracking_verification(
         record["verification_at"] = now.isoformat()
         changed += 1
     return changed
+
+
+def _debounced_rows(value: object) -> list[dict]:
+    """Shape per-proxy debounced distances for the panel.
+
+    Input: list of {"proxy": name, "distance_ft": float}. Names and
+    rounded distances only; proxy addresses never reach the panel.
+    """
+    if not isinstance(value, list):
+        return []
+    rows = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        proxy = item.get("proxy")
+        feet = item.get("distance_ft")
+        if not isinstance(proxy, str) or not proxy:
+            continue
+        if not isinstance(feet, (int, float)) or isinstance(feet, bool):
+            continue
+        rows.append(
+            {"proxy": proxy[:MAX_LABEL_LENGTH], "distance_ft": round(float(feet), 1)}
+        )
+    rows.sort(key=lambda r: r["distance_ft"])
+    return rows
+
+
+def validate_calibration_start(data: object) -> tuple[int, str, str, int]:
+    """Validate a calibration capture start request.
+
+    Returns (device_index, room, spot, duration_seconds). Room/spot
+    are Pete's ground-truth labels; duration is bounded so a capture
+    cannot run away.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("request must be a mapping")
+    index = data.get("device_index")
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        raise ValueError("device_index is required")
+    room = data.get("room")
+    spot = data.get("spot")
+    for field, value in (("room", room), ("spot", spot)):
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{field} is required")
+        if len(value.strip()) > MAX_LABEL_LENGTH:
+            raise ValueError(f"{field} is too long")
+    duration = data.get("duration_seconds", 60)
+    if not isinstance(duration, int) or isinstance(duration, bool):
+        raise ValueError("duration_seconds must be an integer")
+    if not 10 <= duration <= 180:
+        raise ValueError("duration_seconds must be between 10 and 180")
+    return index, room.strip(), spot.strip(), duration

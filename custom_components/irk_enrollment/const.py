@@ -29,6 +29,14 @@ SERVICE_STOP_CEREMONY = "stop_ceremony"
 
 STORAGE_KEY = "irk_enrollment.records"
 STORAGE_VERSION = 1
+CALIBRATION_STORAGE_KEY = "irk_enrollment.calibration"
+CALIBRATION_STORAGE_VERSION = 1
+
+# Room classifier shadow mode (phase 2): Bermuda per-proxy debounced
+# distances, classifier display only, Bermuda stays authoritative.
+ROOM_TICK_SECONDS = 5
+CALIBRATION_SAMPLE_SECONDS = 5
+CALIBRATION_DEFAULT_SECONDS = 60
 
 # Admin panel
 PANEL_URL_PATH = "irk-enrollment"
@@ -42,6 +50,12 @@ WS_START = "irk_enrollment/start_ceremony"
 WS_STOP = "irk_enrollment/stop_ceremony"
 WS_ENROLLMENTS = "irk_enrollment/enrollments"
 WS_LOCATIONS = "irk_enrollment/locations"
+WS_CALIBRATION = "irk_enrollment/calibration"
+WS_CALIBRATION_START = "irk_enrollment/calibration_start"
+WS_CALIBRATION_CANCEL = "irk_enrollment/calibration_cancel"
+WS_CALIBRATION_DELETE = "irk_enrollment/calibration_delete"
+WS_CALIBRATION_EXPORT = "irk_enrollment/calibration_export"
+WS_CALIBRATION_IMPORT = "irk_enrollment/calibration_import"
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

@@ -70,6 +70,11 @@ from .core import (
     validate_start_request,
 )
 from .panel import async_register_panel, async_remove_panel
+from .room_tracking import (
+    RoomTracker,
+    proxy_id_from_unique_id,
+    proxy_name_from_entity_id,
+)
 from .websocket import async_register_websocket
 
 _LOGGER = logging.getLogger(__name__)
@@ -103,6 +108,7 @@ class EnrollmentManager:
         self.watchdog = Watchdog(timeout_seconds=timeout * 60)
         self._watchdog_cancel = None
         self.last_outcome: str | None = None
+        self.room_tracker = RoomTracker(hass, self)
         self.waiting_for_station = False
         self._station_wait_task: asyncio.Task | None = None
 
@@ -126,6 +132,7 @@ class EnrollmentManager:
             self.records = data["records"]
             if self.records:
                 self.last_outcome = self.records[-1].get("outcome")
+        await self.room_tracker.async_load()
 
     async def _async_save(self) -> None:
         await self.store.async_save({"records": self.records})
@@ -352,13 +359,30 @@ class EnrollmentManager:
             found: dict[str, object] = {}
             bermuda_present = False
             last_updated = None
+            distance_entities = []
             for reg in entity_reg.entities.values():
                 if reg.device_id not in device_ids:
                     continue
+                uid = str(reg.unique_id or "")
+                if (
+                    reg.platform == BERMUDA_DOMAIN
+                    and "_distance_to_" in reg.entity_id
+                    and "unfiltered" not in reg.entity_id
+                ):
+                    proxy_id = proxy_id_from_unique_id(uid)
+                    if proxy_id:
+                        distance_entities.append(
+                            {
+                                "entity_id": reg.entity_id,
+                                "proxy_id": proxy_id,
+                                "proxy_name": proxy_name_from_entity_id(
+                                    reg.entity_id
+                                ),
+                            }
+                        )
                 state = self.hass.states.get(reg.entity_id)
                 if state is None:
                     continue
-                uid = str(reg.unique_id or "")
                 if reg.platform == PRIVATE_BLE_DOMAIN and reg.domain == "device_tracker":
                     found["tracker_state"] = state.state
                 elif reg.platform == BERMUDA_DOMAIN:
@@ -400,6 +424,8 @@ class EnrollmentManager:
                     ),
                     "verification_at": record.get("verification_at"),
                     "last_updated": last_updated,
+                    "_entry_id": entry.entry_id,
+                    "_distance_entities": distance_entities,
                     "_loaded": str(entry.state) in ("loaded", "ConfigEntryState.LOADED"),
                 }
             )
@@ -418,7 +444,13 @@ class EnrollmentManager:
             _LOGGER.info("Enrollment verified by tracking evidence")
 
     def locations_payload(self) -> dict:
-        return {"locations": location_rows(self._private_ble_devices())}
+        devices = self._private_ble_devices()
+        for device in devices:
+            device.update(self.room_tracker.shadow_for(device["_entry_id"]))
+        return {"locations": location_rows(devices)}
+
+    def calibration_payload(self) -> dict:
+        return self.room_tracker.calibration_payload()
 
     def _verify_checks(self) -> tuple[bool, bool | None, bool]:
         devices = self._private_ble_devices()
@@ -578,6 +610,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     _register_services(hass)
     async_register_websocket(hass)
     await async_register_panel(hass)
+    await manager.room_tracker.async_start()
     return True
 
 
@@ -588,6 +621,7 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if manager is not None:
+        manager.room_tracker.async_stop()
         if manager._watchdog_cancel is not None:
             manager._watchdog_cancel()
         manager._cancel_station_wait()

@@ -185,3 +185,29 @@ the enrollment is marked **verified by tracking** automatically, with
 the evidence type and timestamp recorded. Verified and mismatch
 results never change. To re-verify manually, forget the pairing on
 the device and run the ceremony again.
+
+## Room classifier (shadow mode, 0.5.0)
+
+Bermuda reports the area of the nearest proxy. That misreads boundary
+seats (a couch between living room and kitchen) and rooms with several
+proxies. This integration complements Bermuda with a room classifier
+over Bermuda's per-proxy distances:
+
+- For IRK-tracked devices only, it enables Bermuda's per-proxy
+  `distance_to_*` entities if they are disabled. Untracked devices are
+  untouched.
+- Each per-proxy distance is debounced (sanity cap, outlier/step
+  confirmation, rolling median, EMA, walking-speed jump limit, stale
+  proxy treated as absent) because raw Bermuda distances can swing
+  tens of feet in seconds indoors.
+- A Bayesian classifier over debounced log-distance (weighted kNN
+  fallback while calibration is sparse) produces a room plus
+  confidence, shown on **Device Locations** beside Bermuda area.
+  Bermuda stays authoritative; no automations use the classifier.
+
+Calibration: in the panel's Room calibration section, pick the device,
+label the room and spot (ground truth), and start a 60-second capture
+while standing/sitting at that spot. Three spots per room (center, far
+corner, occupied spot) is the recommended session. Sessions are stored
+versioned in Home Assistant storage, exportable/importable as JSON,
+and the classifier refits from the raw windows.

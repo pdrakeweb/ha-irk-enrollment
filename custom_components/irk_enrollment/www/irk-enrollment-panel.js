@@ -17,6 +17,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._status = null;
     this._enrollments = [];
     this._locations = [];
+    this._calibration = null;
+    this._calibrationSignature = "";
     this._error = null;
     this._pollTimer = null;
     this._busy = false;
@@ -102,14 +104,19 @@ class IrkEnrollmentPanel extends HTMLElement {
   async _refresh() {
     if (!this._hass) return;
     try {
-      const [status, enrollments, locations] = await Promise.all([
-        this._hass.callWS({ type: "irk_enrollment/status" }),
-        this._hass.callWS({ type: "irk_enrollment/enrollments" }),
-        this._hass.callWS({ type: "irk_enrollment/locations" }),
-      ]);
+      const [status, enrollments, locations, calibration] =
+        await Promise.all([
+          this._hass.callWS({ type: "irk_enrollment/status" }),
+          this._hass.callWS({ type: "irk_enrollment/enrollments" }),
+          this._hass.callWS({ type: "irk_enrollment/locations" }),
+          this._hass
+            .callWS({ type: "irk_enrollment/calibration" })
+            .catch(() => null),
+        ]);
       this._status = status;
       this._enrollments = enrollments.enrollments || [];
       this._locations = locations.locations || [];
+      if (calibration) this._calibration = calibration;
       this._error = null;
     } catch (err) {
       this._error = (err && err.message) || "Could not load status";
@@ -184,6 +191,62 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._busy = false;
     this._update();
     this._refresh();
+  }
+
+  async _calibrationCall(payload) {
+    this._busy = true;
+    this._error = null;
+    this._update();
+    try {
+      this._calibration = await this._hass.callWS(payload);
+    } catch (err) {
+      this._error = (err && err.message) || "Calibration request failed";
+    }
+    this._busy = false;
+    this._update();
+    this._refresh();
+  }
+
+  async _calibrationStart() {
+    const root = this.shadowRoot;
+    await this._calibrationCall({
+      type: "irk_enrollment/calibration_start",
+      device_index: Number(root.getElementById("cal-device").value || 0),
+      room: root.getElementById("cal-room").value.trim(),
+      spot: root.getElementById("cal-spot").value.trim(),
+      duration_seconds: Number(
+        root.getElementById("cal-duration").value || 60
+      ),
+    });
+  }
+
+  async _calibrationExport() {
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/calibration_export",
+      });
+      const blob = new Blob([result.calibration_json], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "irk-room-calibration.json";
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      this._error = (err && err.message) || "Export failed";
+      this._update();
+    }
+  }
+
+  async _calibrationImport(file) {
+    if (!file) return;
+    const text = await file.text();
+    await this._calibrationCall({
+      type: "irk_enrollment/calibration_import",
+      calibration_json: text,
+    });
   }
 
   _esc(value) {
@@ -301,6 +364,36 @@ class IrkEnrollmentPanel extends HTMLElement {
         <h2>Device Locations</h2>
         <p class="hint" id="verification-help-locations"></p>
         <div id="locations"><p class="hint">Loading locations.</p></div>
+        <h2 style="margin-top:20px">Room calibration (shadow mode)</h2>
+        <p class="hint">Classifier room is shown beside Bermuda area for
+          comparison only. Bermuda stays authoritative; no automations
+          use the classifier. Calibrate 3 spots per room, 60 seconds
+          each: room center, far corner, and the spot actually occupied
+          (couch arm, desk chair, counter). Repeat the couch spot last.</p>
+        <label for="cal-device">Device</label>
+        <select id="cal-device"></select>
+        <label for="cal-room">Room (ground truth)</label>
+        <input id="cal-room" type="text" maxlength="80" autocomplete="off"
+          list="cal-room-options" placeholder="Pick a Home Assistant area or type">
+        <datalist id="cal-room-options"></datalist>
+        <label for="cal-spot">Spot</label>
+        <input id="cal-spot" type="text" maxlength="80" autocomplete="off"
+          placeholder="e.g. couch arm, counter, desk chair">
+        <label for="cal-duration">Dwell</label>
+        <select id="cal-duration">
+          <option value="60" selected>60 seconds</option>
+          <option value="30">30 seconds</option>
+          <option value="120">120 seconds</option>
+        </select>
+        <div>
+          <button class="primary" id="cal-start">Start capture</button>
+          <button class="secondary" id="cal-cancel">Cancel capture</button>
+          <button class="secondary" id="cal-export">Export calibration</button>
+          <button class="secondary" id="cal-import-btn">Import calibration</button>
+          <input id="cal-import" type="file" accept="application/json" hidden>
+        </div>
+        <p class="hint" id="cal-status">No capture running.</p>
+        <div id="cal-sessions"></div>
       </div>
       <div class="card" role="tabpanel" id="tab-wizard"
         aria-labelledby="tab-btn-wizard" hidden>
@@ -436,6 +529,30 @@ class IrkEnrollmentPanel extends HTMLElement {
       root.getElementById("consent").checked = false;
       this._update();
     });
+    root.getElementById("cal-start").addEventListener("click", () =>
+      this._calibrationStart()
+    );
+    root.getElementById("cal-cancel").addEventListener("click", () =>
+      this._calibrationCall({ type: "irk_enrollment/calibration_cancel" })
+    );
+    root.getElementById("cal-export").addEventListener("click", () =>
+      this._calibrationExport()
+    );
+    root.getElementById("cal-import-btn").addEventListener("click", () =>
+      root.getElementById("cal-import").click()
+    );
+    root.getElementById("cal-import").addEventListener("change", (event) =>
+      this._calibrationImport(event.target.files[0])
+    );
+    root.getElementById("cal-sessions").addEventListener("click", (event) => {
+      const id = event.target.dataset && event.target.dataset.deleteSession;
+      if (id) {
+        this._calibrationCall({
+          type: "irk_enrollment/calibration_delete",
+          session_id: id,
+        });
+      }
+    });
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
       this._tab = "locations";
@@ -470,10 +587,25 @@ class IrkEnrollmentPanel extends HTMLElement {
           const updated = loc.last_updated
             ? new Date(loc.last_updated).toLocaleTimeString()
             : "-";
+          const classifier = loc.classifier_room
+            ? `${loc.classifier_room} ${Math.round(
+                (loc.classifier_confidence || 0) * 100
+              )}%${loc.classifier_agrees === false ? " (differs)" : ""}` +
+              (loc.classifier_runner_up
+                ? `, next ${loc.classifier_runner_up}`
+                : "")
+            : loc.calibration_windows
+              ? "no signal"
+              : "not calibrated";
+          const debounced = (loc.debounced_distances || [])
+            .map((d) => `${d.proxy} ${d.distance_ft} ft`)
+            .join(", ");
           return `<tr><td>${this._esc(who)}</td>
             <td>${this._esc(loc.floor || "-")}</td>
             <td>${this._esc(dist)}</td>
             <td>${this._esc(loc.nearest_scanner || "-")}</td>
+            <td>${this._esc(classifier)}</td>
+            <td>${this._esc(debounced || "-")}</td>
             <td>${this._esc(loc.tracker_state || "-")}</td>
             <td>${this._esc(this._verificationLabel(loc.verification, loc.verification_evidence))}</td>
             <td>${this._esc(updated)}</td></tr>`;
@@ -481,10 +613,71 @@ class IrkEnrollmentPanel extends HTMLElement {
         .join("");
       html += `<h3>${this._esc(area)}</h3>
         <table><tr><th>Device</th><th>Floor</th><th>Distance</th>
-        <th>Nearest scanner</th><th>Tracker</th><th>Verification</th>
+        <th>Nearest scanner</th><th>Classifier (shadow)</th>
+        <th>Debounced per-proxy</th><th>Tracker</th><th>Verification</th>
         <th>Updated</th></tr>${rows}</table>`;
     }
     return html;
+  }
+
+  _updateCalibration(root) {
+    const cal = this._calibration;
+    const statusEl = root.getElementById("cal-status");
+    if (!statusEl) return;
+    if (!cal) {
+      statusEl.textContent = "Calibration unavailable.";
+      return;
+    }
+    // Device/room options: refresh only on change and never while the
+    // operator is interacting with those controls (focus rule).
+    const focused = root.activeElement;
+    const signature =
+      (cal.devices || []).map((d) => d.device_label).join("|") +
+      "||" +
+      (cal.rooms || []).join("|");
+    if (
+      signature !== this._calibrationSignature &&
+      !(focused && ["cal-device", "cal-room", "cal-spot"].includes(focused.id))
+    ) {
+      this._calibrationSignature = signature;
+      const deviceSelect = root.getElementById("cal-device");
+      const current = deviceSelect.value;
+      deviceSelect.innerHTML = (cal.devices || [])
+        .map(
+          (d) =>
+            `<option value="${d.index}">${this._esc(
+              [d.person_label, d.device_label].filter(Boolean).join(" / ")
+            )}</option>`
+        )
+        .join("");
+      if (current) deviceSelect.value = current;
+      root.getElementById("cal-room-options").innerHTML = (cal.rooms || [])
+        .map((room) => `<option value="${this._esc(room)}"></option>`)
+        .join("");
+    }
+    const active = cal.active_capture;
+    statusEl.textContent = active
+      ? `Capturing ${active.room} / ${active.spot}: ` +
+        `${active.seconds_remaining}s left, ` +
+        `${active.windows_collected} windows. Stay at the spot.`
+      : cal.last_capture_error ||
+        "No capture running. Start a capture at each spot.";
+    root.getElementById("cal-start").disabled = Boolean(active) || this._busy;
+    root.getElementById("cal-cancel").disabled = !active || this._busy;
+    const sessionsEl = root.getElementById("cal-sessions");
+    const sessions = cal.sessions || [];
+    const html = sessions.length
+      ? `<table><tr><th>Room</th><th>Spot</th><th>Windows</th>
+           <th>Captured</th><th></th></tr>${sessions
+          .map(
+            (s) => `<tr><td>${this._esc(s.room)}</td>
+              <td>${this._esc(s.spot)}</td><td>${s.windows}</td>
+              <td>${this._esc((s.started_at || "").slice(0, 16).replace("T", " "))}</td>
+              <td><button class="secondary" data-delete-session="${this._esc(s.id)}">Delete</button></td></tr>`
+          )
+          .join("")}</table>`
+      : '<p class="hint">No calibration sessions yet.</p>';
+    if (sessionsEl.innerHTML !== html) sessionsEl.innerHTML = html;
   }
 
   // Poll updates touch only status/locations/enrollment/button/page
@@ -691,6 +884,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       const html = this._locationsHtml();
       if (locationsEl.innerHTML !== html) locationsEl.innerHTML = html;
     }
+    this._updateCalibration(root);
     const rows = this._enrollments
       .map(
         (r) => `<tr>
