@@ -84,3 +84,17 @@ html = panel._deviceDetailHtml(weak, 0);
 assert(html.includes("Location uncertain"));
 assert(html.includes("last confirmed, current uncertain"));
 console.log("tab click + uncertain location ok");
+// Uniform belief: top-5 bars + collapsed other, no credible narrative.
+const uniform = { ...device, belief_by_room: {}, credible_rooms: [] };
+for (let i = 0; i < 26; i++) {
+  uniform.belief_by_room[`Room ${i}`] = 0.038;
+  uniform.credible_rooms.push(`Room ${i}`);
+}
+panel._deviceDetailTabs["Peter|Pixel 10 Pro"] = "details";
+html = panel._deviceDetailHtml(uniform, 0);
+assert(html.includes("Room belief — top 5"));
+assert(html.includes("No evidence — uniform belief across 26 rooms."));
+assert(html.includes("Other 21 rooms · 79.8%"));
+assert(!html.includes("Credible set"));
+assert.strictEqual((html.match(/<td>3\.8%<\/td>/g) || []).length, 26);
+console.log("uniform belief harness ok");

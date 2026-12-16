@@ -2441,26 +2441,38 @@ class IrkEnrollmentPanel extends HTMLElement {
     const bermuda = loc.bermuda_area || loc.area || "Awaiting Bermuda";
     const { room, source } = this._deviceRoom(loc);
     const agrees = loc.classifier_agrees;
-    const credibleNames = (loc.credible_rooms && loc.credible_rooms.length)
-      ? loc.credible_rooms
-      : (loc.credible_set || []).map((entry) =>
-          typeof entry === "string" ? this._areaName(entry)
-            : entry.room || entry.area);
-    const credible = credibleNames.map((name) => {
-      const prob = this._pct((loc.belief_by_room || {})[name] != null
-        ? loc.belief_by_room[name]
-        : (loc.credible_set_probs || {})[name]);
-      return `${this._esc(name)}${prob == null ? "" : ` ${prob}%`}`;
-    }).join(" · ");
     const beliefSource = loc.belief_by_room &&
         Object.keys(loc.belief_by_room).length
       ? loc.belief_by_room : loc.belief;
-    const belief = beliefSource && typeof beliefSource === "object"
+    const beliefAll = beliefSource && typeof beliefSource === "object"
       ? Object.entries(beliefSource)
-          .map(([name, p]) => [name, this._pct(p)])
+          .map(([name, p]) => [this._areaName(name), this._pct(p)])
           .filter(([, p]) => p != null)
-          .sort((a, b) => b[1] - a[1]).slice(0, 5)
+          .sort((a, b) => b[1] - a[1])
       : [];
+    const belief = beliefAll.slice(0, 5);
+    const beliefOther = beliefAll.slice(5);
+    const beliefOtherPct = Math.round(
+      beliefOther.reduce((sum, [, p]) => sum + p, 0) * 10) / 10;
+    const beliefUniform = beliefAll.length > 5 &&
+      beliefAll[0][1] - beliefAll[beliefAll.length - 1][1] <= 0.5;
+    const beliefHtml = belief.length
+      ? `<h4>Room belief — top ${belief.length}</h4>` +
+        (beliefUniform
+          ? `<p class="hint">No evidence — uniform belief across ${beliefAll.length} rooms.</p>`
+          : "") +
+        `<table aria-label="Room belief top 5"><tbody>` +
+        belief.map(([name, p]) =>
+          `<tr><td>${this._esc(name)}</td><td>${this._bar(p, name)}</td><td>${p}%</td></tr>`).join("") +
+        `</tbody></table>` +
+        (beliefOther.length
+          ? `<details><summary class="hint">Other ${beliefOther.length} rooms · ${beliefOtherPct}%</summary>` +
+            `<table aria-label="Room belief other rooms"><tbody>` +
+            beliefOther.map(([name, p]) =>
+              `<tr><td>${this._esc(name)}</td><td>${this._bar(p, name)}</td><td>${p}%</td></tr>`).join("") +
+            `</tbody></table></details>`
+          : "")
+      : "";
     const seen = this._relativeAge(loc);
     const distance = loc.nearest_proxy_distance_ft == null ||
         loc.nearest_proxy_distance_ft === ""
@@ -2476,8 +2488,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const signal = this._signalRows(loc);
     const strongest = signal.heard[0];
     const extraHtml =
-      `${credible ? `<div><span class="hint">Credible set</span> ${credible}</div>` : ""}` +
-      `${belief.length ? `<table><tr><th>Belief</th><th></th><th>%</th></tr>${belief.map(([name, p]) => `<tr><td>${this._esc(name)}</td><td>${this._bar(p, name)}</td><td>${p}%</td></tr>`).join("")}</table>` : ""}` +
+      beliefHtml +
       `<table aria-label="Device detail"><tbody>` +
       `<tr><th scope="row">Status</th><td>${this._esc(status)}${seen.stale ? ' <span class="badge">stale</span>' : ""}</td></tr>` +
       `<tr><th scope="row">Classifier</th><td>${this._esc(loc.classifier_room || "unknown")} · Confidence ${pct == null ? "-" : pct + "%"} ${this._bar(pct, "Confidence")}${loc.classifier_runner_up ? `, next ${this._esc(loc.classifier_runner_up)}` : ""}${loc.classifier_model ? `, ${this._esc(loc.classifier_model)}` : ""}</td></tr>` +

@@ -635,7 +635,7 @@ class ShadowLocationsPanelTest(unittest.TestCase):
         js = _panel_js()
         for marker in (
             "Shadow mode", "Classifier (shadow)", "Bermuda area",
-            "Credible set", "credible_set", "credible_set_probs",
+            "Room belief", "No evidence — uniform belief", "Other ${beliefOther.length} rooms",
             "confirmed_room", "device_detection", "Device detection by proxy",
             "Proxy Health", "tab-proxy-health", "Bermuda active proxies",
             "Connected proxies", "Last BLE advertisement",
@@ -788,10 +788,8 @@ class MapViewPanelTest(unittest.TestCase):
 
     def test_locations_shadow_names_not_area_ids(self):
         js = _panel_js()
-        # credible_set/belief are keyed by area id; the panel displays
-        # credible_rooms / belief_by_room names.
-        for marker in ("credible_rooms", "belief_by_room",
-                       "loc.credible_set"):
+        # belief is keyed by area id; panel displays belief_by_room names.
+        for marker in ("belief_by_room", "Room belief — top"):
             self.assertIn(marker, js)
 
     def test_adjacency_all_backend_types_and_unplaced_proxy(self):
