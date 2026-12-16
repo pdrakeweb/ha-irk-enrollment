@@ -3150,10 +3150,15 @@ class IrkEnrollmentPanel extends HTMLElement {
       };
     };
     const proxies = [];
+    const seenProxyNames = new Set();
     for (const row of liveRows) {
       const id = row.proxy_id || row.id;
-      if (!id || seenProxyIds.has(id)) continue;
+      const nameKey = String(row.proxy || row.proxy_name || row.name || "")
+        .trim().replace(/\s+/g, " ").toLowerCase();
+      if (!id || seenProxyIds.has(id) ||
+          (nameKey && seenProxyNames.has(nameKey))) continue;
       seenProxyIds.add(id);
+      if (nameKey) seenProxyNames.add(nameKey);
       proxies.push(toProxy(row, savedById.get(id)));
     }
     // Saved placements for proxies not currently discovered stay
