@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.12.1 — 2026-12-16
+
+- Proxy Health scanner matching covers ESP32 Bluetooth interface
+  MAC offsets; last BLE advertisement/devices heard read scanner
+  discovered-device timestamps, not changed-advertisement callbacks
+  only.
+
 ## 0.12.0 — 2026-12-16
 
 - Proxy Health separates Connected, Last BLE advertisement (any

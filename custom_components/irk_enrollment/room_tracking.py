@@ -316,7 +316,18 @@ class RoomTracker:
                 del devices[addr]
 
     def _current_scanner_sources(self) -> set[str] | None:
-        """Connected scanner sources, or None if API unavailable."""
+        snapshot = self._scanner_snapshot()
+        if snapshot is None:
+            return None
+        return {row["source"] for row in snapshot}
+
+    def _scanner_snapshot(self) -> list[dict] | None:
+        """Connected scanners with last-advertisement evidence.
+
+        Scanner objects are habluetooth internals; read defensively.
+        discovered-device timestamps give every advertisement, while
+        the public callback only fires on changed advertisements.
+        """
         try:
             from homeassistant.components import bluetooth
 
@@ -324,11 +335,60 @@ class RoomTracker:
         except Exception:
             _LOGGER.debug("Current scanners unavailable", exc_info=True)
             return None
-        return {
-            str(getattr(scanner, "source", "") or "").lower()
-            for scanner in scanners
-            if getattr(scanner, "source", None)
-        }
+        rows = []
+        for scanner in scanners:
+            source = str(getattr(scanner, "source", "") or "").lower()
+            if not source:
+                continue
+            timestamps = getattr(
+                scanner, "_discovered_device_timestamps", None
+            )
+            devices = {}
+            if isinstance(timestamps, dict):
+                for address, stamp in timestamps.items():
+                    try:
+                        devices[str(address).lower()] = float(stamp)
+                    except (TypeError, ValueError):
+                        continue
+            if not devices:
+                try:
+                    discovered = scanner.discovered_devices
+                except Exception:
+                    discovered = []
+                now_mono = time.monotonic()
+                for device in discovered or []:
+                    address = str(
+                        getattr(device, "address", "") or ""
+                    ).lower()
+                    if address:
+                        devices[address] = now_mono
+            rows.append(
+                {
+                    "source": source,
+                    "devices": devices,
+                    "last_stamp": max(devices.values(), default=None),
+                }
+            )
+        return rows
+
+    @staticmethod
+    def _scanner_source_matches(source: str, proxy_id: str) -> bool:
+        """ESP32 interface MACs differ by small last-octet offsets.
+
+        Bermuda proxy ids can be Wi-Fi/Ethernet MAC while HA scanner
+        source is Bluetooth MAC (base+2). Match same first five
+        octets within three counts.
+        """
+        try:
+            source_parts = [int(part, 16) for part in source.split(":")]
+            proxy_parts = [int(part, 16) for part in proxy_id.split(":")]
+        except ValueError:
+            return source.lower() == proxy_id.lower()
+        return (
+            len(source_parts) == len(proxy_parts) == 6
+            and source_parts[:5] == proxy_parts[:5]
+            and abs(source_parts[5] - proxy_parts[5]) <= 3
+        )
 
     def async_stop(self) -> None:
         if self._ble_callback_unsub is not None:
@@ -1426,7 +1486,7 @@ class RoomTracker:
         """
         now_mono = time.monotonic()
         config, _ = self._effective_config()
-        scanner_sources = self._current_scanner_sources()
+        scanner_snapshot = self._scanner_snapshot()
         window_s = 300
         groups: dict[str, list[str]] = {}
         for proxy_id, name in self._proxy_names.items():
@@ -1454,22 +1514,47 @@ class RoomTracker:
                 (self._proxy_heartbeat.get(pid, 0.0) for pid in proxy_ids),
                 default=0.0,
             ) or None
+            matching_scanners = [
+                row for row in (scanner_snapshot or [])
+                if any(
+                    self._scanner_source_matches(row["source"], pid)
+                    for pid in proxy_ids
+                )
+            ]
             ble_stamp = max(
-                (self._ble_last_advertisement.get(pid.lower(), 0.0)
-                 for pid in proxy_ids),
+                [self._ble_last_advertisement.get(pid.lower(), 0.0)
+                 for pid in proxy_ids]
+                + [row["last_stamp"] or 0.0 for row in matching_scanners]
+                + [
+                    stamp
+                    for source, stamp in self._ble_last_advertisement.items()
+                    if any(
+                        self._scanner_source_matches(source, pid)
+                        for pid in proxy_ids
+                    )
+                ],
                 default=0.0,
             ) or None
             ble_devices: set[str] = set()
-            for pid in proxy_ids:
-                for address, seen in self._ble_devices.get(pid.lower(), {}).items():
+            for source, devices in self._ble_devices.items():
+                if not any(
+                    self._scanner_source_matches(source, pid)
+                    for pid in proxy_ids
+                ):
+                    continue
+                for address, seen in devices.items():
                     if now_mono - seen <= window_s:
                         ble_devices.add(address)
-            if scanner_sources is None:
+            for row in matching_scanners:
+                for address, seen in row["devices"].items():
+                    if now_mono - seen <= window_s:
+                        ble_devices.add(
+                            hashlib.sha256(address.encode()).hexdigest()[:16]
+                        )
+            if scanner_snapshot is None:
                 connected = None
             else:
-                connected = any(
-                    pid.lower() in scanner_sources for pid in proxy_ids
-                )
+                connected = bool(matching_scanners)
             ble_age = (
                 round(now_mono - ble_stamp, 1) if ble_stamp else None
             )

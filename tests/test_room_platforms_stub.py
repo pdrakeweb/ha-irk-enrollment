@@ -981,7 +981,10 @@ class ProxyHealthAllBleTest(unittest.TestCase):
             barn: "Barn Bluetooth Gateway",
         }
         tracker._proxy_heartbeat = {}
-        tracker._current_scanner_sources = lambda: {basement, barn}
+        tracker._scanner_snapshot = lambda: [
+            {"source": basement, "devices": {"cc:b5:4c:42:4d:72": 995.0}, "last_stamp": 995.0},
+            {"source": "3c:8a:1f:86:84:22", "devices": {"aa:bb:cc:dd:ee:99": 990.0}, "last_stamp": 990.0},
+        ]
         real_time = rt.time
         rt.time = SimpleNamespace(monotonic=lambda: 1000.0, time=lambda: 0.0)
         try:
