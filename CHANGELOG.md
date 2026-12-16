@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.6 — 2026-12-16
+
+- Setup Wizard proxy locations collapse stale Bermuda scanner
+  aliases to one canonical proxy per physical gateway. Saved
+  locations migrate from alias refs to the canonical ref on
+  payload/save; panel also dedupes by normalized proxy name.
+
 ## 0.11.5 — 2026-12-16
 
 - Device detection and proxy health are separate. Per-device
