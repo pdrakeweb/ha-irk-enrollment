@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.14.2 — 2026-12-16
+
+- Compact panel layout: Calibration rooms are one dense table
+  (run checkbox, room, floor, windows, confirmed, unknown) with
+  selected-room detail only; connection pairs are counts with
+  collapsed lists, never a chip per pair. Empty Locations rooms
+  collapse to one compact section; Map rooms are a table; Setup
+  proxies are collapsed rows; count tiles panel-wide are one-line
+  stat strips.
+- Guided Calibration poll re-renders preserve scroll position and
+  focus without scrolling; action buttons are a sticky footer so
+  Start stays reachable.
+
 ## 0.14.1 — 2026-12-16
 
 - Panel module URL is content-hash versioned. Browsers and the HA

@@ -701,6 +701,29 @@ class IrkEnrollmentPanel extends HTMLElement {
           padding: 8px; }
         .tile .num { font-size: 20px; font-weight: 600; }
         .tile .lbl { font-size: 12px; color: var(--secondary-text-color); }
+        /* Compact layout: counts are one stat strip, lists are
+           dense rows/tables. No card or chip per item. */
+        .stat-strip { display: flex; flex-wrap: wrap; gap: 4px 18px;
+          margin: 8px 0; padding: 8px 10px; border: 1px solid
+          var(--divider-color); border-radius: 8px;
+          background: var(--secondary-background-color);
+          font-variant-numeric: tabular-nums; }
+        .stat-strip .stat b { font-size: 17px; font-weight: 700; }
+        .stat-strip .stat span { color: var(--secondary-text-color);
+          font-size: 12px; margin-left: 5px; }
+        .compact-table { width: 100%; border-collapse: collapse;
+          font-variant-numeric: tabular-nums; }
+        .compact-table th, .compact-table td { padding: 6px 8px;
+          text-align: left; border-bottom: 1px solid
+          var(--divider-color); vertical-align: middle; }
+        .compact-table th { font-size: 11px; text-transform: uppercase;
+          color: var(--secondary-text-color); }
+        .compact-table .num { text-align: right; }
+        .compact-table tr.selected td {
+          background: var(--secondary-background-color); }
+        .compact-scroll { overflow-x: auto; }
+        .compact-scroll:focus-visible { outline: 2px solid
+          var(--primary-color); outline-offset: 1px; }
         details { font-size: 13px; color: var(--secondary-text-color);
           margin: 6px 0; }
         summary { cursor: pointer; }
@@ -883,15 +906,15 @@ class IrkEnrollmentPanel extends HTMLElement {
           color: var(--secondary-text-color); }
         .status-line.is-error { color: var(--error-color, #db4437); }
         [hidden] { display: none !important; }
-        .room-sections { display: grid; gap: 12px; }
+        .room-sections { display: grid; gap: 8px; }
         .room-section { border: 1px solid var(--divider-color);
-          border-radius: 12px; padding: 12px;
+          border-radius: 8px; padding: 8px 12px;
           background: var(--card-background-color); }
-        .room-section.empty { opacity: 0.72; border-style: dashed; }
+        .room-section.empty { opacity: 0.85; border-style: dashed; }
         .room-section-head { display: flex; justify-content: space-between;
-          gap: 10px; align-items: baseline; margin-bottom: 8px;
+          gap: 10px; align-items: baseline; margin-bottom: 4px;
           flex-wrap: wrap; }
-        .room-section-head h3 { font-size: 20px; margin: 0;
+        .room-section-head h3 { font-size: 17px; margin: 0;
           min-width: 0; overflow-wrap: anywhere; }
         .room-section-head .badge { flex: none; }
         .room-empty { color: var(--secondary-text-color); margin: 4px 0; }
@@ -900,8 +923,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         .room-section button[data-loc-toggle] { min-width: 40px;
           min-height: 40px; }
         @media (max-width: 620px) {
-          .room-section { padding: 10px; }
-          .room-section-head h3 { font-size: 18px; }
+          .room-section { padding: 8px; }
+          .room-section-head h3 { font-size: 16px; }
         }
         .rule-flow { display: grid; gap: 12px; }
         .rule-card { border: 1px solid var(--divider-color);
@@ -929,43 +952,59 @@ class IrkEnrollmentPanel extends HTMLElement {
         .rule-flow > * { min-width: 0; }
         .rule-state-wrap { margin-left: auto; text-align: right; }
         .cal-diagram { border: 1px solid var(--divider-color);
-          border-radius: 12px; padding: 12px; margin: 10px 0;
+          border-radius: 8px; padding: 10px 12px; margin: 10px 0;
           background: var(--card-background-color); }
-        .cal-room-grid { display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-          gap: 10px; }
+        .cal-room-table { min-width: 560px; }
+        .cal-room-table .cal-room { margin: 0; padding: 6px 8px;
+          min-height: 40px; background: transparent; border: 0;
+          border-radius: 6px; color: var(--primary-text-color);
+          font-weight: 650; text-align: left; }
+        .cal-room-table .cal-room:hover {
+          background: var(--secondary-background-color); }
+        .cal-room-table .cal-room[aria-pressed="true"] {
+          color: var(--primary-color);
+          box-shadow: inset 3px 0 0 var(--primary-color); }
+        .cal-room-table .th-short { display: none; }
         @media (max-width: 620px) {
-          .cal-room-grid { grid-template-columns: 1fr 1fr; }
-          .cal-room { min-height: 104px; padding: 10px; }
+          .cal-room-table .th-short { display: inline; }
         }
-        .cal-room { text-align: left; min-height: 92px; margin: 0;
-          border: 1px solid var(--divider-color); border-radius: 12px;
-          padding: 12px; background: var(--secondary-background-color);
-          color: var(--primary-text-color); }
-        .cal-room[aria-pressed="true"] { border: 2px solid var(--primary-color); }
-        .cal-room .room-name { display: block; font-size: 18px;
-          font-weight: 700; }
-        .cal-room .room-meta { display: block; margin-top: 6px;
-          color: var(--secondary-text-color); font-size: 12px; }
-        .cal-edges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-        .cal-edge { border: 1px solid var(--divider-color);
-          border-radius: 999px; padding: 4px 9px; font-size: 12px; }
-        .cal-edge.unknown { border-style: dashed;
+        .cal-room-table input[type="checkbox"] { width: 20px;
+          height: 20px; vertical-align: middle; }
+        .cal-selected-detail { margin-top: 8px; font-size: 13px;
           color: var(--secondary-text-color); }
+        .cal-selected-detail b { color: var(--primary-text-color); }
+        .cal-connections { margin-top: 6px; }
+        .cal-connections summary { min-height: 32px; }
+        @media (max-width: 620px) {
+          .cal-room-table { min-width: 0; font-size: 12px; }
+          .cal-room-table .col-floor { display: none; }
+          .cal-room-table th, .cal-room-table td { padding: 5px 4px; }
+          .cal-room-table .cal-room { padding: 6px 4px; }
+          .cal-room-table .th-full { display: none; }
+        }
         .guided-instruction { font-size: 22px; font-weight: 650;
           line-height: 1.3; margin: 12px 0; }
         .guided-countdown { font-size: 34px; font-weight: 700;
           font-variant-numeric: tabular-nums; margin: 8px 0; }
         .guided-actions { display: flex; gap: 10px; flex-wrap: wrap;
-          margin: 14px 0; }
+          margin: 14px 0; position: sticky; bottom: 0; z-index: 5;
+          padding: 10px 0 calc(10px + env(safe-area-inset-bottom, 0px));
+          background: var(--card-background-color);
+          border-top: 1px solid var(--divider-color); }
         .guided-actions button { min-height: 56px; min-width: 150px;
+          flex: 1 1 180px; }
           font-size: 16px; margin: 0; }
-        .guided-checks { display: flex; gap: 8px; flex-wrap: wrap;
-          margin: 6px 0; }
-        .guided-checks label { display: flex; gap: 7px; align-items: center;
-          border: 1px solid var(--divider-color); border-radius: 8px;
-          padding: 10px 12px; margin: 0; color: var(--primary-text-color);
-          font-size: 14px; }
+        .guided-checks { display: grid; margin: 6px 0;
+          border-top: 1px solid var(--divider-color); }
+        .guided-checks label { display: flex; gap: 8px; align-items: center;
+          border-bottom: 1px solid var(--divider-color);
+          padding: 7px 4px; margin: 0; color: var(--primary-text-color);
+          font-size: 14px; min-height: 40px; box-sizing: border-box; }
+        .guided-checks .sub { display: inline; margin-left: auto;
+          text-align: right; }
+        .guided-spots { display: flex; flex-wrap: wrap; gap: 0 18px;
+          border-top: 0; }
+        .guided-spots label { border-bottom: 0; }
         .guided-checks input { width: 20px; height: 20px; }
         /* Setup Wizard (HA-native): step strip with real per-step
            counts, progress bar, list rows, footer nav. */
@@ -1008,10 +1047,14 @@ class IrkEnrollmentPanel extends HTMLElement {
           color: var(--secondary-text-color); }
         .setup-table-wrap { overflow-x: auto; }
         .setup-table-wrap table { min-width: 560px; }
-        .setup-proxy { border: 1px solid var(--divider-color);
-          border-radius: 12px; padding: 12px; margin: 10px 0;
+        .setup-proxy { border-bottom: 1px solid var(--divider-color);
+          padding: 4px 2px; margin: 0;
           background: var(--card-background-color); }
-        .setup-proxy h3 { margin-top: 0; }
+        .setup-proxy > summary { cursor: pointer; min-height: 44px;
+          display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+          font-weight: 650; color: var(--primary-text-color); }
+        .setup-proxy > summary .hint { font-weight: 400; }
+        .setup-proxy-body { padding: 4px 0 10px; }
         #tab-setup input, #tab-setup select { min-height: 40px; }
         #tab-setup .area-list label { min-height: 44px; padding: 2px 6px;
           border-radius: 8px; margin: 0; }
@@ -1791,6 +1834,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     return Math.round(Math.min(1, Math.max(0, frac)) * 1000) / 10;
   }
 
+  _statStrip(items) {
+    return `<div class="stat-strip">` + items.map(([value, label]) =>
+      `<span class="stat"><b>${value}</b><span>${label}</span></span>`
+    ).join("") + `</div>`;
+  }
+
   _bar(pct, label) {
     if (pct == null) return "-";
     return `<div class="bar" role="img" aria-label="${this._esc(label)} ${pct}%">` +
@@ -1901,18 +1950,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       proxies.filter((r) => r.connected === true).length;
     const unknownCount =
       proxies.filter((r) => r.connected !== true && r.connected !== false).length;
-    const tile = (num, lbl) =>
-      `<div class="tile"><div class="num">${num == null ? "Unknown" : num}</div>` +
-      `<div class="lbl">${lbl}</div></div>`;
-    const tiles = `<div class="grid">` +
-      tile(bermuda.active_proxies, "Bermuda active proxies") +
-      tile(bermuda.total_proxies, "Bermuda total proxies") +
-      tile(bermuda.visible_devices, "Bermuda visible devices") +
-      tile(bermuda.total_devices, "Bermuda total devices") +
+    const tile = (num, lbl) => [num == null ? "Unknown" : num, lbl];
+    const tiles = this._statStrip([
+      tile(bermuda.active_proxies, "Bermuda active proxies"),
+      tile(bermuda.total_proxies, "Bermuda total proxies"),
+      tile(bermuda.visible_devices, "Bermuda visible devices"),
+      tile(bermuda.total_devices, "Bermuda total devices"),
       tile(`${connectedCount}/${proxies.length}`,
         "Connected proxies" +
-        (unknownCount ? ` (${unknownCount} unknown)` : "")) +
-      `</div>`;
+        (unknownCount ? ` (${unknownCount} unknown)` : "")),
+    ]);
     if (!proxies.length) {
       return tiles +
         '<p class="hint">No proxy records. Bermuda counts above ' +
@@ -2258,8 +2305,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       const prob = this._pct((loc.belief_by_room || {})[name] != null
         ? loc.belief_by_room[name]
         : (loc.credible_set_probs || {})[name]);
-      return `<span class="chip">${this._esc(name)}${prob == null ? "" : ` ${prob}%`}</span>`;
-    }).join("");
+      return `${this._esc(name)}${prob == null ? "" : ` ${prob}%`}`;
+    }).join(" · ");
     const beliefSource = loc.belief_by_room &&
         Object.keys(loc.belief_by_room).length
       ? loc.belief_by_room : loc.belief;
@@ -2427,9 +2474,9 @@ class IrkEnrollmentPanel extends HTMLElement {
     const deviceName = ({ device, index }) =>
       [device.person_label, device.device_label]
         .filter(Boolean).join(" / ") || String(index);
-    return note +
-      `<div class="room-sections" data-locations-layout="room-cards">` +
-      rooms.map((group, roomIndex) => {
+    const occupied = rooms.filter((g) => g.items.length);
+    const empty = rooms.filter((g) => !g.items.length);
+    const occupiedHtml = occupied.map((group, roomIndex) => {
         const room = group.selectedName || group.name;
         const items = [...group.items].sort((a, b) =>
           deviceName(a).localeCompare(deviceName(b)) ||
@@ -2439,20 +2486,43 @@ class IrkEnrollmentPanel extends HTMLElement {
             Boolean(this._locExpanded[this._deviceKey(device, index)]),
             "data-loc-toggle")).join("");
         const headingId = `room-section-heading-${roomIndex}`;
-        return `<section class="room-section${items.length ? "" : " empty"}" ` +
+        return `<section class="room-section" ` +
           `data-room-section="${this._esc(room)}" ` +
           `data-room-kind="${group.kind}" ` +
-          `data-room-empty="${items.length === 0}" ` +
+          `data-room-empty="false" ` +
           `aria-labelledby="${headingId}">` +
           `<div class="room-section-head">` +
           `<h3 id="${headingId}">${this._esc(room)}</h3>` +
           `<span class="badge">${items.length} device${items.length === 1 ? "" : "s"}</span></div>` +
-          (items.length
-            ? this._deviceTableHtml(rows, `Devices in ${room}`)
-            : '<p class="room-empty">No tracked devices ' +
-              "assigned here.</p>") +
+          this._deviceTableHtml(rows, `Devices in ${room}`) +
           `</section>`;
-      }).join("") + `</div>`;
+      }).join("");
+    // Empty selected rooms: one compact section, one row per room,
+    // still last. No full card per empty room.
+    const emptyHtml = empty.length
+      ? `<section class="room-section empty" ` +
+        `data-empty-rooms="${empty.length}" ` +
+        `aria-labelledby="room-section-heading-empty">` +
+        `<div class="room-section-head">` +
+        `<h3 id="room-section-heading-empty">Empty selected rooms</h3>` +
+        `<span class="badge">${empty.length} room${empty.length === 1 ? "" : "s"} · 0 devices</span></div>` +
+        `<div class="compact-scroll" tabindex="0" role="region" ` +
+        `aria-label="Empty selected rooms"><table class="compact-table">` +
+        `<thead><tr><th scope="col">Room</th>` +
+        `<th scope="col" class="num">Devices</th></tr></thead><tbody>` +
+        empty.map((group) => {
+          const room = group.selectedName || group.name;
+          return `<tr data-room-section="${this._esc(room)}" ` +
+            `data-room-kind="${group.kind}" data-room-empty="true">` +
+            `<td>${this._esc(room)}</td><td class="num">0</td></tr>`;
+        }).join("") +
+        `</tbody></table></div>` +
+        `<p class="room-empty">No tracked devices assigned here.</p>` +
+        `</section>`
+      : "";
+    return note +
+      `<div class="room-sections" data-locations-layout="room-cards">` +
+      occupiedHtml + emptyHtml + `</div>`;
   }
 
   // ---- map view -----------------------------------------------------
@@ -2579,13 +2649,24 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (!groups.length) {
       return '<p class="hint">No rooms or devices yet.</p>';
     }
-    return `<div class="grid" data-map-tiles="rooms">${groups.map((g) =>
-      `<div class="tile"><div class="lbl">${this._esc(g.name)}</div>` +
-      `<div class="num">${g.members.length}</div>` +
-      g.members.map((d) =>
-        `<div class="lbl">${this._esc(d.who)}` +
-        `${d.pct == null ? "" : ` ${d.pct}%`}</div>${this._bar(d.pct, "Confidence")}`
-      ).join("") + `</div>`).join("")}</div>`;
+    return `<div class="compact-scroll" tabindex="0" role="region" ` +
+      `aria-label="Rooms and devices"><table class="compact-table" ` +
+      `data-map-tiles="rooms"><thead><tr><th scope="col">Room</th>` +
+      `<th scope="col" class="num">Devices</th><th scope="col">Device</th>` +
+      `<th scope="col">Confidence</th><th scope="col" class="num">%</th>` +
+      `</tr></thead><tbody>` +
+      groups.map((g) => g.members.length
+        ? g.members.map((d, i) =>
+            `<tr>${i === 0
+              ? `<td rowspan="${g.members.length}">${this._esc(g.name)}</td>` +
+                `<td class="num" rowspan="${g.members.length}">${g.members.length}</td>`
+              : ""}<td>${this._esc(d.who)}</td>` +
+            `<td>${this._bar(d.pct, "Confidence")}</td>` +
+            `<td class="num">${d.pct == null ? "-" : d.pct + "%"}</td></tr>`
+          ).join("")
+        : `<tr><td>${this._esc(g.name)}</td><td class="num">0</td>` +
+          `<td colspan="3" class="hint">No devices</td></tr>`
+      ).join("") + `</tbody></table></div>`;
   }
 
   _mapHtml() {
@@ -2723,12 +2804,13 @@ class IrkEnrollmentPanel extends HTMLElement {
         `${this._esc(device.short)}</text>`;
     }).join("");
     const floorName = (floors.find((f) => f.id === floorId) || {}).name;
-    const chips =
-      `<span class="chip">${this._esc(floorName || "Floor")}</span>` +
-      `<span class="chip">Rooms ${onFloor.length}</span>` +
-      `<span class="chip">Proxies ${proxies.length}/${allProxies.length}</span>` +
-      `<span class="chip">Devices ${placed.length}/${devices.length}</span>` +
-      (map.source ? `<span class="chip">Source ${this._esc(map.source)}</span>` : "");
+    const chips = this._statStrip([
+      [this._esc(floorName || "Floor"), "Floor"],
+      [onFloor.length, "Rooms"],
+      [`${proxies.length}/${allProxies.length}`, "Proxies"],
+      [`${placed.length}/${devices.length}`, "Devices placed"],
+      ...(map.source ? [[this._esc(map.source), "Source"]] : []),
+    ]);
     const deviceTable = devices.length
       ? `<table><tr><th>Device</th><th>Room</th><th>Confidence</th><th>%</th>` +
         `<th>On map</th></tr>${devices.map((d) => {
@@ -2740,7 +2822,7 @@ class IrkEnrollmentPanel extends HTMLElement {
             `<td>${isPlaced ? "yes" : "no"}</td></tr>`;
         }).join("")}</table>`
       : '<p class="hint">No devices yet.</p>';
-    return selector + `<div>${chips}</div>` +
+    return selector + chips +
       (map.error ? `<p class="error">Refresh failed: ${this._esc(map.error)}</p>` : "") +
       `<svg class="map-svg" data-map-svg="floor-plan" role="img" ` +
       `aria-label="Floor plan, ${this._esc(floorName || "floor")}" ` +
@@ -3711,13 +3793,15 @@ class IrkEnrollmentPanel extends HTMLElement {
     const label = (d) =>
       [d.person_label, d.device_label].filter(Boolean).join(" / ") ||
       `Device ${d.index}`;
-    return `<div class="grid">` +
-      `<div class="tile"><div class="num">${checks.selected_areas || 0}</div><div class="lbl">Selected rooms</div></div>` +
-      `<div class="tile"><div class="num">${checks.confirmed_edges || 0}</div><div class="lbl">Confirmed connections</div></div>` +
-      `<div class="tile"><div class="num">${checks.unknown_pairs || 0}</div><div class="lbl">Unknown room pairs</div></div>` +
-      `<div class="tile"><div class="num">${checks.proxies_online || 0}/${checks.proxies_total || 0}</div><div class="lbl">Proxy records online</div></div>` +
-      `<div class="tile"><div class="num">${heardCount}/${selected.length}</div><div class="lbl">${multi ? "Selected devices heard" : "Device heard"}</div></div>` +
-      `</div>` +
+    return this._statStrip([
+      [checks.selected_areas || 0, "Selected rooms"],
+      [checks.confirmed_edges || 0, "Confirmed connections"],
+      [checks.unknown_pairs || 0, "Unknown room pairs"],
+      [`${checks.proxies_online || 0}/${checks.proxies_total || 0}`,
+        "Proxy records online"],
+      [`${heardCount}/${selected.length}`,
+        multi ? "Selected devices heard" : "Device heard"],
+    ]) +
       (!selected.length
         ? `<p class="warn">No device selected. Check at least one device.</p>`
         : notHeard.map((d) =>
@@ -3752,36 +3836,75 @@ class IrkEnrollmentPanel extends HTMLElement {
     const edges = payload.confirmed_edges || [];
     const unknown = payload.unknown_pairs || [];
     const touches = (rows, id) =>
-      rows.filter((e) => e.a === id || e.b === id).length;
-    const rooms = areas.map((area) => {
-      const windows = devices.reduce(
-        (sum, d) => sum +
-          (Number((d.calibration_counts || {})[area.name]) || 0), 0);
+      rows.filter((e) => e.a === id || e.b === id);
+    const windowsFor = (area) => devices.reduce(
+      (sum, d) => sum +
+        (Number((d.calibration_counts || {})[area.name]) || 0), 0);
+    // One dense table replaces the room-card grid and the separate
+    // "Rooms in this run" checkbox list: checkbox = in this run,
+    // room name button = calibrate only that room.
+    const rows = areas.map((area) => {
       const pressed = selectedRooms.has(area.area_id);
-      return `<button type="button" class="cal-room" ` +
+      return `<tr${pressed ? ' class="selected"' : ""}>` +
+        `<td><input type="checkbox" data-guided-room="${this._esc(area.area_id)}"` +
+        `${pressed ? " checked" : ""} ` +
+        `aria-label="Include ${this._esc(area.name)} in this run"></td>` +
+        `<td><button type="button" class="cal-room" ` +
         `data-cal-room="${this._esc(area.area_id)}" ` +
         `aria-pressed="${pressed}" ` +
         `aria-label="Calibrate ${this._esc(area.name)} only">` +
-        `<span class="room-name">${this._esc(area.name)}</span>` +
-        `<span class="room-meta">${this._esc(area.floor_name || "Floor unknown")} · ` +
-        `${windows} windows (${devices.length} selected device${devices.length === 1 ? "" : "s"})</span>` +
-        `<span class="room-meta">${touches(edges, area.area_id)} confirmed · ` +
-        `${touches(unknown, area.area_id)} unknown connections</span>` +
-        `</button>`;
+        `${this._esc(area.name)}</button></td>` +
+        `<td class="col-floor">${this._esc(area.floor_name || "Floor unknown")}</td>` +
+        `<td class="num">${windowsFor(area)}</td>` +
+        `<td class="num">${touches(edges, area.area_id).length}</td>` +
+        `<td class="num">${touches(unknown, area.area_id).length}</td></tr>`;
     }).join("");
-    const chips = edges.map((e) =>
-      `<span class="cal-edge">${this._esc(e.a_room)} - ${this._esc(e.b_room)}</span>`
-    ).join("") + unknown.map((e) =>
-      `<span class="cal-edge unknown">${this._esc(e.a_room)} - ` +
-      `${this._esc(e.b_room)} · unknown</span>`
-    ).join("");
+    const selectedAreas = areas.filter((a) => selectedRooms.has(a.area_id));
+    const selectedIds = new Set(selectedAreas.map((a) => a.area_id));
+    const selectedEdges = edges.filter(
+      (e) => selectedIds.has(e.a) || selectedIds.has(e.b));
+    const selectedUnknown = unknown.filter(
+      (e) => selectedIds.has(e.a) || selectedIds.has(e.b));
+    const pairList = (rowsToList) =>
+      `<div class="compact-scroll" tabindex="0" role="region" ` +
+      `aria-label="Room connections"><table class="compact-table">` +
+      `<tr><th>Room A</th><th>Room B</th></tr>` +
+      rowsToList.map((e) =>
+        `<tr><td>${this._esc(e.a_room)}</td>` +
+        `<td>${this._esc(e.b_room)}</td></tr>`).join("") +
+      `</table></div>`;
+    // Selected-room detail only; every other pair is a count.
+    // Confirmed and unknown lists stay collapsed until opened.
+    const detail = selectedAreas.length
+      ? `<p class="cal-selected-detail">Selected: <b>` +
+        `${selectedAreas.map((a) => this._esc(a.name)).join(", ")}</b> · ` +
+        `${selectedAreas.reduce((sum, a) => sum + windowsFor(a), 0)} windows ` +
+        `(${devices.length} selected device${devices.length === 1 ? "" : "s"}) · ` +
+        `${selectedEdges.length} confirmed · ` +
+        `${selectedUnknown.length} unknown connections</p>`
+      : `<p class="cal-selected-detail">No room selected for this run.</p>`;
+    const connections =
+      (selectedEdges.length
+        ? `<details class="cal-connections"><summary>Confirmed ` +
+          `connections for selected rooms (${selectedEdges.length})</summary>` +
+          pairList(selectedEdges) + `</details>` : "") +
+      (selectedUnknown.length
+        ? `<details class="cal-connections"><summary>Unknown pairs ` +
+          `for selected rooms (${selectedUnknown.length})</summary>` +
+          pairList(selectedUnknown) + `</details>` : "");
     return `<div class="cal-diagram"><h3>Rooms and connections</h3>` +
-      `<p class="hint">Tap a room to calibrate only that room. ` +
-      `Checked devices capture at the same time; carry them together.</p>` +
-      `<div class="cal-room-grid">${rooms}</div>` +
-      (chips ? `<div class="cal-edges">${chips}</div>`
-        : `<p class="hint">No confirmed or unknown connections recorded.</p>`) +
-      `</div>`;
+      `<p class="hint">Check rooms for this run, or tap a room name ` +
+      `to calibrate only that room. Checked devices capture at the ` +
+      `same time; carry them together.</p>` +
+      `<div class="compact-scroll" tabindex="0" role="region" ` +
+      `aria-label="Calibration rooms"><table class="compact-table ` +
+      `cal-room-table"><thead><tr><th scope="col">Run</th>` +
+      `<th scope="col">Room</th><th scope="col" class="col-floor">Floor</th>` +
+      `<th scope="col" class="num"><span class="th-full">Windows</span><span class="th-short">Win</span></th>` +
+      `<th scope="col" class="num"><span class="th-full">Confirmed</span><span class="th-short">Conf</span></th>` +
+      `<th scope="col" class="num"><span class="th-full">Unknown</span><span class="th-short">Unk</span></th></tr></thead>` +
+      `<tbody>${rows}</tbody></table></div>` +
+      detail + connections + `</div>`;
   }
 
   _guidedDeviceChecksHtml() {
@@ -3828,11 +3951,6 @@ class IrkEnrollmentPanel extends HTMLElement {
       `</div>`;
     if (view === "calibration") {
       const selectedRooms = new Set(form.rooms || payload.selected_area_ids || []);
-      const rooms = (payload.areas || []).map((area) =>
-        `<label><input type="checkbox" data-guided-room="${this._esc(area.area_id)}"` +
-        `${selectedRooms.has(area.area_id) ? " checked" : ""}> ${this._esc(area.name)}` +
-        `${area.floor_name ? ` <span class="sub">${this._esc(area.floor_name)}</span>` : ""}</label>`
-      ).join("");
       const spots = ["center", "far corner", "occupied", "boundary"].map((spot) =>
         `<label><input type="checkbox" data-guided-spot="${spot}"` +
         `${form.spots.includes(spot) ? " checked" : ""}> ${spot}</label>`
@@ -3847,8 +3965,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       const canStart = this._guidedCanStartCalibration();
       return this._guidedPrechecksHtml() +
         this._calDiagramHtml(selectedRooms) + common +
-        `<h3>Rooms in this run</h3><div class="guided-checks">${rooms || '<span class="hint">No selected rooms. Use Setup Wizard first.</span>'}</div>` +
-        `<h3>Spots per room</h3><div class="guided-checks">${spots}</div>` +
+        `<h3>Spots per room</h3><div class="guided-checks guided-spots">${spots}</div>` +
         `<div class="rowflex">` +
         `<div><label for="guided-custom-spot">Custom spot</label>` +
         `<input id="guided-custom-spot" type="text" maxlength="80" value="${this._esc(form.customSpot)}" placeholder="e.g. couch arm"></div>` +
@@ -3879,10 +3996,16 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? `<table><tr><th>Room A</th><th>Room B</th></tr>${edges.map((edge) =>
             `<tr><td>${this._esc(edge.a_room)}</td><td>${this._esc(edge.b_room)}</td></tr>`).join("")}</table>`
         : `<p class="warn">No confirmed room connections. Transition route is blocked; no connections will be invented.</p>`) +
-      `<h3>Unknown pairs blocked from route (${unknown.length})</h3>` +
       (unknown.length
-        ? `<table><tr><th>Room A</th><th>Room B</th><th>Status</th></tr>${unknown.map((edge) =>
-            `<tr><td>${this._esc(edge.a_room)}</td><td>${this._esc(edge.b_room)}</td><td>Unknown</td></tr>`).join("")}</table>`
+        ? `<details class="cal-connections"><summary>Unknown pairs ` +
+          `blocked from route (${unknown.length})</summary>` +
+          `<div class="compact-scroll" tabindex="0" role="region" ` +
+          `aria-label="Unknown room pairs"><table class="compact-table">` +
+          `<tr><th>Room A</th><th>Room B</th><th>Status</th></tr>` +
+          unknown.map((edge) =>
+            `<tr><td>${this._esc(edge.a_room)}</td>` +
+            `<td>${this._esc(edge.b_room)}</td><td>Unknown</td></tr>`
+          ).join("") + `</table></div></details>`
         : `<p class="hint">No unknown selected-room pairs.</p>`) +
       `<div class="guided-actions">` +
       `<button class="primary" data-guided-start="transition"${this._busy || !edges.length ? " disabled" : ""}>Start guided transitions</button>` +
@@ -3945,16 +4068,18 @@ class IrkEnrollmentPanel extends HTMLElement {
           `</table></div>`
         : "";
       resultHtml = result.ok
-        ? `<div class="grid">` +
-          (result.windows != null
-            ? `<div class="tile"><div class="num">${result.windows}</div><div class="lbl">Windows${perDevice.length > 1 ? " (each device)" : ""}</div></div>` +
-              (perDevice.length > 1 ? ""
-                : `<div class="tile"><div class="num">${result.heard_windows}</div><div class="lbl">Heard windows</div></div>` +
-                  `<div class="tile"><div class="num">${result.all_absent_windows}</div><div class="lbl">All-absent windows</div></div>`) +
-              `<div class="tile"><div class="num">${result.proxies_heard}</div><div class="lbl">Proxies heard</div></div>`
-            : `<div class="tile"><div class="num">${result.latency_seconds == null ? "-" : result.latency_seconds + "s"}</div><div class="lbl">Threshold latency</div></div>` +
-              `<div class="tile"><div class="num">${result.arrival_latency_seconds == null ? "-" : result.arrival_latency_seconds + "s"}</div><div class="lbl">Arrival latency</div></div>`) +
-          `</div>` + perDeviceHtml
+        ? this._statStrip(result.windows != null
+            ? [[result.windows,
+                `Windows${perDevice.length > 1 ? " (each device)" : ""}`],
+               ...(perDevice.length > 1 ? []
+                 : [[result.heard_windows, "Heard windows"],
+                    [result.all_absent_windows, "All-absent windows"]]),
+               [result.proxies_heard, "Proxies heard"]]
+            : [[result.latency_seconds == null ? "-"
+                  : result.latency_seconds + "s", "Threshold latency"],
+               [result.arrival_latency_seconds == null ? "-"
+                  : result.arrival_latency_seconds + "s",
+                "Arrival latency"]]) + perDeviceHtml
         : `<p class="warn">${this._esc(result.error || run.error || "Item incomplete")}</p>`;
     }
     const actions = [];
@@ -3984,11 +4109,12 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<td class="status-${this._esc(row.status)}">${this._esc(row.status)}</td>` +
         `<td>${this._esc(detail)}</td></tr>`;
     }).join("");
-    return `<div class="grid">` +
-      `<div class="tile"><div class="num">${progress.current || 0}/${progress.total || 0}</div><div class="lbl">Current item</div></div>` +
-      `<div class="tile"><div class="num">${progress.done || 0}</div><div class="lbl">Done</div></div>` +
-      `<div class="tile"><div class="num">${progress.skipped || 0}</div><div class="lbl">Skipped</div></div>` +
-      `<div class="tile"><div class="num">${this._esc(run.phase)}</div><div class="lbl">Phase</div></div></div>` +
+    return this._statStrip([
+      [`${progress.current || 0}/${progress.total || 0}`, "Current item"],
+      [progress.done || 0, "Done"],
+      [progress.skipped || 0, "Skipped"],
+      [this._esc(run.phase), "Phase"],
+    ]) +
       `<div class="bar" role="img" aria-label="Guided progress ${pct}%">` +
       `<div data-guided-progress-pct="${pct}" style="width:${pct}%"></div></div>` +
       warnings.map((warning) => `<p class="warn">${this._esc(warning)}</p>`).join("") +
@@ -4034,12 +4160,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       `<tr><td>${this._esc(row.truth_area_id)}</td><td>${this._esc(row.confirmed_area_id)}</td><td>${row.samples}</td></tr>`
     ).join("");
     return `<h3>Latest transition score</h3>` +
-      `<div class="grid">` +
-      `<div class="tile"><div class="num">${metrics.dwell_samples || 0}</div><div class="lbl">Dwell samples</div></div>` +
-      `<div class="tile"><div class="num">${metrics.transition_latency_median_seconds == null ? "-" : metrics.transition_latency_median_seconds + "s"}</div><div class="lbl">Median latency</div></div>` +
-      `<div class="tile"><div class="num">${metrics.transition_latency_p90_seconds == null ? "-" : metrics.transition_latency_p90_seconds + "s"}</div><div class="lbl">p90 latency</div></div>` +
-      `<div class="tile"><div class="num">${metrics.flap_per_hour == null ? "-" : metrics.flap_per_hour}</div><div class="lbl">Flaps / hour</div></div>` +
-      `<div class="tile"><div class="num">${metrics.impossible_transitions || 0}</div><div class="lbl">Impossible transitions</div></div></div>` +
+      this._statStrip([
+        [metrics.dwell_samples || 0, "Dwell samples"],
+        [metrics.transition_latency_median_seconds == null ? "-"
+          : metrics.transition_latency_median_seconds + "s", "Median latency"],
+        [metrics.transition_latency_p90_seconds == null ? "-"
+          : metrics.transition_latency_p90_seconds + "s", "p90 latency"],
+        [metrics.flap_per_hour == null ? "-" : metrics.flap_per_hour,
+          "Flaps / hour"],
+        [metrics.impossible_transitions || 0, "Impossible transitions"],
+      ]) +
       `<table><tr><th>Metric</th><th>Value</th><th></th></tr>${metricRows}</table>` +
       `<h3>Gates</h3><table><tr><th>Gate</th><th>Value</th><th>Threshold</th><th>Result</th></tr>${gates}</table>` +
       (rooms ? `<h3>Per room</h3><table><tr><th>Room</th><th>Samples</th><th>Confirmed</th><th></th><th>Credible</th></tr>${rooms}</table>` : "") +
@@ -4114,6 +4244,57 @@ class IrkEnrollmentPanel extends HTMLElement {
         : `<p class="hint">No guided runs yet.</p>`);
   }
 
+  // Poll re-renders replace guided body HTML. Without this the
+  // momentary height collapse clamps the HA scroll container to
+  // the top every poll, making the bottom unreachable. Capture
+  // every scrolled ancestor (window, HA panel scroller, shadow
+  // scroll regions) and restore after the replacement.
+  _captureScroll() {
+    const saved = [];
+    const seen = new Set();
+    const save = (el) => {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      if (el.scrollTop || el.scrollLeft) {
+        saved.push([el, el.scrollTop, el.scrollLeft]);
+      }
+    };
+    if (typeof window !== "undefined") {
+      saved.push([window, window.scrollY || 0, window.scrollX || 0]);
+    }
+    if (typeof document !== "undefined") save(document.scrollingElement);
+    let node = this;
+    while (node) {
+      save(node);
+      node = node.parentElement ||
+        (node.getRootNode && node.getRootNode().host) || null;
+      if (node === this) break;
+    }
+    if (this.shadowRoot && this.shadowRoot.querySelectorAll) {
+      this.shadowRoot.querySelectorAll("*").forEach(save);
+    }
+    return saved;
+  }
+
+  _restoreScroll(saved) {
+    const apply = () => {
+      for (const [el, top, left] of saved || []) {
+        if (el === (typeof window !== "undefined" ? window : null)) {
+          if (window.scrollY !== top || window.scrollX !== left) {
+            window.scrollTo(left, top);
+          }
+        } else if (el && el.isConnected !== false) {
+          if (el.scrollTop !== top) el.scrollTop = top;
+          if (el.scrollLeft !== left) el.scrollLeft = left;
+        }
+      }
+    };
+    apply();
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(apply);
+    }
+  }
+
   _updateGuided(force) {
     if (!this._shellRendered) return;
     const root = this.shadowRoot;
@@ -4162,6 +4343,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           .find(([key]) => focused.dataset[key] != null)
       : null;
     const restoreValue = restore ? focused.dataset[restore[0]] : null;
+    const scroll = this._captureScroll();
     body.innerHTML = payload.active_run
       ? this._guidedActiveHtml(payload.active_run)
       : this._guidedSetupHtml();
@@ -4169,8 +4351,10 @@ class IrkEnrollmentPanel extends HTMLElement {
       const el = body.querySelector(
         `[${restore[1]}="${CSS.escape(restoreValue)}"]`
       );
-      if (el) el.focus();
+      // preventScroll: restoring focus must not yank the page.
+      if (el) el.focus({ preventScroll: true });
     }
+    this._restoreScroll(scroll);
   }
 
   // ---- calibration tab extras --------------------------------------
@@ -4503,11 +4687,13 @@ class IrkEnrollmentPanel extends HTMLElement {
     const rows = data.rows || [];
     const rooms = data.rooms || [];
     const status = String(data.status || "unknown").replaceAll("_", " ");
-    const tiles = `<div class="grid">` +
-      `<div class="tile"><div class="num">${this._esc(status)}</div><div class="lbl">Floorplan prior status</div></div>` +
-      `<div class="tile"><div class="num">${data.eligible_rooms || 0}</div><div class="lbl">Eligible rooms</div></div>` +
-      `<div class="tile"><div class="num">${data.matched_proxies || 0}/${data.eligible_proxies || 0}</div><div class="lbl">Matched / eligible proxies</div></div>` +
-      `<div class="tile"><div class="num">${data.blocked_rows || 0}</div><div class="lbl">Blocked rows</div></div></div>`;
+    const tiles = this._statStrip([
+      [this._esc(status), "Floorplan prior status"],
+      [data.eligible_rooms || 0, "Eligible rooms"],
+      [`${data.matched_proxies || 0}/${data.eligible_proxies || 0}`,
+        "Matched / eligible proxies"],
+      [data.blocked_rows || 0, "Blocked rows"],
+    ]);
     const warnings = (data.warnings || []).map((w) =>
       `<p class="${String(data.status).includes("placeholder") ? "warn" : "hint"}">${this._esc(w)}</p>`).join("");
     const roomRows = rooms.map((room) => {
@@ -4796,10 +4982,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         const fieldId = (field) => `setup-proxy-${i}-${field}`;
         const unknownProfile = p.profile_id &&
           !(s.profiles || []).some((profile) => profile.id === p.profile_id);
-        return `<section class="setup-proxy" aria-label="${this._esc(p.proxy_name)}">` +
-          `<h3><span class="dot ${cls}"></span>${this._esc(p.proxy_name)} ` +
+        const needsAttention =
+          this._proxyPlacementState(p) !== "Placed" || unknownProfile;
+        return `<details class="setup-proxy" aria-label="${this._esc(p.proxy_name)}"` +
+          `${needsAttention ? " open" : ""}>` +
+          `<summary><span class="dot ${cls}"></span>${this._esc(p.proxy_name)} ` +
           `<span class="badge">${this._proxyPlacementState(p)}</span> ` +
-          `<span class="badge">${this._proxyStatusText(p)}</span></h3>` +
+          `<span class="badge">${this._proxyStatusText(p)}</span> ` +
+          `<span class="hint">Effective offset ${this._esc(this._effectiveOffsetText(p))}</span></summary>` +
+          `<div class="setup-proxy-body">` +
           `<p class="hint">${p.heartbeat_age_s == null
             ? "Heartbeat unknown"
             : `Last heartbeat ${Math.round(p.heartbeat_age_s)}s ago`} · ` +
@@ -4836,7 +5027,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           `value="${this._esc(p.rssi_offset_override_db)}" ` +
           `placeholder="${p.bermuda_offset_db == null ? "" :
             `Bermuda ${p.bermuda_offset_db}`}"></div>` +
-          `</div></section>`;
+          `</div></div></details>`;
       }).join("");
       return banner +
         title("Step 3: Proxy locations") +
@@ -4871,13 +5062,13 @@ class IrkEnrollmentPanel extends HTMLElement {
       : [];
     return banner +
       title("Step 4: Review and save") +
-      `<div class="grid">` +
-      `<div class="tile"><div class="num">${s.selected.length}</div><div class="lbl">Locating areas</div></div>` +
-      `<div class="tile"><div class="num">${confirmed}/${s.adjacency.length}</div><div class="lbl">Connections confirmed</div></div>` +
-      `<div class="tile"><div class="num">${placed}/${s.proxies.length}</div><div class="lbl">Proxies placed</div></div>` +
-      `<div class="tile"><div class="num">${(s.profiles || []).length}</div><div class="lbl">Adjustment profiles</div></div>` +
-      `<div class="tile"><div class="num">${s.version == null ? "-" : this._esc(s.version)}</div><div class="lbl">Config version</div></div>` +
-      `</div>` +
+      this._statStrip([
+        [s.selected.length, "Locating areas"],
+        [`${confirmed}/${s.adjacency.length}`, "Connections confirmed"],
+        [`${placed}/${s.proxies.length}`, "Proxies placed"],
+        [(s.profiles || []).length, "Adjustment profiles"],
+        [s.version == null ? "-" : this._esc(s.version), "Config version"],
+      ]) +
       (s.selected.length ? "" :
         `<p class="warn">No locating areas selected: saving turns ` +
         `the room HMM off.</p>`) +
@@ -4942,6 +5133,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     body.innerHTML = this._setupHtml();
     this._setupRenderedStep = this._setup.step;
     if (!focus) return;
+    const target = focus && focus !== "title" && focus !== "errors"
+      ? body.querySelector(focus) : null;
+    if (target) {
+      const details = target.closest && target.closest("details");
+      if (details) details.open = true;
+    }
     const el = focus === "title"
       ? body.querySelector("[data-setup-title]")
       : focus === "errors"
@@ -5353,11 +5550,12 @@ class IrkEnrollmentPanel extends HTMLElement {
       const windows = (cal.devices || []).reduce(
         (sum, d) => sum + Object.values(d.calibration_counts || {})
           .reduce((a, b) => a + (Number(b) || 0), 0), 0);
-      const summary = `<div class="grid">` +
-        `<div class="tile"><div class="num">${sessions.length}</div><div class="lbl">Sessions</div></div>` +
-        `<div class="tile"><div class="num">${windows}</div><div class="lbl">Windows</div></div>` +
-        `<div class="tile"><div class="num">${(cal.rooms || []).length}</div><div class="lbl">HA areas</div></div>` +
-        `<div class="tile"><div class="num">${cal.shadow_mode ? "Shadow" : "-"}</div><div class="lbl">Mode</div></div></div>`;
+      const summary = this._statStrip([
+        [sessions.length, "Sessions"],
+        [windows, "Windows"],
+        [(cal.rooms || []).length, "HA areas"],
+        [cal.shadow_mode ? "Shadow" : "-", "Mode"],
+      ]);
       if (summaryEl.innerHTML !== summary) summaryEl.innerHTML = summary;
     }
   }
@@ -5854,14 +6052,11 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (summaryEl) {
       const counts = this._enrollmentSummary(this._enrollments);
       const tiles = this._enrollments.length
-        ? `<div class="grid">` +
-          [["Records", counts.records], ["Enrolled", counts.enrolled],
-           ["Verified", counts.verified],
-           ["Not verified", counts.notVerified]]
-            .map(([label, value]) =>
-              `<div class="tile"><div class="num">${value}</div>` +
-              `<div class="lbl">${label}</div></div>`).join("") +
-          `</div>`
+        ? this._statStrip([
+            [counts.records, "Records"], [counts.enrolled, "Enrolled"],
+            [counts.verified, "Verified"],
+            [counts.notVerified, "Not verified"],
+          ])
         : "";
       if (summaryEl.innerHTML !== tiles) summaryEl.innerHTML = tiles;
     }

@@ -126,8 +126,14 @@ assert(html.includes('data-cal-room="kitchen"'));
 assert(html.includes('aria-label="Calibrate Kitchen only"'));
 assert(html.includes("12 windows (1 selected device)"));
 assert(html.includes("1 confirmed · 1 unknown connections"));
-assert(html.includes('class="cal-edge unknown"'));
-assert(html.includes("Kitchen - Living Room · unknown"));
+assert(html.includes('class="compact-table cal-room-table"'));
+assert(!html.includes("cal-edge"), "no connection chips");
+assert(!html.includes("cal-room-grid"), "no room card grid");
+assert(html.includes("Unknown pairs for selected rooms (1)"));
+assert(html.includes("<details"), "connections collapsed");
+// Run checkbox lives in the room table, exactly once per room.
+assert.strictEqual(html.match(/data-guided-room="kitchen"/g).length, 1);
+assert.strictEqual(html.match(/data-guided-room="living_room"/g).length, 1);
 assert(html.includes('data-guided-device="0"'));
 assert(html.includes('data-guided-device="1"'));
 assert(html.includes("not heard now"));
@@ -256,6 +262,59 @@ assert(html.includes("far corner, occupied"));
 assert(html.includes("Latest transition score"));
 assert(html.includes('data-confidence-pct="80"'));
 assert(html.includes("Export JSON"));
+
+
+// Compact at Pete scale: 10 rooms, 45 unknown pairs render as one
+// table + counts, never 45 chips or 10 cards.
+{
+  const areas = Array.from({length: 10}, (_, i) => ({
+    area_id: `room${i}`, name: `Room ${i}`, floor_name: null,
+  }));
+  const unknown = [];
+  for (let i = 0; i < 10; i++) for (let j = i + 1; j < 10; j++) {
+    unknown.push({a: `room${i}`, b: `room${j}`,
+      a_room: `Room ${i}`, b_room: `Room ${j}`});
+  }
+  assert.strictEqual(unknown.length, 45);
+  const saved = panel._guided.payload;
+  panel._guided.payload = {...saved, areas,
+    selected_area_ids: areas.map((a) => a.area_id),
+    confirmed_edges: [], unknown_pairs: unknown,
+    prechecks: {...saved.prechecks, selected_areas: 10,
+      confirmed_edges: 0, unknown_pairs: 45}};
+  panel._guided.view = "calibration";
+  panel._guided.form.rooms = ["room0"];
+  const big = panel._guidedSetupHtml();
+  assert.strictEqual(big.match(/data-cal-room=/g).length, 10);
+  assert.strictEqual(big.match(/data-guided-room=/g).length, 10);
+  assert(!big.includes("cal-edge"));
+  assert(big.includes("Unknown pairs for selected rooms (9)"));
+  assert(big.includes("Selected: <b>Room 0</b>"));
+  panel._guided.payload = saved;
+  panel._guided.form.rooms = null;
+}
+
+// Scroll preservation: poll re-render restores scrolled ancestors
+// and window, focus restore uses preventScroll.
+{
+  const scroller = {scrollTop: 1234, scrollLeft: 0, isConnected: true};
+  panel.parentElement = scroller;
+  scroller.parentElement = null;
+  global.window.scrollY = 777; global.window.scrollX = 0;
+  let scrolledTo = null;
+  global.window.scrollTo = (x, y) => { scrolledTo = [x, y];
+    global.window.scrollX = x; global.window.scrollY = y; };
+  const saved = panel._captureScroll();
+  scroller.scrollTop = 0; global.window.scrollY = 0;
+  panel._restoreScroll(saved);
+  assert.strictEqual(scroller.scrollTop, 1234);
+  assert.deepStrictEqual(scrolledTo, [0, 777]);
+  panel.parentElement = null;
+  const src = fs.readFileSync(panelPath, "utf8");
+  assert(src.includes("el.focus({ preventScroll: true })"));
+  assert(src.includes("position: sticky; bottom: 0"),
+    "sticky guided action footer");
+}
 
 // Focus preservation: poll render defers while a guided input is focused.
 const body = {
