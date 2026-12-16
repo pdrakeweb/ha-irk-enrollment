@@ -8,6 +8,7 @@ sidebar entry is not the security boundary.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
@@ -34,6 +35,12 @@ async def async_register_panel(hass: HomeAssistant) -> None:
     if hass.data.get(_REGISTERED_KEY):
         return
     js_path = Path(__file__).parent / "www" / "irk-enrollment-panel.js"
+    # Content-hash the module URL. The unversioned URL let browsers
+    # and the HA service worker keep serving a previous panel build
+    # after HACS updates; a hash query changes exactly when the JS
+    # changes, so no manual hard-refresh is needed.
+    js_hash = hashlib.sha256(js_path.read_bytes()).hexdigest()[:12]
+    module_url = f"{PANEL_JS_URL}?v={js_hash}"
     await hass.http.async_register_static_paths(
         [StaticPathConfig(PANEL_JS_URL, str(js_path), cache_headers=False)]
     )
@@ -43,7 +50,7 @@ async def async_register_panel(hass: HomeAssistant) -> None:
         webcomponent_name=PANEL_WEBCOMPONENT,
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
-        module_url=PANEL_JS_URL,
+        module_url=module_url,
         embed_iframe=False,
         trust_external=False,
         require_admin=True,

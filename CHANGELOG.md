@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.1 — 2026-12-16
+
+- Panel module URL is content-hash versioned. Browsers and the HA
+  service worker no longer keep serving the previous panel build
+  after an update; redesigns appear without a hard-refresh.
+
 ## 0.14.0 — 2026-12-16
 
 - Selected page designs: Locations room cards with devices nested

@@ -1149,3 +1149,13 @@ class EnrollmentWizardHistoryTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("enrollment_panel_harness: all assertions passed",
                       result.stdout)
+
+
+class PanelCacheBustingTest(unittest.TestCase):
+    def test_module_url_content_hash_versioned(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        panel = (root / "custom_components/irk_enrollment/panel.py").read_text()
+        self.assertIn("hashlib.sha256(js_path.read_bytes())", panel)
+        self.assertIn('module_url = f"{PANEL_JS_URL}?v={js_hash}"', panel)
+        self.assertIn("module_url=module_url", panel)
+        self.assertNotIn("module_url=PANEL_JS_URL", panel)
