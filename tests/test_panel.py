@@ -439,7 +439,8 @@ class SetupWizardPanelTest(unittest.TestCase):
     def test_tab_order(self):
         js = _panel_js()
         order = [js.index(f'data-tab="{tab}"') for tab in (
-            "locations", "calibration", "setup", "enrollments", "wizard")]
+            "locations", "find-devices", "calibration", "setup",
+            "notifications", "enrollments", "wizard")]
         self.assertEqual(order, sorted(order))
         for marker in ("Calibration", "Setup Wizard", 'id="tab-calibration"',
                        'id="tab-setup"'):
@@ -593,7 +594,8 @@ class MapViewPanelTest(unittest.TestCase):
             "calibration_cancel", "calibration_delete",
             "calibration_export", "calibration_import", "locating",
             "locating_save", "map_export", "map_import", "room_state",
-            "proxy_health",
+            "proxy_health", "find_devices", "notifications",
+            "notifications_save",
         }
         used = set(re.findall(r"irk_enrollment/([a-z_]+)", js))
         self.assertLessEqual(used, backend)
@@ -688,3 +690,152 @@ class MapViewPanelTest(unittest.TestCase):
             "unknownPairCount",
         ):
             self.assertIn(marker, js)
+
+
+def _refresh_segment(js):
+    return js.split("async _refresh() {", 1)[1].split(
+        "// Mirror of core.wizard_stage", 1)[0]
+
+
+class FindDevicesPanelTest(unittest.TestCase):
+    def test_tab_search_and_contract(self):
+        js = _panel_js()
+        for marker in (
+            'data-tab="find-devices"', 'id="tab-find-devices"',
+            'id="tab-btn-find-devices"', "Find Devices",
+            'type: "irk_enrollment/find_devices"',
+            'id="find-search"', "Search person, device, or room",
+            'id="find-results"', 'id="find-status"',
+            "this._find.query = event.target.value",
+            "_findMatches(device, find.query)",
+            "No devices match",
+        ):
+            self.assertIn(marker, js)
+
+    def test_room_fallback_fields_and_honest_unknown(self):
+        js = _panel_js()
+        for marker in (
+            "confirmed_room", '"confirmed"',
+            "classifier_room", "classifier, unconfirmed",
+            "bermuda_area", '"Bermuda"',
+            '"Unknown"', "no room reported",
+            "classifier_confidence", "nearest_proxy",
+            "nearest_proxy_distance_ft", "toFixed(1)} ft",
+            "None heard", "distance unknown",
+            "last_seen", "data_age_seconds", "last seen unknown",
+            "proxies_heard", "Proxies heard",
+            "tracker_state", "verification", "guidance",
+            "stale: seconds > 900", 'badge">stale</span>',
+            "Shadow mode",
+            # Number(null) is 0: missing confidence/age/distance
+            # must read Unknown, never 0% / just now / 0.0 ft.
+            "missing data must read Unknown, never 0%",
+            "missing age must stay unknown",
+            "device.nearest_proxy_distance_ft == null",
+        ):
+            self.assertIn(marker, js)
+        # Confidence bar width is the exact percentage (shared _bar).
+        self.assertIn("this._bar(pct, \"Confidence\")", js)
+        self.assertIn('`<span class="sub">${pct}%</span>`', js)
+
+    def test_ring_button_only_when_supported(self):
+        js = _panel_js()
+        self.assertIn("device.ring_supported === true", js)
+        self.assertIn("data-find-ring=", js)
+        # No ring websocket command is invented.
+        self.assertNotIn("irk_enrollment/ring", js)
+        self.assertIn("no ring command is", js)
+
+    def test_poll_only_when_active_and_focus_safe(self):
+        js = _panel_js()
+        refresh = _refresh_segment(js)
+        self.assertIn(
+            'if (this._tab === "find-devices") this._loadFindDevices();',
+            refresh)
+        self.assertIn(
+            'if (tab === "find-devices") this._loadFindDevices();', js)
+        # The poll update touches only the results container; the
+        # shell search input is never assigned or replaced, and a
+        # focused control inside the results defers the redraw.
+        update = js.split("_updateFindDevices(force) {", 1)[1].split(
+            "_normalizeRule", 1)[0]
+        self.assertNotIn('getElementById("find-search").value =', update)
+        self.assertIn("results.contains(focused)", update)
+        self.assertIn("find.pendingRender = true", update)
+        self.assertIn("Showing last loaded data.", update)
+
+
+class NotificationsPanelTest(unittest.TestCase):
+    def test_tab_contract_and_form(self):
+        js = _panel_js()
+        for marker in (
+            'data-tab="notifications"', 'id="tab-notifications"',
+            'id="tab-btn-notifications"', "Notifications",
+            'type: "irk_enrollment/notifications"',
+            'type: "irk_enrollment/notifications_save"',
+            "rules: snapshot", "notify_services", "default_off",
+            'id="notif-rules"', 'id="notif-name"', 'id="notif-person"',
+            'id="notif-device"', 'id="notif-room"',
+            'id="notif-trigger"', 'value="enter"', 'value="exit"',
+            'value="dwell"', 'id="notif-dwell"', 'id="notif-quiet-start"',
+            'id="notif-quiet-end"', 'id="notif-target"',
+            'id="notif-cooldown"', 'id="notif-add"', 'id="notif-save"',
+            "Add rule", "Save rules", "Delete",
+            "data-rule-toggle=", "data-rule-delete=",
+            "No target (rule stays unarmed)",
+        ):
+            self.assertIn(marker, js)
+
+    def test_default_off_and_example_unarmed(self):
+        js = _panel_js()
+        for marker in (
+            "Notifications are off until a rule is enabled.",
+            "Default off", "New rules are created off",
+            "enabled: false",
+            "Example - unarmed", "example_kitchen_enter",
+            "Example: entered Kitchen", "not saved",
+            "never send", "Any person", "Any device",
+        ):
+            self.assertIn(marker, js)
+        # The empty-state example toggle is disabled: it cannot arm.
+        self.assertIn('aria-label="Example rule (unarmed)"', js)
+
+    def test_add_toggle_delete_save_paths(self):
+        js = _panel_js()
+        for marker in (
+            "_addRule()", "_toggleRule(input)", "_deleteRule(btn)",
+            "_saveNotifications(", "quiet_start: quietStart",
+            "notify_targets: target ? [target] : []",
+            "Room is required.",
+            "Quiet start and end must be set together.",
+            "Dwell minutes must be 1-1440.",
+            "Cooldown minutes must be 0-1440.",
+            "Rule added off and saved",
+            "use Save rules to retry",
+        ):
+            self.assertIn(marker, js)
+
+    def test_poll_only_when_active_and_focus_safe(self):
+        js = _panel_js()
+        refresh = _refresh_segment(js)
+        self.assertIn(
+            'if (this._tab === "notifications") '
+            "this._loadNotifications();",
+            refresh)
+        self.assertIn(
+            'if (tab === "notifications") this._loadNotifications();', js)
+        # Poll updates never rewrite add-rule inputs; option lists
+        # refresh only when none of those controls is focused, and
+        # a focused toggle/delete defers the rule-list redraw.
+        update = js.split("_updateNotifications(force) {", 1)[1].split(
+            "_toggleRule", 1)[0]
+        for field in ("notif-name", "notif-person", "notif-device",
+                      "notif-room", "notif-quiet-start",
+                      "notif-quiet-end", "notif-cooldown"):
+            self.assertNotIn(f'getElementById("{field}").value =', update)
+        self.assertIn("rulesEl.contains(focused)", update)
+        self.assertIn("n.pendingRender = true", update)
+        options = js.split("_updateRuleFormOptions(root) {", 1)[1].split(
+            "_updateNotifications", 1)[0]
+        self.assertIn('"notif-target"', options)
+        self.assertIn("optionsSignature", options)

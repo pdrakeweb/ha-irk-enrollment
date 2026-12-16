@@ -48,6 +48,23 @@ class IrkEnrollmentPanel extends HTMLElement {
       loaded: false, loading: false, error: null,
       doc: null, source: null, floorId: null,
     };
+    // Find Devices / Notifications load only while their tab is
+    // active. Their forms live in the one-time shell; polls update
+    // only the results / rule-list containers, never the inputs,
+    // so search and form focus survive the 3 s refresh.
+    this._find = {
+      devices: [], shadow: true, loaded: false, loading: false,
+      error: null, query: "", signature: "", pendingRender: false,
+      message: null,
+    };
+    this._notifications = {
+      rules: [], notifyServices: [], defaultOff: true,
+      loaded: false, everLoaded: false, loading: false,
+      saving: false, saveQueued: false, dirty: false,
+      error: null, message: null, signature: "",
+      optionsSignature: "", pendingRender: false,
+    };
+    this._ruleCounter = 0;
   }
 
   set hass(hass) {
@@ -146,6 +163,10 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._autoAdvance();
     this._update();
     this._updatePickers(false);
+    // Find Devices / Notifications poll only while their tab is
+    // active; each load isolates its own websocket errors.
+    if (this._tab === "find-devices") this._loadFindDevices();
+    if (this._tab === "notifications") this._loadNotifications();
   }
 
   // Mirror of core.wizard_stage: auto-advance only on transitions.
@@ -396,7 +417,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         .rowflex { display: flex; gap: 8px; flex-wrap: wrap;
           align-items: end; }
         .rowflex > div { flex: 1 1 130px; }
-        input[type="number"], input[type="search"] { width: 100%;
+        input[type="number"], input[type="search"],
+        input[type="time"] { width: 100%;
           box-sizing: border-box; padding: 8px;
           border: 1px solid var(--divider-color); border-radius: 8px;
           background: var(--card-background-color);
@@ -425,6 +447,25 @@ class IrkEnrollmentPanel extends HTMLElement {
         .map-uncertainty { fill: var(--primary-color); fill-opacity: 0.12;
           stroke: var(--primary-color); stroke-opacity: 0.55;
           stroke-width: 0.02; }
+        .card.wide { max-width: 1100px; }
+        .table-wrap { overflow-x: auto; }
+        .table-wrap table { min-width: 900px; }
+        .table-wrap button { margin: 0; padding: 5px 10px; }
+        button:focus-visible, input:focus-visible,
+        select:focus-visible { outline: 2px solid var(--primary-color);
+          outline-offset: 1px; }
+        .sub { display: block; color: var(--secondary-text-color);
+          font-size: 12px; }
+        .search-row { max-width: 480px; }
+        .toggle-cell { white-space: nowrap; }
+        .toggle-cell input { width: 18px; height: 18px;
+          vertical-align: middle; }
+        .example-rule { border: 1px dashed var(--divider-color);
+          border-radius: 8px; padding: 8px; margin-top: 8px;
+          color: var(--secondary-text-color); font-size: 13px; }
+        .status-line { font-size: 13px; margin: 6px 0;
+          color: var(--secondary-text-color); }
+        .status-line.is-error { color: var(--error-color, #db4437); }
         [hidden] { display: none !important; }
       </style>
       <div class="card">
@@ -432,10 +473,14 @@ class IrkEnrollmentPanel extends HTMLElement {
         <div class="tabs" role="tablist" aria-label="IRK Enrollment">
           <button role="tab" id="tab-btn-locations" data-tab="locations"
             aria-controls="tab-locations" aria-selected="true">Device Locations</button>
+          <button role="tab" id="tab-btn-find-devices" data-tab="find-devices"
+            aria-controls="tab-find-devices" aria-selected="false" tabindex="-1">Find Devices</button>
           <button role="tab" id="tab-btn-calibration" data-tab="calibration"
             aria-controls="tab-calibration" aria-selected="false" tabindex="-1">Calibration</button>
           <button role="tab" id="tab-btn-setup" data-tab="setup"
             aria-controls="tab-setup" aria-selected="false" tabindex="-1">Setup Wizard</button>
+          <button role="tab" id="tab-btn-notifications" data-tab="notifications"
+            aria-controls="tab-notifications" aria-selected="false" tabindex="-1">Notifications</button>
           <button role="tab" id="tab-btn-enrollments" data-tab="enrollments"
             aria-controls="tab-enrollments" aria-selected="false" tabindex="-1">Enrollments / History</button>
           <button role="tab" id="tab-btn-wizard" data-tab="wizard"
@@ -469,6 +514,23 @@ class IrkEnrollmentPanel extends HTMLElement {
         </div>
         <div id="locations"><p class="hint">Loading locations.</p></div>
         <div id="map-view" hidden></div>
+      </div>
+      <div class="card wide" role="tabpanel" id="tab-find-devices"
+        aria-labelledby="tab-btn-find-devices" hidden>
+        <h2>Find Devices <span class="badge" id="find-shadow">Shadow mode</span></h2>
+        <div class="search-row">
+          <label for="find-search">Search person, device, or room</label>
+          <input id="find-search" type="search" autocomplete="off"
+            placeholder="Search person, device, or room">
+        </div>
+        <p class="status-line" id="find-status" role="status"></p>
+        <div id="find-results"><p class="hint">Loading devices.</p></div>
+        <details><summary>Room labels</summary>
+          <p>Room is the last confirmed room. Classifier and Bermuda
+          rooms appear only as a labeled fallback when no room is
+          confirmed. Stale means the last reading is over 15 minutes
+          old.</p>
+        </details>
       </div>
       <div class="card" role="tabpanel" id="tab-calibration"
         aria-labelledby="tab-btn-calibration" hidden>
@@ -522,6 +584,67 @@ class IrkEnrollmentPanel extends HTMLElement {
           <span data-setup-step="4">4 Review and save</span>
         </div>
         <div id="setup-body"><p class="hint">Loading locating config.</p></div>
+      </div>
+      <div class="card wide" role="tabpanel" id="tab-notifications"
+        aria-labelledby="tab-btn-notifications" hidden>
+        <h2>Notifications <span class="badge" id="notif-default">Default off</span></h2>
+        <p class="status-line" id="notif-banner">Notifications are off until a rule is enabled.</p>
+        <p class="status-line" id="notif-status" role="status"></p>
+        <h3>Rules</h3>
+        <div id="notif-rules"><p class="hint">Loading rules.</p></div>
+        <h3>Add rule</h3>
+        <div class="rowflex">
+          <div><label for="notif-name">Name</label>
+            <input id="notif-name" type="text" maxlength="120"
+              autocomplete="off" placeholder="e.g. Kitchen arrival"></div>
+          <div><label for="notif-person">Person</label>
+            <input id="notif-person" type="text" maxlength="120"
+              autocomplete="off" list="notif-person-options"
+              placeholder="Any person">
+            <datalist id="notif-person-options"></datalist></div>
+          <div><label for="notif-device">Device</label>
+            <input id="notif-device" type="text" maxlength="120"
+              autocomplete="off" list="notif-device-options"
+              placeholder="Any device">
+            <datalist id="notif-device-options"></datalist></div>
+          <div><label for="notif-room">Room</label>
+            <input id="notif-room" type="text" maxlength="120"
+              autocomplete="off" list="notif-room-options"
+              placeholder="e.g. Kitchen">
+            <datalist id="notif-room-options"></datalist></div>
+        </div>
+        <div class="rowflex">
+          <div><label for="notif-trigger">Trigger</label>
+            <select id="notif-trigger">
+              <option value="enter" selected>Enter room</option>
+              <option value="exit">Exit room</option>
+              <option value="dwell">Dwell in room</option>
+            </select></div>
+          <div><label for="notif-dwell">Dwell minutes</label>
+            <input id="notif-dwell" type="number" min="1" max="1440"
+              step="1" value="30"></div>
+          <div><label for="notif-quiet-start">Quiet start</label>
+            <input id="notif-quiet-start" type="time"></div>
+          <div><label for="notif-quiet-end">Quiet end</label>
+            <input id="notif-quiet-end" type="time"></div>
+          <div><label for="notif-target">Notify target</label>
+            <select id="notif-target">
+              <option value="" selected>No target (rule stays unarmed)</option>
+            </select></div>
+          <div><label for="notif-cooldown">Cooldown minutes</label>
+            <input id="notif-cooldown" type="number" min="0" max="1440"
+              step="1" value="60"></div>
+        </div>
+        <p class="hint">Person and device may be left blank to match
+          any. Dwell minutes apply to the dwell trigger. Quiet hours
+          need both a start and an end. New rules are created off;
+          enable a rule in the list to arm it. A rule with no notify
+          target never sends.</p>
+        <div class="error" id="notif-form-error" hidden></div>
+        <div>
+          <button class="primary" id="notif-add">Add rule</button>
+          <button class="secondary" id="notif-save">Save rules</button>
+        </div>
       </div>
       <div class="card" role="tabpanel" id="tab-wizard"
         aria-labelledby="tab-btn-wizard" hidden>
@@ -613,6 +736,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (tab === "setup" && !this._setup.loaded && !this._setup.loading) {
         this._loadLocatingConfig();
       }
+      if (tab === "find-devices") this._loadFindDevices();
+      if (tab === "notifications") this._loadNotifications();
       this._update();
       if (focus) {
         const btn = root.getElementById(`tab-btn-${tab}`);
@@ -723,6 +848,73 @@ class IrkEnrollmentPanel extends HTMLElement {
         this._update();
       }
     });
+    // Find Devices: search input lives in the shell and is never
+    // replaced; typing re-renders only the results container.
+    root.getElementById("find-search").addEventListener("input", (event) => {
+      this._find.query = event.target.value;
+      this._find.message = null;
+      this._updateFindDevices(true);
+    });
+    root.getElementById("find-results").addEventListener("click", (event) => {
+      const btn = event.target.closest
+        ? event.target.closest("[data-find-ring]") : null;
+      if (!btn) return;
+      const device = this._find.devices[Number(btn.dataset.findRing)];
+      const who = device
+        ? [device.person_label, device.device_label]
+            .filter(Boolean).join(" / ") || "This device"
+        : "This device";
+      this._find.message =
+        `${who} is marked ring-supported, but no ring command is ` +
+        "available in this panel yet.";
+      this._updateFindDevices(false);
+    });
+    root.getElementById("find-results").addEventListener("focusout", (event) => {
+      if (this._find.pendingRender &&
+          !event.currentTarget.contains(event.relatedTarget)) {
+        this._updateFindDevices(true);
+      }
+    });
+    // Notifications: rule list events are delegated; the add-rule
+    // form inputs are shell nodes and are never re-rendered.
+    root.getElementById("notif-rules").addEventListener("change", (event) => {
+      if (event.target.dataset &&
+          event.target.dataset.ruleToggle != null) {
+        this._toggleRule(event.target);
+      }
+    });
+    root.getElementById("notif-rules").addEventListener("click", (event) => {
+      const btn = event.target.closest
+        ? event.target.closest("[data-rule-delete]") : null;
+      if (btn) this._deleteRule(btn);
+    });
+    root.getElementById("tab-notifications")
+      .addEventListener("focusout", (event) => {
+        if (this._notifications.pendingRender &&
+            !event.currentTarget.contains(event.relatedTarget)) {
+          this._updateNotifications(true);
+        }
+      });
+    root.getElementById("notif-add").addEventListener("click", () =>
+      this._addRule()
+    );
+    root.getElementById("notif-save").addEventListener("click", () =>
+      this._saveNotifications("Notification rules saved.")
+    );
+    root.getElementById("notif-trigger").addEventListener("change", () =>
+      this._updateNotifications(false)
+    );
+    for (const id of ["notif-name", "notif-person", "notif-device",
+                      "notif-room", "notif-trigger", "notif-dwell",
+                      "notif-quiet-start", "notif-quiet-end",
+                      "notif-target", "notif-cooldown"]) {
+      root.getElementById(id).addEventListener("input", (event) =>
+        this._clearRuleFormError(event)
+      );
+      root.getElementById(id).addEventListener("change", (event) =>
+        this._clearRuleFormError(event)
+      );
+    }
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
       this._tab = "locations";
@@ -1186,6 +1378,684 @@ class IrkEnrollmentPanel extends HTMLElement {
       `half the room's smaller span. Diamonds are proxies at measured ` +
       `positions. Classifier (shadow); Bermuda stays authoritative.</p></details>` +
       deviceTable;
+  }
+
+  // ---- Find Devices -------------------------------------------------
+  // Contract: irk_enrollment/find_devices -> {devices: [{person_label,
+  // device_label, confirmed_room, classifier_room, bermuda_area, floor,
+  // classifier_confidence, status, nearest_proxy,
+  // nearest_proxy_distance_ft, last_seen, data_age_seconds,
+  // proxies_heard, tracker_state, verification, guidance,
+  // ring_supported}], shadow: true}. Loaded on tab select and polled
+  // only while the tab is active.
+  async _loadFindDevices() {
+    const find = this._find;
+    if (!this._hass || find.loading) return;
+    find.loading = true;
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/find_devices",
+      });
+      find.devices = Array.isArray(result && result.devices)
+        ? result.devices : [];
+      find.shadow = !result || result.shadow !== false;
+      find.error = null;
+    } catch (err) {
+      // Backend may lag the panel: keep the last data and show the
+      // error in this tab only; never fail the whole refresh.
+      find.error = (err && err.message) || "Find Devices unavailable";
+    }
+    find.loaded = true;
+    find.loading = false;
+    this._updateFindDevices(false);
+  }
+
+  _relativeAge(device) {
+    // Number(null) is 0: missing age must stay unknown, not
+    // "just now".
+    let age = !device || device.data_age_seconds == null ||
+        device.data_age_seconds === ""
+      ? NaN : Number(device.data_age_seconds);
+    const seen = device && device.last_seen;
+    const seenMs = typeof seen === "number"
+      ? (seen > 1e12 ? seen : seen * 1000)
+      : Date.parse(seen || "");
+    if (!Number.isFinite(age)) {
+      age = Number.isFinite(seenMs) ? (Date.now() - seenMs) / 1000 : NaN;
+    }
+    if (age < 0 && age > -120) age = 0;
+    if (!Number.isFinite(age) || age < 0) {
+      return { text: "Unknown", age: null, stale: false, seenMs: null };
+    }
+    const seconds = Math.floor(age);
+    let text;
+    if (seconds < 5) text = "just now";
+    else if (seconds < 60) text = `${seconds}s ago`;
+    else if (seconds < 3600) text = `${Math.floor(seconds / 60)}m ago`;
+    else if (seconds < 86400) {
+      const hours = Math.floor(seconds / 3600);
+      const minutes = Math.floor((seconds % 3600) / 60);
+      text = minutes ? `${hours}h ${minutes}m ago` : `${hours}h ago`;
+    } else text = `${Math.floor(seconds / 86400)}d ago`;
+    return {
+      text, age: seconds, stale: seconds > 900,
+      seenMs: Number.isFinite(seenMs) ? seenMs : null,
+    };
+  }
+
+  _findRoom(device) {
+    if (device.confirmed_room) {
+      return { room: device.confirmed_room, source: "confirmed" };
+    }
+    if (device.classifier_room) {
+      return {
+        room: device.classifier_room,
+        source: "classifier, unconfirmed",
+      };
+    }
+    if (device.bermuda_area) {
+      return { room: device.bermuda_area, source: "Bermuda" };
+    }
+    return { room: "Unknown", source: "no room reported" };
+  }
+
+  _findMatches(device, query) {
+    const terms = String(query || "").trim().toLowerCase()
+      .split(/\s+/).filter(Boolean);
+    if (!terms.length) return true;
+    const haystack = [
+      device.person_label, device.device_label, device.confirmed_room,
+      device.classifier_room, device.bermuda_area, device.floor,
+      device.status, device.nearest_proxy,
+    ].filter(Boolean).join(" ").toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  }
+
+  _findDevicesHtml() {
+    const find = this._find;
+    if (!find.loaded) return '<p class="hint">Loading devices.</p>';
+    if (!find.devices.length) {
+      return find.error
+        ? '<p class="hint">Find Devices unavailable. The backend ' +
+          "command may not be ready yet.</p>"
+        : '<p class="hint">No devices reported.</p>';
+    }
+    const shown = find.devices
+      .map((device, index) => ({ device, index }))
+      .filter(({ device }) => this._findMatches(device, find.query));
+    if (!shown.length) {
+      return `<p class="hint">No devices match ` +
+        `"${this._esc(find.query.trim())}".</p>`;
+    }
+    const rows = shown.map(({ device, index }) => {
+      const { room, source } = this._findRoom(device);
+      const otherRooms = [];
+      if (device.classifier_room && device.classifier_room !== room) {
+        otherRooms.push(`Classifier: ${device.classifier_room}`);
+      }
+      if (device.bermuda_area && device.bermuda_area !== room) {
+        otherRooms.push(`Bermuda: ${device.bermuda_area}`);
+      }
+      // _pct(null) is 0, so unknown confidence is guarded first:
+      // missing data must read Unknown, never 0%.
+      const pct = device.classifier_confidence == null ||
+          device.classifier_confidence === ""
+        ? null : this._pct(device.classifier_confidence);
+      const seen = this._relativeAge(device);
+      const status = device.status || "unknown";
+      const tracker = device.tracker_state
+        ? `Tracker ${device.tracker_state}` : null;
+      const verification = device.verification
+        ? this._verificationLabel(device.verification) : null;
+      const distance = device.nearest_proxy_distance_ft == null ||
+          device.nearest_proxy_distance_ft === ""
+        ? NaN : Number(device.nearest_proxy_distance_ft);
+      const heard = Array.isArray(device.proxies_heard)
+        ? device.proxies_heard.length
+        : device.proxies_heard == null ? null
+        : Number(device.proxies_heard);
+      const heardTitle = Array.isArray(device.proxies_heard)
+        ? device.proxies_heard.join(", ") : "";
+      const ring = device.ring_supported === true
+        ? `<div><button class="secondary" data-find-ring="${index}">` +
+          "Ring</button></div>"
+        : "";
+      return `<tr>` +
+        `<td>${this._esc(device.person_label || "-")}</td>` +
+        `<td>${this._esc(device.device_label || "-")}</td>` +
+        `<td>${this._esc(room)}<span class="sub">${this._esc(source)}` +
+        `${otherRooms.length ? ` / ${this._esc(otherRooms.join(" / "))}` : ""}` +
+        `</span></td>` +
+        `<td>${this._esc(device.floor || "-")}</td>` +
+        `<td>${pct == null ? "Unknown"
+          : `${this._bar(pct, "Confidence")}` +
+            `<span class="sub">${pct}%</span>`}</td>` +
+        `<td>${this._esc(status)}` +
+        `${seen.stale ? ' <span class="badge">stale</span>' : ""}` +
+        `${tracker || verification
+          ? `<span class="sub">${this._esc(
+              [tracker, verification].filter(Boolean).join(" / "))}</span>`
+          : ""}</td>` +
+        `<td>${this._esc(device.nearest_proxy || "None heard")}` +
+        `${device.nearest_proxy
+          ? `<span class="sub">${Number.isFinite(distance)
+              ? `${distance.toFixed(1)} ft` : "distance unknown"}</span>`
+          : ""}</td>` +
+        `<td${seen.seenMs
+          ? ` title="${this._esc(new Date(seen.seenMs).toLocaleString())}"`
+          : ""}>${this._esc(seen.text)}` +
+        `${seen.age == null
+          ? '<span class="sub">last seen unknown</span>' : ""}</td>` +
+        `<td${heardTitle ? ` title="${this._esc(heardTitle)}"` : ""}>` +
+        `${heard == null || !Number.isFinite(heard) ? "-" : heard}</td>` +
+        `<td>${this._esc(device.guidance || "-")}${ring}</td></tr>`;
+    }).join("");
+    return `<div class="table-wrap"><table aria-label="Find devices">` +
+      `<thead><tr><th scope="col">Person</th><th scope="col">Device</th>` +
+      `<th scope="col">Room</th><th scope="col">Floor</th>` +
+      `<th scope="col">Confidence</th><th scope="col">Status</th>` +
+      `<th scope="col">Nearest proxy</th><th scope="col">Last seen</th>` +
+      `<th scope="col">Proxies heard</th><th scope="col">Guidance</th>` +
+      `</tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  // Targeted update: status text plus the results container only.
+  // The search input is a shell node and is never touched, so it
+  // cannot lose focus on a poll. A focused control inside the
+  // results (Ring) defers the redraw until focus leaves.
+  _updateFindDevices(force) {
+    if (!this._shellRendered) return;
+    const root = this.shadowRoot;
+    const find = this._find;
+    const badge = root.getElementById("find-shadow");
+    if (badge) {
+      const text = find.shadow ? "Shadow mode" : "Live";
+      if (badge.textContent !== text) badge.textContent = text;
+    }
+    const shownCount = find.devices
+      .filter((device) => this._findMatches(device, find.query)).length;
+    let status;
+    if (!find.loaded) status = "Loading devices.";
+    else if (find.error && find.devices.length) {
+      status = `Update failed: ${find.error}. ` +
+        "Showing last loaded data.";
+    } else if (find.error) {
+      status = `Find Devices unavailable: ${find.error}`;
+    } else {
+      status = `${shownCount} of ${find.devices.length} device(s) shown.`;
+    }
+    if (find.message) status += ` ${find.message}`;
+    const statusEl = root.getElementById("find-status");
+    if (statusEl) {
+      if (statusEl.textContent !== status) statusEl.textContent = status;
+      statusEl.classList.toggle("is-error", Boolean(find.error));
+    }
+    const results = root.getElementById("find-results");
+    if (!results) return;
+    const signature = JSON.stringify([
+      find.devices, find.query, find.error, find.loaded,
+      Math.floor(Date.now() / 30000),
+    ]);
+    if (signature === find.signature) return;
+    const focused = root.activeElement;
+    if (!force && focused && results.contains(focused)) {
+      find.pendingRender = true;
+      return;
+    }
+    find.signature = signature;
+    find.pendingRender = false;
+    results.innerHTML = this._findDevicesHtml();
+  }
+
+  // ---- Notifications ------------------------------------------------
+  // Contract: irk_enrollment/notifications -> {rules: [{id, name,
+  // enabled, person_label, device_label, room, trigger,
+  // dwell_minutes, quiet_start, quiet_end, notify_targets,
+  // cooldown_minutes}], notify_services: [names], default_off: true};
+  // irk_enrollment/notifications_save {rules} -> same payload.
+  // Rules default off; toggle / add / delete save immediately and
+  // Save rules re-saves the current list (retry after a failure).
+  _normalizeRule(rule) {
+    const r = rule || {};
+    const targets = Array.isArray(r.notify_targets)
+      ? r.notify_targets
+          .filter((t) => typeof t === "string" && t.trim())
+          .map((t) => t.trim())
+      : typeof r.notify_targets === "string" && r.notify_targets.trim()
+        ? [r.notify_targets.trim()] : [];
+    const minutes = (value, fallback) => {
+      if (value == null || value === "") return fallback;
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.round(n) : fallback;
+    };
+    return {
+      id: typeof r.id === "string" ? r.id.trim() : "",
+      name: String(r.name || "").trim(),
+      enabled: r.enabled === true || r.enabled === 1,
+      person_label: String(r.person_label || "").trim(),
+      device_label: String(r.device_label || "").trim(),
+      room: String(r.room || "").trim(),
+      trigger: ["enter", "exit", "dwell"].includes(r.trigger)
+        ? r.trigger : "enter",
+      dwell_minutes: minutes(r.dwell_minutes, 30),
+      quiet_start: String(r.quiet_start || "").trim(),
+      quiet_end: String(r.quiet_end || "").trim(),
+      notify_targets: targets,
+      cooldown_minutes: minutes(r.cooldown_minutes, 60),
+    };
+  }
+
+  _applyNotificationsPayload(result, keepRules) {
+    const n = this._notifications;
+    if (!keepRules) {
+      n.rules = (Array.isArray(result && result.rules)
+        ? result.rules : []).map((rule) => this._normalizeRule(rule));
+    }
+    const services = Array.isArray(result && result.notify_services)
+      ? result.notify_services : [];
+    n.notifyServices = [...new Set(services
+      .map((s) => typeof s === "string" ? s : (s && (s.name || s.service)) || "")
+      .filter(Boolean))].sort();
+    n.defaultOff = !result || result.default_off !== false;
+    n.loaded = true;
+    n.everLoaded = true;
+  }
+
+  async _loadNotifications() {
+    const n = this._notifications;
+    if (!this._hass || n.loading || n.saving) return;
+    n.loading = true;
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/notifications",
+      });
+      // Unsaved local edits (a failed save) are never overwritten
+      // by a poll; only services/default refresh around them.
+      this._applyNotificationsPayload(result, n.dirty);
+      if (!n.dirty) n.error = null;
+    } catch (err) {
+      if (!n.dirty) {
+        n.error = (err && err.message) || "Notifications unavailable";
+      }
+      n.loaded = true;
+    }
+    n.loading = false;
+    this._updateNotifications(false);
+  }
+
+  async _saveNotifications(successMessage) {
+    const n = this._notifications;
+    if (!this._hass) return;
+    if (n.saving) {
+      n.saveQueued = true;
+      return;
+    }
+    const snapshot = n.rules.map((rule) => this._normalizeRule(rule));
+    const snapshotSignature = JSON.stringify(snapshot);
+    n.saving = true;
+    n.error = null;
+    this._updateNotifications(false);
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/notifications_save",
+        rules: snapshot,
+      });
+      // Edits made while saving stay local and queue another save;
+      // the returned payload must not overwrite them.
+      const keepRules = JSON.stringify(
+        n.rules.map((rule) => this._normalizeRule(rule))
+      ) !== snapshotSignature;
+      this._applyNotificationsPayload(result, keepRules);
+      n.dirty = keepRules;
+      n.error = null;
+      if (!keepRules) {
+        n.message = successMessage || "Notification rules saved.";
+      }
+    } catch (err) {
+      n.dirty = true;
+      n.message = null;
+      n.error = "Save failed: " +
+        ((err && err.message) || "unknown error") +
+        ". Changes are kept in this panel; use Save rules to retry.";
+    }
+    n.saving = false;
+    this._updateNotifications(false);
+    if (n.saveQueued) {
+      n.saveQueued = false;
+      this._saveNotifications(successMessage);
+    }
+  }
+
+  _triggerLabel(trigger) {
+    return {
+      enter: "Enter room", exit: "Exit room", dwell: "Dwell in room",
+    }[trigger] || trigger;
+  }
+
+  _ruleDisplayName(rule) {
+    return rule.name || `${rule.room} ${rule.trigger}`.trim() || "Rule";
+  }
+
+  _rulesHtml() {
+    const n = this._notifications;
+    if (!n.everLoaded) {
+      return n.error
+        ? '<p class="hint">Notifications unavailable. The backend ' +
+          "command may not be ready yet.</p>"
+        : '<p class="hint">Loading rules.</p>';
+    }
+    if (!n.rules.length) {
+      return '<p class="hint">No notification rules saved.</p>' +
+        '<div class="example-rule">' +
+        '<label class="toggle-cell"><input type="checkbox" disabled ' +
+        'aria-label="Example rule (unarmed)"> Off</label> ' +
+        "<strong>Example: entered Kitchen</strong> " +
+        '<span class="badge">Example - unarmed</span> ' +
+        "<span>Any person / any device, Kitchen, Enter room, " +
+        "quiet 22:00-07:00, no notify target. Example only; " +
+        "not saved.</span></div>";
+    }
+    const rows = n.rules.map((rule, index) => {
+      const name = this._ruleDisplayName(rule);
+      const example = rule.id === "example_kitchen_enter" ||
+        /^example\b/i.test(rule.name);
+      const unarmed = !rule.notify_targets.length;
+      return `<tr>` +
+        `<td><label class="toggle-cell">` +
+        `<input type="checkbox" data-rule-toggle="${index}" ` +
+        `data-rule-id="${this._esc(rule.id)}"` +
+        `${rule.enabled ? " checked" : ""} ` +
+        `aria-label="Enable rule ${this._esc(name)}"> ` +
+        `<span data-rule-state="${index}">` +
+        `${rule.enabled ? "On" : "Off"}</span></label></td>` +
+        `<td>${this._esc(name)}` +
+        `${example ? ' <span class="badge">Example</span>' : ""}` +
+        `${unarmed ? ' <span class="badge">Unarmed</span>' : ""}</td>` +
+        `<td>${this._esc(rule.person_label || "Any person")}` +
+        `<span class="sub">${this._esc(rule.device_label || "Any device")}</span></td>` +
+        `<td>${this._esc(rule.room || "-")}</td>` +
+        `<td>${this._esc(this._triggerLabel(rule.trigger))}</td>` +
+        `<td>${rule.trigger === "dwell"
+          ? `${rule.dwell_minutes} min` : "-"}</td>` +
+        `<td>${rule.quiet_start && rule.quiet_end
+          ? `${this._esc(rule.quiet_start)}-${this._esc(rule.quiet_end)}`
+          : "-"}</td>` +
+        `<td>${unarmed ? "None (unarmed)"
+          : this._esc(rule.notify_targets.join(", "))}</td>` +
+        `<td>${rule.cooldown_minutes} min</td>` +
+        `<td><button class="secondary" data-rule-delete="${index}" ` +
+        `data-rule-id="${this._esc(rule.id)}" ` +
+        `aria-label="Delete rule ${this._esc(name)}">Delete</button></td>` +
+        `</tr>`;
+    }).join("");
+    return `<div class="table-wrap"><table aria-label="Notification rules">` +
+      `<thead><tr><th scope="col">Enabled</th><th scope="col">Name</th>` +
+      `<th scope="col">Person / device</th><th scope="col">Room</th>` +
+      `<th scope="col">Trigger</th><th scope="col">Dwell</th>` +
+      `<th scope="col">Quiet hours</th><th scope="col">Notify target</th>` +
+      `<th scope="col">Cooldown</th><th scope="col"></th></tr></thead>` +
+      `<tbody>${rows}</tbody></table></div>`;
+  }
+
+  // Datalist / notify-target options refresh only on change and
+  // never while one of those form controls is focused, so typing
+  // in the add-rule form is never disturbed by a poll.
+  _updateRuleFormOptions(root) {
+    const n = this._notifications;
+    const people = [...new Set([
+      ...this._personLabels(),
+      ...this._find.devices.map((d) => d.person_label),
+      ...n.rules.map((r) => r.person_label),
+    ].filter(Boolean))].sort();
+    const devices = [...new Set([
+      ...this._deviceLabels,
+      ...this._find.devices.map((d) => d.device_label),
+      ...n.rules.map((r) => r.device_label),
+    ].filter(Boolean))].sort();
+    const rooms = [...new Set([
+      ...this._setup.areas.map((a) => a.name),
+      ...this._find.devices.flatMap((d) => [
+        d.confirmed_room, d.classifier_room, d.bermuda_area]),
+      ...n.rules.map((r) => r.room),
+    ].filter(Boolean))].sort();
+    const signature = JSON.stringify([
+      people, devices, rooms, n.notifyServices,
+    ]);
+    if (signature === n.optionsSignature) return;
+    const focused = root.activeElement;
+    if (focused && ["notif-person", "notif-device", "notif-room",
+                    "notif-target"].includes(focused.id)) {
+      return;
+    }
+    n.optionsSignature = signature;
+    const fill = (id, labels) => {
+      const list = root.getElementById(id);
+      if (list) {
+        list.innerHTML = labels
+          .map((label) => `<option value="${this._esc(label)}"></option>`)
+          .join("");
+      }
+    };
+    fill("notif-person-options", people);
+    fill("notif-device-options", devices);
+    fill("notif-room-options", rooms);
+    const target = root.getElementById("notif-target");
+    if (target) {
+      const current = target.value;
+      target.innerHTML =
+        '<option value="">No target (rule stays unarmed)</option>' +
+        n.notifyServices.map((name) =>
+          `<option value="${this._esc(name)}">${this._esc(name)}</option>`
+        ).join("");
+      target.value = n.notifyServices.includes(current) ? current : "";
+    }
+  }
+
+  // Targeted update: banner/status text, form option lists (guarded
+  // above), and the rule-list container only. Add-rule inputs are
+  // shell nodes and are never replaced or rewritten here; a focused
+  // toggle/delete inside the list defers the redraw until blur.
+  _updateNotifications(force) {
+    if (!this._shellRendered) return;
+    const root = this.shadowRoot;
+    const n = this._notifications;
+    const enabled = n.rules.filter((r) => r.enabled).length;
+    const armed = n.rules
+      .filter((r) => r.enabled && r.notify_targets.length).length;
+    let banner;
+    if (!n.everLoaded || (!enabled && !armed)) {
+      banner = "Notifications are off until a rule is enabled.";
+    } else if (armed) {
+      banner = `Notifications on for ${armed} enabled rule(s).` +
+        (enabled > armed
+          ? ` ${enabled - armed} enabled rule(s) have no notify ` +
+            "target and never send."
+          : "");
+    } else {
+      banner = "Notifications are off until a rule is enabled " +
+        "with a notify target. Enabled rule(s) without a target " +
+        "never send.";
+    }
+    if (n.dirty && !n.saving) {
+      banner += " Unsaved changes in this panel.";
+    }
+    const bannerEl = root.getElementById("notif-banner");
+    if (bannerEl && bannerEl.textContent !== banner) {
+      bannerEl.textContent = banner;
+    }
+    const badge = root.getElementById("notif-default");
+    if (badge) {
+      const text = n.defaultOff ? "Default off" : "Default on";
+      if (badge.textContent !== text) badge.textContent = text;
+    }
+    const status = n.error ? n.error
+      : n.message ? n.message
+      : !n.everLoaded ? "Loading rules."
+      : `${n.rules.length} rule(s), ${enabled} enabled, ` +
+        `${n.notifyServices.length} notify service(s).`;
+    const statusEl = root.getElementById("notif-status");
+    if (statusEl) {
+      if (statusEl.textContent !== status) statusEl.textContent = status;
+      statusEl.classList.toggle("is-error", Boolean(n.error));
+    }
+    const trigger = root.getElementById("notif-trigger");
+    const dwell = root.getElementById("notif-dwell");
+    if (trigger && dwell) {
+      const disabled = trigger.value !== "dwell";
+      if (dwell.disabled !== disabled) dwell.disabled = disabled;
+    }
+    const saveBtn = root.getElementById("notif-save");
+    if (saveBtn) {
+      const text = n.saving ? "Saving rules" : "Save rules";
+      if (saveBtn.textContent !== text) saveBtn.textContent = text;
+    }
+    this._updateRuleFormOptions(root);
+    const rulesEl = root.getElementById("notif-rules");
+    if (!rulesEl) return;
+    const signature = JSON.stringify([n.rules, n.everLoaded]);
+    if (signature === n.signature) return;
+    const focused = root.activeElement;
+    if (!force && focused && rulesEl.contains(focused)) {
+      n.pendingRender = true;
+      return;
+    }
+    n.signature = signature;
+    n.pendingRender = false;
+    rulesEl.innerHTML = this._rulesHtml();
+  }
+
+  _toggleRule(input) {
+    const n = this._notifications;
+    const index = Number(input.dataset.ruleToggle);
+    const rule = n.rules[index];
+    if (!rule) return;
+    rule.enabled = input.checked;
+    n.dirty = true;
+    n.message = null;
+    // Targeted state label; mark the rendered signature current so
+    // the save/poll return does not replace the focused toggle.
+    const stateEl = this.shadowRoot
+      .querySelector(`[data-rule-state="${index}"]`);
+    if (stateEl) stateEl.textContent = rule.enabled ? "On" : "Off";
+    n.signature = JSON.stringify([n.rules, n.everLoaded]);
+    this._updateNotifications(false);
+    const name = this._ruleDisplayName(rule);
+    this._saveNotifications(rule.enabled
+      ? rule.notify_targets.length
+        ? `Rule enabled and saved: ${name}.`
+        : `Rule enabled and saved but unarmed (no notify target): ${name}.`
+      : `Rule disabled and saved: ${name}.`);
+  }
+
+  _deleteRule(btn) {
+    const n = this._notifications;
+    const index = Number(btn.dataset.ruleDelete);
+    const removed = n.rules[index];
+    if (!removed) return;
+    n.rules.splice(index, 1);
+    n.dirty = true;
+    n.message = null;
+    // Row indexes shift after a delete, so the list re-renders;
+    // focus moves to the next delete button (or Add rule) instead
+    // of being dropped to the HA frontend.
+    n.signature = "";
+    this._updateNotifications(true);
+    const nextIndex = Math.min(index, n.rules.length - 1);
+    const next = nextIndex >= 0
+      ? this.shadowRoot
+          .querySelector(`[data-rule-delete="${nextIndex}"]`)
+      : this.shadowRoot.getElementById("notif-add");
+    if (next) next.focus();
+    this._saveNotifications(
+      `Rule deleted and saved: ${this._ruleDisplayName(removed)}.`);
+  }
+
+  _clearRuleFormError(event) {
+    const el = event && event.currentTarget;
+    if (el) el.removeAttribute("aria-invalid");
+    const errorEl = this.shadowRoot.getElementById("notif-form-error");
+    if (errorEl) {
+      errorEl.hidden = true;
+      errorEl.textContent = "";
+    }
+  }
+
+  _addRule() {
+    const root = this.shadowRoot;
+    const n = this._notifications;
+    const value = (id) => root.getElementById(id).value.trim();
+    const room = value("notif-room");
+    const trigger = root.getElementById("notif-trigger").value;
+    const dwellRaw = value("notif-dwell");
+    const cooldownRaw = value("notif-cooldown");
+    const quietStart = value("notif-quiet-start");
+    const quietEnd = value("notif-quiet-end");
+    const errors = [];
+    let firstInvalid = null;
+    const check = (ok, id, message) => {
+      root.getElementById(id).setAttribute("aria-invalid", String(!ok));
+      if (!ok) {
+        errors.push(message);
+        if (!firstInvalid) firstInvalid = id;
+      }
+    };
+    check(Boolean(room), "notif-room", "Room is required.");
+    check(["enter", "exit", "dwell"].includes(trigger),
+      "notif-trigger", "Trigger must be enter, exit, or dwell.");
+    const dwell = dwellRaw === "" ? 30 : Number(dwellRaw);
+    check(Number.isInteger(dwell) && dwell >= 1 && dwell <= 1440,
+      "notif-dwell", "Dwell minutes must be 1-1440.");
+    const cooldown = cooldownRaw === "" ? 60 : Number(cooldownRaw);
+    check(Number.isInteger(cooldown) && cooldown >= 0 && cooldown <= 1440,
+      "notif-cooldown", "Cooldown minutes must be 0-1440.");
+    check(Boolean(quietStart) === Boolean(quietEnd),
+      "notif-quiet-start", "Quiet start and end must be set together.");
+    if (quietStart && quietEnd) {
+      check(quietStart !== quietEnd, "notif-quiet-end",
+        "Quiet start and end must differ.");
+    }
+    if (errors.length) {
+      const errorEl = root.getElementById("notif-form-error");
+      errorEl.hidden = false;
+      errorEl.textContent = errors.join(" ");
+      if (firstInvalid) root.getElementById(firstInvalid).focus();
+      return;
+    }
+    this._clearRuleFormError(null);
+    const target = value("notif-target");
+    const rule = this._normalizeRule({
+      id: `rule_${Date.now().toString(36)}_${++this._ruleCounter}`,
+      name: value("notif-name") || `${room} ${trigger}`,
+      enabled: false,
+      person_label: value("notif-person"),
+      device_label: value("notif-device"),
+      room,
+      trigger,
+      dwell_minutes: dwell,
+      quiet_start: quietStart,
+      quiet_end: quietEnd,
+      notify_targets: target ? [target] : [],
+      cooldown_minutes: cooldown,
+    });
+    n.rules = [...n.rules, rule];
+    n.dirty = true;
+    n.message = null;
+    n.signature = "";
+    this._updateNotifications(true);
+    // Clear the form for the next rule; focus stays on Add rule.
+    for (const id of ["notif-name", "notif-person", "notif-device",
+                      "notif-room", "notif-quiet-start",
+                      "notif-quiet-end"]) {
+      root.getElementById(id).value = "";
+    }
+    root.getElementById("notif-trigger").value = "enter";
+    root.getElementById("notif-dwell").value = "30";
+    root.getElementById("notif-cooldown").value = "60";
+    root.getElementById("notif-target").value = "";
+    this._updateNotifications(false);
+    this._saveNotifications(
+      `Rule added off and saved: ${rule.name}. ` +
+      "Enable it in the list to arm it.");
   }
 
   // ---- calibration tab extras --------------------------------------
@@ -2038,7 +2908,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (this._error) errorEl.textContent = this._error;
     }
     // Tabs: toggle visibility only; selected tab survives polls.
-    for (const tab of ["locations", "calibration", "setup", "enrollments", "wizard"]) {
+    for (const tab of ["locations", "find-devices", "calibration", "setup", "notifications", "enrollments", "wizard"]) {
       const panel = root.getElementById(`tab-${tab}`);
       if (panel) panel.hidden = tab !== this._tab;
       const btn = root.getElementById(`tab-btn-${tab}`);
@@ -2239,6 +3109,10 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._renderSetup();
     }
     this._updateCalibration(root);
+    // Find Devices / Notifications: targeted, signature-guarded
+    // updates; their shell form inputs are never replaced.
+    this._updateFindDevices(false);
+    this._updateNotifications(false);
     const rows = this._enrollments
       .map(
         (r) => `<tr>

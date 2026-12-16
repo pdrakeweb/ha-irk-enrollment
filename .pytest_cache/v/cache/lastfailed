@@ -1,0 +1,3 @@
+{
+  "tests/test_room_classifier.py::test_hysteresis_prevents_flapping": true
+}

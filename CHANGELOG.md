@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0 — 2026-12-15
+
+- Find Devices panel tab: search by person/device/room, last
+  confirmed room with labeled classifier/Bermuda fallback, floor,
+  confidence, status, nearest proxy/distance, last seen, proxies
+  heard, guidance. Honest stale/unknown; no invented ring action.
+- Room-by-room notifications: per person/device/room rules,
+  enter/exit/dwell on confirmed transitions only, quiet hours,
+  cooldown, HA notify targets, admin UI. Default off; seeded
+  example rule unarmed; nothing sends until explicitly enabled.
+
 ## 0.6.2 — 2026-12-15
 
 - Evidence gate: uncalibrated, single-selected-area, or model-none

@@ -86,6 +86,11 @@ WS_MAP_EXPORT = "irk_enrollment/map_export"
 WS_MAP_IMPORT = "irk_enrollment/map_import"
 WS_ROOM_STATE = "irk_enrollment/room_state"
 WS_PROXY_HEALTH = "irk_enrollment/proxy_health"
+WS_FIND_DEVICES = "irk_enrollment/find_devices"
+WS_NOTIFICATIONS = "irk_enrollment/notifications"
+WS_NOTIFICATIONS_SAVE = "irk_enrollment/notifications_save"
+NOTIFICATIONS_STORAGE_KEY = "irk_enrollment.notifications"
+NOTIFICATIONS_STORAGE_VERSION = 1
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

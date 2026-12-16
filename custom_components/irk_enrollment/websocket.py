@@ -22,11 +22,14 @@ from .const import (
     WS_CALIBRATION_IMPORT,
     WS_CALIBRATION_START,
     WS_ENROLLMENTS,
+    WS_FIND_DEVICES,
     WS_LOCATING,
     WS_LOCATING_SAVE,
     WS_LOCATIONS,
     WS_MAP_EXPORT,
     WS_MAP_IMPORT,
+    WS_NOTIFICATIONS,
+    WS_NOTIFICATIONS_SAVE,
     WS_PROXY_HEALTH,
     WS_ROOM_STATE,
     WS_START,
@@ -69,6 +72,9 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_map_import)
     websocket_api.async_register_command(hass, ws_room_state)
     websocket_api.async_register_command(hass, ws_proxy_health)
+    websocket_api.async_register_command(hass, ws_find_devices)
+    websocket_api.async_register_command(hass, ws_notifications)
+    websocket_api.async_register_command(hass, ws_notifications_save)
     hass.data[_REGISTERED_KEY] = True
 
 
@@ -372,3 +378,45 @@ async def ws_proxy_health(hass, connection, msg) -> None:
         connection.send_result(
             msg["id"], manager.room_tracker.proxy_health_payload()
         )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_FIND_DEVICES})
+@websocket_api.async_response
+async def ws_find_devices(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        await manager.async_refresh_verification()
+        connection.send_result(msg["id"], manager.find_devices_payload())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_NOTIFICATIONS})
+@websocket_api.async_response
+async def ws_notifications(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        payload = manager.notifications.payload()
+        payload["default_off"] = True
+        connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_NOTIFICATIONS_SAVE,
+        vol.Required("rules"): list,
+    }
+)
+@websocket_api.async_response
+async def ws_notifications_save(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        payload = await manager.notifications.async_save(msg["rules"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    payload["default_off"] = True
+    connection.send_result(msg["id"], payload)

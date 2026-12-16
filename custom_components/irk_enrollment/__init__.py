@@ -67,6 +67,7 @@ from .core import (
     status_payload,
     validate_start_request,
 )
+from .notifications import NotificationManager
 from .panel import async_register_panel, async_remove_panel
 from .room_tracking import (
     RoomTracker,
@@ -110,6 +111,7 @@ class EnrollmentManager:
         self._watchdog_cancel = None
         self.last_outcome: str | None = None
         self.room_tracker = RoomTracker(hass, self)
+        self.notifications = NotificationManager(hass, lambda: self)
         self.waiting_for_station = False
         self._station_wait_task: asyncio.Task | None = None
 
@@ -134,6 +136,7 @@ class EnrollmentManager:
             if self.records:
                 self.last_outcome = self.records[-1].get("outcome")
         await self.room_tracker.async_load()
+        await self.notifications.async_load()
 
     async def _async_save(self) -> None:
         await self.store.async_save({"records": self.records})
@@ -450,6 +453,60 @@ class EnrollmentManager:
             device.update(self.room_tracker.shadow_for(device["_entry_id"]))
         return {"locations": location_rows(devices)}
 
+    def find_devices_payload(self) -> dict:
+        """Find My Devices rows: honest room, staleness, guidance.
+
+        Ring/locate is not invented: ring_supported stays False
+        unless a future platform integration provides it.
+        """
+        rows = []
+        for row in self.locations_payload()["locations"]:
+            confirmed = row.get("confirmed_room")
+            classifier = row.get("classifier_room")
+            bermuda = row.get("area")
+            age = row.get("data_age_seconds")
+            if confirmed:
+                guidance = f"Last confirmed in {confirmed}."
+            elif classifier:
+                guidance = (
+                    f"Classifier suggests {classifier}; not confirmed yet."
+                )
+            elif bermuda:
+                guidance = f"Bermuda nearest area: {bermuda}."
+            else:
+                guidance = "Not heard recently. Check near a Bluetooth proxy."
+            if isinstance(age, (int, float)) and age > 900:
+                guidance += " Reading is stale."
+            rows.append(
+                {
+                    "person_label": row.get("person_label", ""),
+                    "device_label": row.get("device_label", ""),
+                    "confirmed_room": confirmed,
+                    "classifier_room": classifier,
+                    "bermuda_area": bermuda,
+                    "floor": row.get("floor"),
+                    "classifier_confidence": row.get(
+                        "classifier_confidence"
+                    ),
+                    "status": row.get("status"),
+                    "nearest_proxy": row.get("nearest_proxy")
+                    or row.get("nearest_scanner"),
+                    "nearest_proxy_distance_ft": row.get(
+                        "nearest_proxy_distance_ft"
+                    )
+                    or row.get("distance"),
+                    "last_seen": row.get("last_seen")
+                    or row.get("last_updated"),
+                    "data_age_seconds": age,
+                    "proxies_heard": row.get("proxies_heard"),
+                    "tracker_state": row.get("tracker_state"),
+                    "verification": row.get("verification"),
+                    "guidance": guidance,
+                    "ring_supported": False,
+                }
+            )
+        return {"devices": rows, "shadow": True, "experimental": True}
+
     def calibration_payload(self) -> dict:
         return self.room_tracker.calibration_payload()
 
@@ -622,6 +679,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     async_register_websocket(hass)
     await async_register_panel(hass)
     await manager.room_tracker.async_start()
+    await manager.notifications.async_start()
     # Shadow sensor/event platforms. With no tracked devices they
     # add nothing and wait for enrollment (device listener).
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -638,6 +696,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     manager = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if manager is not None:
+        manager.notifications.async_stop()
         manager.room_tracker.async_stop()
         if manager._watchdog_cancel is not None:
             manager._watchdog_cancel()

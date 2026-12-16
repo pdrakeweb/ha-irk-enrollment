@@ -156,9 +156,24 @@ terms.
 
 ## Panel tabs, wizard, and locations
 
-The admin panel has five top tabs: **Device Locations** (the landing
-tab), **Calibration**, **Setup Wizard**, **Enrollments / History**,
-and **New Enrollment**.
+The admin panel top tabs: **Device Locations** (the landing tab),
+**Find Devices**, **Calibration**, **Setup Wizard**,
+**Notifications**, **Enrollments / History**, and
+**New Enrollment**.
+
+**Find Devices** lists every enrolled device with search by
+person/device/room: last confirmed room (classifier or Bermuda
+fallback labeled as such), floor, confidence, status, nearest
+proxy and distance, last seen, proxies heard, and guidance.
+Stale and unknown states are shown honestly. No ring action is
+offered unless a device platform provides one.
+
+**Notifications** configures room-by-room rules per person/device
+and room: enter, exit, or dwell triggers on confirmed room
+transitions only, quiet hours, cooldown, and HA notify targets.
+Notifications are off by default; the seeded example rule is
+unarmed. Nothing sends until a rule is explicitly enabled with a
+target.
 
 Panel Person and Device fields are searchable selectors: people come
 from Home Assistant `person.*` entities and devices from
