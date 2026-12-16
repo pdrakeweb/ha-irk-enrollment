@@ -325,6 +325,7 @@ def bayes_log_likelihoods(
     models: list[RoomModel],
     obs: Observation,
     active_proxies: set[str] | None = None,
+    obs_by_room: dict[str, Observation] | None = None,
 ) -> dict[str, float]:
     """Raw per-room log-likelihood of one observation (HMM input).
 
@@ -333,10 +334,13 @@ def bayes_log_likelihoods(
     """
     out: dict[str, float] = {}
     for model in models:
+        room_obs = (obs_by_room or {}).get(model.room, obs)
         if model.spots:
             terms = [
                 math.log(max(spot.weight, 1e-9))
-                + _spot_log_likelihood(spot.proxies, obs, active_proxies)
+                + _spot_log_likelihood(
+                    spot.proxies, room_obs, active_proxies
+                )
                 for spot in model.spots
             ]
             top = max(terms)
@@ -345,7 +349,7 @@ def bayes_log_likelihoods(
             )
         else:
             out[model.room] = _spot_log_likelihood(
-                model.proxies, obs, active_proxies
+                model.proxies, room_obs, active_proxies
             )
     return out
 
@@ -389,6 +393,7 @@ def bayes_posteriors(
     models: list[RoomModel],
     obs: Observation,
     active_proxies: set[str] | None = None,
+    obs_by_room: dict[str, Observation] | None = None,
 ) -> dict[str, float]:
     """Instant posterior per room (display; HMM does temporal work).
 
@@ -399,7 +404,9 @@ def bayes_posteriors(
     """
     if not models:
         return {}
-    loglik = bayes_log_likelihoods(models, obs, active_proxies)
+    loglik = bayes_log_likelihoods(
+        models, obs, active_proxies, obs_by_room=obs_by_room
+    )
     scaled = {
         model.room: math.log(max(model.prior, 1e-9))
         + POSTERIOR_TEMPERATURE * loglik[model.room]
@@ -416,6 +423,7 @@ def knn_posteriors(
     obs: Observation,
     k: int = 5,
     missing_penalty: float = 0.5,
+    obs_by_room: dict[str, Observation] | None = None,
 ) -> dict[str, float]:
     """Weighted kNN over raw calibration fingerprints.
 
@@ -429,14 +437,15 @@ def knn_posteriors(
         return {}
     scored: list[tuple[float, str]] = []
     for room, fp in fingerprints:
-        proxies = set(fp) | set(obs)
+        room_obs = (obs_by_room or {}).get(room, obs)
+        proxies = set(fp) | set(room_obs)
         if not proxies:
             scored.append((0.0, room))
             continue
         sq = 0.0
         for proxy in proxies:
-            if proxy in fp and proxy in obs:
-                sq += (fp[proxy] - obs[proxy]) ** 2
+            if proxy in fp and proxy in room_obs:
+                sq += (fp[proxy] - room_obs[proxy]) ** 2
             else:
                 sq += missing_penalty**2
         scored.append((math.sqrt(sq / len(proxies)), room))
@@ -504,7 +513,10 @@ class RoomClassifier:
         return "none"
 
     def log_likelihoods(
-        self, obs: Observation, active_proxies: set[str] | None = None
+        self,
+        obs: Observation,
+        active_proxies: set[str] | None = None,
+        obs_by_room: dict[str, Observation] | None = None,
     ) -> tuple[dict[str, float], str]:
         """Per-room log-likelihoods for the HMM + which model made them.
 
@@ -513,9 +525,17 @@ class RoomClassifier:
         """
         used = self.model_used()
         if used in ("bayes", "geometry"):
-            return bayes_log_likelihoods(self.models, obs, active_proxies), used
+            return (
+                bayes_log_likelihoods(
+                    self.models, obs, active_proxies,
+                    obs_by_room=obs_by_room,
+                ),
+                used,
+            )
         if used == "knn":
-            posteriors = knn_posteriors(self.fingerprints, obs)
+            posteriors = knn_posteriors(
+                self.fingerprints, obs, obs_by_room=obs_by_room
+            )
             return (
                 {r: math.log(max(p, 1e-6)) for r, p in posteriors.items()},
                 used,
@@ -523,14 +543,21 @@ class RoomClassifier:
         return {}, used
 
     def update(
-        self, obs: Observation, active_proxies: set[str] | None = None
+        self,
+        obs: Observation,
+        active_proxies: set[str] | None = None,
+        obs_by_room: dict[str, Observation] | None = None,
     ) -> Classification:
         """Instant classification (no smoothing, no hysteresis)."""
         used = self.model_used()
         if used in ("bayes", "geometry"):
-            posteriors = bayes_posteriors(self.models, obs, active_proxies)
+            posteriors = bayes_posteriors(
+                self.models, obs, active_proxies, obs_by_room=obs_by_room
+            )
         elif used == "knn":
-            posteriors = knn_posteriors(self.fingerprints, obs)
+            posteriors = knn_posteriors(
+                self.fingerprints, obs, obs_by_room=obs_by_room
+            )
         else:
             posteriors = {}
         if not posteriors:

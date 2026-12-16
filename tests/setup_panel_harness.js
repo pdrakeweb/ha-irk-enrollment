@@ -53,13 +53,15 @@ const payload = {
         room_ids: ["kitchen", "living_room"], x: null, y: null, z: null },
     ],
     proxy_adjustment_profiles: [
-      { id: "atom", name: "ATOM proxy", rssi_offset_db: 34 },
+      { id: "atom", name: "ATOM proxy", rssi_offset_db: 34,
+        vertical_attenuation_db: 6 },
     ],
     proxy_adjustments: [
       { proxy_id: "ref-kitchen", profile_id: "atom",
         rssi_offset_override_db: null },
       { proxy_id: "ref-tablet", profile_id: null,
-        rssi_offset_override_db: 5 },
+        rssi_offset_override_db: 5,
+        vertical_attenuation_override_db: 11 },
       { proxy_id: "ref-adjust-only", profile_id: "atom",
         rssi_offset_override_db: null },
       { proxy_id: "ref-stale", profile_id: "deleted-profile",
@@ -118,7 +120,13 @@ assert.deepStrictEqual(
   ["ref-adjust-only", "ref-kitchen", "ref-stale", "ref-tablet"],
   "adjustments round-trip, including adjustment-only proxy");
 assert.deepStrictEqual(out.proxy_adjustment_profiles,
-  [{ id: "atom", name: "ATOM proxy", rssi_offset_db: 34 }]);
+  [{ id: "atom", name: "ATOM proxy", rssi_offset_db: 34,
+     vertical_attenuation_db: 6 }]);
+assert.strictEqual(
+  out.proxy_adjustments.find((p) => p.proxy_id === "ref-tablet")
+    .vertical_attenuation_override_db,
+  11,
+  "vertical override round-trips");
 
 // Unknown profile is visible and blocks validation with a named
 // error instead of failing the whole backend save.
@@ -134,8 +142,17 @@ assert(html.includes("Status unknown"), "honest unknown status");
 assert(html.includes("Offline"), "offline status text");
 assert(html.includes("Heartbeat unknown"), "honest heartbeat");
 assert(html.includes("Last heartbeat 4s ago"), "heartbeat age labeled");
-assert(html.includes("34 dB (ATOM proxy)"), "profile effective offset");
-assert(html.includes("5 dB (override)"), "override wins");
+assert(html.includes("34 dB horizontal (ATOM proxy)"),
+  "profile horizontal effective offset");
+assert(html.includes("6 dB vertical (ATOM proxy)"),
+  "profile vertical effective offset");
+assert(html.includes("5 dB horizontal (override)"), "override wins");
+assert(html.includes("11 dB vertical (override)"),
+  "vertical override wins");
+assert(html.includes("Horizontal dB"), "horizontal profile column");
+assert(html.includes("Vertical dB"), "vertical profile column");
+assert(html.includes("Vertical attenuation override dB"),
+  "vertical per-proxy field");
 assert(html.includes("2 / 5 placed"), "placed count from draft");
 assert(html.includes("1 online · 1 offline · 3 status unknown"),
   "status counts from draft");

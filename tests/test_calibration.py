@@ -112,3 +112,33 @@ def test_no_sessions_no_model():
 
     result = clf.update(observation_from_distances({"tablet": 12}))
     assert result.room is None
+
+
+def test_fit_classifier_distance_transform_uses_room():
+    store = _cal.empty_store()
+    store["sessions"].append(
+        _cal.new_session(
+            "entry-1", "Upstairs", "library",
+            _windows({"tablet": 4, "attic": 8}),
+            "2026-12-16T20:00:00+00:00",
+        )
+    )
+    store["sessions"].append(
+        _cal.new_session(
+            "entry-1", "Living Room", "couch",
+            _windows({"tablet": 4, "attic": 40}),
+            "2026-12-16T20:05:00+00:00",
+        )
+    )
+
+    def transform(room, distances):
+        out = dict(distances)
+        if room == "Upstairs":
+            out["tablet"] = 10
+        return out
+
+    clf = _cal.fit_classifier(
+        store, "entry-1", distance_transform=transform
+    )
+    upstairs = next(m for m in clf.models if m.room == "Upstairs")
+    assert abs(upstairs.proxies["tablet"].mean - 1.0) < 1e-9

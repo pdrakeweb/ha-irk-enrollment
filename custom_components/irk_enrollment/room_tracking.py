@@ -96,7 +96,9 @@ from .locating_config import (
     confirmed_edges,
     device_ref,
     effective_proxy_offset_db,
+    effective_proxy_vertical_attenuation_db,
     empty_config,
+    floor_corrected_distance_ft,
     house_map_to_config,
     merge_config_into_map,
     proxy_adjustment_for,
@@ -518,12 +520,14 @@ class RoomTracker:
                 calibration_counts(self.calibration, device_key),
                 time.time(),
             ) or None
+        config, _ = self._effective_config()
         self._classifiers[device_key] = fit_classifier(
             self.calibration,
             device_key,
             known_proxies=set(self._proxy_names),
             geometry_priors=geometry.get("models_by_room") or None,
             pseudo_windows=pseudo,
+            distance_transform=self._floor_distance_transform(config),
         )
 
     def _refit_all(self) -> None:
@@ -722,6 +726,7 @@ class RoomTracker:
             current = merged.get(ref)
             score = lambda r: (  # noqa: E731
                 r.get("rssi_offset_override_db") is not None,
+                r.get("vertical_attenuation_override_db") is not None,
                 bool(r.get("profile_id")),
             )
             if current is None or score(row) > score(current):
@@ -742,6 +747,94 @@ class RoomTracker:
                 if row.get("proxy_id"):
                     refs.add(row["proxy_id"])
         return refs
+
+    def _proxy_floor_id(
+        self, config: dict, proxy_id: str, areas: dict | None = None
+    ) -> str | None:
+        """Proxy floor from its saved room/intersection, if unambiguous."""
+        areas = areas or self._areas()
+        location = proxy_location_for(
+            {
+                **config,
+                "proxy_locations": self._migrated_proxy_locations(
+                    config.get("proxy_locations")
+                ),
+            },
+            proxy_ref(proxy_id),
+        )
+        if not location:
+            return None
+        floors = {
+            (areas.get(room_id) or {}).get("floor_id")
+            for room_id in location.get("room_ids") or []
+        }
+        floors.discard(None)
+        return floors.pop() if len(floors) == 1 else None
+
+    def _proxy_floors(
+        self, config: dict, proxy_ids, areas: dict | None = None
+    ) -> dict[str, str | None]:
+        areas = areas or self._areas()
+        return {
+            proxy_id: self._proxy_floor_id(config, proxy_id, areas)
+            for proxy_id in proxy_ids
+        }
+
+    def _floor_corrected_distances(
+        self,
+        config: dict,
+        distances: dict[str, float],
+        room_floor_id: str | None,
+        areas: dict | None = None,
+        proxy_floors: dict[str, str | None] | None = None,
+    ) -> dict[str, float]:
+        areas = areas or self._areas()
+        if proxy_floors is None:
+            proxy_floors = self._proxy_floors(
+                config, distances, areas
+            )
+        exponent = float(
+            (config.get("geometry_priors") or {}).get(
+                "path_loss_exponent", 3.0
+            )
+        )
+        return {
+            proxy_id: floor_corrected_distance_ft(
+                feet,
+                proxy_floor_id=proxy_floors.get(proxy_id),
+                room_floor_id=room_floor_id,
+                vertical_attenuation_db=(
+                    effective_proxy_vertical_attenuation_db(
+                        config, proxy_ref(proxy_id)
+                    )
+                ),
+                path_loss_exponent=exponent,
+            )
+            for proxy_id, feet in distances.items()
+        }
+
+    def _floor_distance_transform(self, config: dict):
+        areas = self._areas()
+        by_name = {info["name"]: info for info in areas.values()}
+        proxy_floors = self._proxy_floors(
+            config, self._proxy_names, areas
+        )
+
+        def transform(room_name: str, distances: dict) -> dict:
+            room_floor = (by_name.get(room_name) or {}).get("floor_id")
+            floors = {
+                proxy_id: proxy_floors.get(
+                    proxy_id,
+                    self._proxy_floor_id(config, proxy_id, areas),
+                )
+                for proxy_id in distances
+            }
+            return self._floor_corrected_distances(
+                config, distances, room_floor, areas,
+                proxy_floors=floors,
+            )
+
+        return transform
 
     # -- ingestion -----------------------------------------------------
 
@@ -988,11 +1081,24 @@ class RoomTracker:
         """Per-area log-likelihoods + outside, for the HMM."""
         areas = self._areas()
         obs = observation_from_distances(distances)
+        proxy_floors = self._proxy_floors(config, distances, areas)
+        obs_by_room = {}
+        for area_id in selected:
+            info = areas.get(area_id) or {}
+            if info.get("name"):
+                obs_by_room[info["name"]] = observation_from_distances(
+                    self._floor_corrected_distances(
+                        config, distances, info.get("floor_id"), areas,
+                        proxy_floors=proxy_floors,
+                    )
+                )
         classifier = self._classifiers.get(device_key)
         by_name: dict[str, float] = {}
         model_used = "none"
         if classifier is not None:
-            by_name, model_used = classifier.log_likelihoods(obs, active)
+            by_name, model_used = classifier.log_likelihoods(
+                obs, active, obs_by_room=obs_by_room
+            )
         # Proxy-location bonus for uncalibrated rooms only: a heard
         # proxy placed in a room (or on its intersection) is weak
         # evidence for that room until fingerprints encode it.
@@ -1296,11 +1402,23 @@ class RoomTracker:
         now_mono, now_epoch, config, selected, selection_source,
     ) -> dict:
         bank = self._banks[device_key]
+        areas = self._areas()
+        previous = self._shadow.get(device_key) or {}
+        distance_floor_id = previous.get("floor_id")
+        if not distance_floor_id:
+            bermuda_area_id = self._area_id_by_name(device.get("area"))
+            distance_floor_id = (
+                (areas.get(bermuda_area_id) or {}).get("floor_id")
+                if bermuda_area_id else None
+            )
+        corrected_distances = self._floor_corrected_distances(
+            config, distances, distance_floor_id, areas
+        )
         nearest_proxy = None
         nearest_ft = None
-        if distances:
+        if corrected_distances:
             nearest_id, nearest_ft = min(
-                distances.items(), key=lambda kv: kv[1]
+                corrected_distances.items(), key=lambda kv: kv[1]
             )
             nearest_proxy = self._proxy_names.get(nearest_id, nearest_id)
         last_seen_epoch = self._last_seen_epoch.get(device_key)
@@ -1312,9 +1430,19 @@ class RoomTracker:
                 {
                     "proxy": self._proxy_names.get(proxy, proxy),
                     "distance_ft": round(feet, 2),
+                    "raw_distance_ft": round(distances[proxy], 2),
+                    "proxy_floor_id": self._proxy_floor_id(
+                        config, proxy, areas
+                    ),
+                    "distance_floor_id": distance_floor_id,
+                    "vertical_attenuation_db": (
+                        effective_proxy_vertical_attenuation_db(
+                            config, proxy_ref(proxy)
+                        )
+                    ),
                 }
                 for proxy, feet in sorted(
-                    distances.items(), key=lambda kv: kv[1]
+                    corrected_distances.items(), key=lambda kv: kv[1]
                 )
             ],
             "calibration_windows": sum(
@@ -1348,7 +1476,10 @@ class RoomTracker:
             "selection_source": selection_source,
             "adjacency_placeholder": bool(unknown_pairs(config)),
             "device_detection": self._device_detection_rows(
-                device_key, distances, active, online, now_mono, config
+                device_key, distances, active, online, now_mono, config,
+                corrected_distances=corrected_distances,
+                distance_floor_id=distance_floor_id,
+                areas=areas,
             ),
             "geometry_priors": public_geometry_payload(geometry),
             "geometry_only_area_ids": [
@@ -1611,7 +1742,8 @@ class RoomTracker:
         return payload
 
     def _device_detection_rows(
-        self, device_key, distances, active, online, now_mono, config
+        self, device_key, distances, active, online, now_mono, config,
+        corrected_distances=None, distance_floor_id=None, areas=None,
     ) -> list[dict]:
         """Per-device detection by proxy. No proxy health fields.
 
@@ -1647,6 +1779,21 @@ class RoomTracker:
                     "distance_available": state == "heard",
                     "raw_ft": diagnostics.get("raw_ft"),
                     "debounced_ft": diagnostics.get("debounced_ft"),
+                    "floor_corrected_ft": (
+                        round(corrected_distances[proxy_id], 2)
+                        if corrected_distances
+                        and proxy_id in corrected_distances
+                        else diagnostics.get("debounced_ft")
+                    ),
+                    "proxy_floor_id": self._proxy_floor_id(
+                        config, proxy_id, areas
+                    ),
+                    "distance_floor_id": distance_floor_id,
+                    "vertical_attenuation_db": (
+                        effective_proxy_vertical_attenuation_db(
+                            config, proxy_ref(proxy_id)
+                        )
+                    ),
                     "confidence": diagnostics.get("confidence"),
                     "last_detected_age_s": diagnostics.get(
                         "last_accepted_age_s"
@@ -2026,6 +2173,14 @@ class RoomTracker:
                     "effective_offset_db": effective_proxy_offset_db(
                         effective_config, ref
                     ),
+                    "effective_vertical_attenuation_db": (
+                        effective_proxy_vertical_attenuation_db(
+                            effective_config, ref
+                        )
+                    ),
+                    "floor_id": self._proxy_floor_id(
+                        effective_config, pid, areas
+                    ),
                     "bermuda_offset_db": next(
                         (
                             bermuda_offsets[alias]
@@ -2099,14 +2254,21 @@ class RoomTracker:
     def _apply_bermuda_offsets(self, config: dict) -> None:
         """Write effective profile/override offsets to Bermuda.
 
-        Only proxies with an adjustment row are managed; every other
-        scanner's Bermuda offset (attic included) is left exactly
-        as-is. Bermuda reloads itself on options update.
+        Only proxies with a horizontal profile/override are managed;
+        a vertical-only row must not overwrite an unmanaged Bermuda
+        offset with 0. Every other scanner's offset (attic included)
+        is left exactly as-is. Bermuda reloads itself on options
+        update.
         """
         canonical, _aliases = self._canonical_proxies()
         managed: dict[str, float] = {}
         for row in config.get("proxy_adjustments", []):
             if row["proxy_id"] not in canonical:
+                continue
+            if (
+                not row.get("profile_id")
+                and row.get("rssi_offset_override_db") is None
+            ):
                 continue
             offset = effective_proxy_offset_db(config, row["proxy_id"])
             for pid in self._proxy_alias_pids(row["proxy_id"]):

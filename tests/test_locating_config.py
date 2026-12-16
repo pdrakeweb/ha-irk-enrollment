@@ -281,3 +281,52 @@ class LocatingConfigTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class VerticalOffsetTests(unittest.TestCase):
+    def test_vertical_profile_and_override(self):
+        config = lc.validate_locating_config(
+            {
+                "selected_area_ids": ["living_room"],
+                "proxy_adjustment_profiles": [
+                    {"id": "tablet", "name": "Tablet",
+                     "rssi_offset_db": 0,
+                     "vertical_attenuation_db": 7},
+                ],
+                "proxy_adjustments": [
+                    {"proxy_id": "proxy_abc", "profile_id": "tablet"},
+                    {"proxy_id": "proxy_def",
+                     "vertical_attenuation_override_db": 11},
+                ],
+            },
+            known_area_ids=AREAS,
+            known_proxy_ids=PROXIES,
+        )
+        self.assertEqual(
+            lc.effective_proxy_vertical_attenuation_db(
+                config, "proxy_abc"
+            ),
+            7.0,
+        )
+        self.assertEqual(
+            lc.effective_proxy_vertical_attenuation_db(
+                config, "proxy_def"
+            ),
+            11.0,
+        )
+        # 4 ft at 11 dB, exponent 3 -> about 9.3 ft cross-floor.
+        corrected = lc.floor_corrected_distance_ft(
+            4.0,
+            proxy_floor_id="first_floor",
+            room_floor_id="second_floor",
+            vertical_attenuation_db=11.0,
+        )
+        self.assertAlmostEqual(corrected, 9.3, places=1)
+        self.assertEqual(
+            lc.floor_corrected_distance_ft(
+                4.0,
+                proxy_floor_id="first_floor",
+                room_floor_id="first_floor",
+                vertical_attenuation_db=11.0,
+            ),
+            4.0,
+        )

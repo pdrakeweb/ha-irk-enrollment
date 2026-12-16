@@ -245,3 +245,23 @@ def test_saturday_seed_plus_tonight_master_bedroom():
     result = clf.update(fixture, active_proxies=set(proxies))
     assert result.room == "Master Bedroom", result.posteriors
     assert result.confidence < 0.99
+
+
+def test_obs_by_room_floor_correction_changes_candidate_scoring():
+    # Same raw tablet distance, but the upstairs candidate sees the
+    # cross-floor corrected observation. Calibration fingerprints are
+    # already in corrected space, so upstairs must win only when the
+    # per-room observation is supplied.
+    def wins(distances, count=12):
+        return [observation_from_distances(distances) for _ in range(count)]
+
+    models = [
+        fit_room("Living Room", wins({"tablet": 4, "attic": 40}), PROXIES),
+        fit_room("Upstairs", wins({"tablet": 10, "attic": 8}), PROXIES),
+    ]
+    raw = observation_from_distances({"tablet": 4, "attic": 8})
+    corrected = observation_from_distances({"tablet": 10, "attic": 8})
+    post = bayes_posteriors(
+        models, raw, obs_by_room={"Upstairs": corrected}
+    )
+    assert max(post, key=post.get) == "Upstairs"

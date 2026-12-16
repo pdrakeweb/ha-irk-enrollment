@@ -1950,7 +1950,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       name: r.proxy || r.proxy_name || r.name || "Proxy",
       detection: r.detection || r.visibility ||
         (r.debounced_ft != null ? "heard" : "no_recent_sighting"),
-      distance: r.debounced_ft != null ? r.debounced_ft : r.distance_ft,
+      distance: r.floor_corrected_ft != null ? r.floor_corrected_ft
+        : r.debounced_ft != null ? r.debounced_ft : r.distance_ft,
       raw: r.raw_ft,
       rssi: r.rssi != null ? r.rssi : r.rssi_dbm,
       age: r.last_detected_age_s,
@@ -4911,6 +4912,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     const profiles = (cfg.proxy_adjustment_profiles || []).map((p) => ({
       id: p.id, name: p.name || p.id,
       rssi_offset_db: p.rssi_offset_db == null ? "" : p.rssi_offset_db,
+      vertical_attenuation_db:
+        p.vertical_attenuation_db == null ? 0 : p.vertical_attenuation_db,
     })).filter((p) => p.id);
     const liveRows = root.proxies || cfg.proxies || [];
     const seenProxyIds = new Set();
@@ -4934,6 +4937,10 @@ class IrkEnrollmentPanel extends HTMLElement {
         rssi_offset_override_db:
           adjustment.rssi_offset_override_db == null
             ? "" : adjustment.rssi_offset_override_db,
+        vertical_attenuation_override_db:
+          adjustment.vertical_attenuation_override_db == null
+            ? "" : adjustment.vertical_attenuation_override_db,
+        floor_id: row.floor_id || null,
         bermuda_offset_db: row.bermuda_offset_db == null
           ? null : row.bermuda_offset_db,
         discovered,
@@ -5023,6 +5030,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         proxy_id: name, proxy_name: name, mode: "room", room_ids: [],
         x: "", y: "", z: "", online: null, heartbeat_age_s: null,
         profile_id: "", rssi_offset_override_db: "",
+        vertical_attenuation_override_db: "", floor_id: null,
         bermuda_offset_db: null, discovered: null })),
     };
   }
@@ -5101,7 +5109,13 @@ class IrkEnrollmentPanel extends HTMLElement {
         if (override !== "" && override != null &&
             (!Number.isFinite(Number(override)) ||
              Number(override) < -60 || Number(override) > 60)) {
-          errors.push(`${p.proxy_name}: offset override must be -60 to 60 dB or empty.`);
+          errors.push(`${p.proxy_name}: horizontal offset override must be -60 to 60 dB or empty.`);
+        }
+        const vertical = p.vertical_attenuation_override_db;
+        if (vertical !== "" && vertical != null &&
+            (!Number.isFinite(Number(vertical)) ||
+             Number(vertical) < -60 || Number(vertical) > 60)) {
+          errors.push(`${p.proxy_name}: vertical attenuation override must be -60 to 60 dB or empty.`);
         }
       }
       for (const p of s.proxies) {
@@ -5114,7 +5128,11 @@ class IrkEnrollmentPanel extends HTMLElement {
       for (const profile of s.profiles || []) {
         const value = Number(profile.rssi_offset_db);
         if (!Number.isFinite(value) || value < -60 || value > 60) {
-          errors.push(`Profile ${profile.name}: offset must be -60 to 60 dB.`);
+          errors.push(`Profile ${profile.name}: horizontal offset must be -60 to 60 dB.`);
+        }
+        const vertical = Number(profile.vertical_attenuation_db || 0);
+        if (!Number.isFinite(vertical) || vertical < -60 || vertical > 60) {
+          errors.push(`Profile ${profile.name}: vertical attenuation must be -60 to 60 dB.`);
         }
       }
     }
@@ -5312,18 +5330,24 @@ class IrkEnrollmentPanel extends HTMLElement {
   // per-proxy override wins, then the adjustment profile, else
   // no managed offset. An unknown profile is named, not hidden.
   _effectiveOffsetText(p) {
-    if (p.rssi_offset_override_db !== "" &&
-        p.rssi_offset_override_db != null) {
-      return `${p.rssi_offset_override_db} dB (override)`;
-    }
-    if (p.profile_id) {
-      const profile = (this._setup.profiles || [])
-        .find((row) => row.id === p.profile_id);
-      return profile
-        ? `${profile.rssi_offset_db} dB (${profile.name})`
-        : `Unknown profile "${p.profile_id}"`;
-    }
-    return "None managed";
+    const profile = p.profile_id
+      ? (this._setup.profiles || []).find((row) => row.id === p.profile_id)
+      : null;
+    const horizontal = p.rssi_offset_override_db !== "" &&
+        p.rssi_offset_override_db != null
+      ? `${p.rssi_offset_override_db} dB horizontal (override)`
+      : profile
+        ? `${profile.rssi_offset_db} dB horizontal (${profile.name})`
+        : p.profile_id
+          ? `Unknown profile "${p.profile_id}"`
+          : "No horizontal offset managed";
+    const vertical = p.vertical_attenuation_override_db !== "" &&
+        p.vertical_attenuation_override_db != null
+      ? `${p.vertical_attenuation_override_db} dB vertical (override)`
+      : profile
+        ? `${profile.vertical_attenuation_db || 0} dB vertical (${profile.name})`
+        : "0 dB vertical";
+    return `${horizontal} · ${vertical}`;
   }
 
   _setupHtml() {
@@ -5424,19 +5448,23 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<td><input type="number" step="0.5" min="-60" max="60" ` +
         `data-profile="${i}" data-field="rssi_offset_db" ` +
         `value="${this._esc(profile.rssi_offset_db)}" ` +
-        `aria-label="${this._esc(profile.name)} RSSI offset dB"></td>` +
+        `aria-label="${this._esc(profile.name)} horizontal RSSI offset dB"></td>` +
+        `<td><input type="number" step="0.5" min="-60" max="60" ` +
+        `data-profile="${i}" data-field="vertical_attenuation_db" ` +
+        `value="${this._esc(profile.vertical_attenuation_db || 0)}" ` +
+        `aria-label="${this._esc(profile.name)} vertical attenuation dB"></td>` +
         `<td>${s.proxies.filter((p) => p.profile_id === profile.id).length} prox${s.proxies.filter((p) => p.profile_id === profile.id).length === 1 ? "y" : "ies"}</td>` +
         `<td><button class="secondary" data-action="profile-remove" ` +
         `data-index="${i}" aria-label="Remove profile ${this._esc(profile.name)}">Remove</button></td></tr>`).join("");
       const profilesHtml =
         `<h3>Device-type RSSI adjustment profiles</h3>` +
-        `<p class="hint">Offset added to a proxy's RSSI in Bermuda. ` +
-        `Positive for insensitive antennas (ATOM ceramic); per-proxy ` +
-        `override wins over the profile. Saving writes effective ` +
-        `offsets to Bermuda; other scanners are untouched.</p>` +
-        `<div class="setup-table-wrap"><table><tr><th>Profile</th><th>Offset dB</th><th>Assigned</th><th></th></tr>${
+        `<p class="hint">Horizontal offset is added to RSSI in Bermuda. ` +
+        `Vertical attenuation applies only cross-floor in IRK distance ` +
+        `and room scoring; positive increases cross-floor distance. ` +
+        `Per-proxy overrides win over the profile.</p>` +
+        `<div class="setup-table-wrap"><table><tr><th>Profile</th><th>Horizontal dB</th><th>Vertical dB</th><th>Assigned</th><th></th></tr>${
           profileRows ||
-          '<tr><td colspan="4">No profiles yet.</td></tr>'}</table></div>` +
+          '<tr><td colspan="5">No profiles yet.</td></tr>'}</table></div>` +
         `<div><button class="secondary" data-action="profile-add-atom">` +
         `Add ATOM profile</button></div>`;
       const placed = s.proxies.filter(
@@ -5488,12 +5516,17 @@ class IrkEnrollmentPanel extends HTMLElement {
               p.profile_id === profile.id ? " selected" : ""}>${
               this._esc(profile.name)} (${this._esc(profile.rssi_offset_db)} dB)</option>`
           ).join("") + `</select></div>` +
-          `<div><label for="${fieldId("override")}">Offset override dB</label>` +
+          `<div><label for="${fieldId("override")}">Horizontal offset override dB</label>` +
           `<input id="${fieldId("override")}" type="number" step="0.5" min="-60" max="60" ` +
           `data-proxy="${i}" data-field="rssi_offset_override_db" ` +
           `value="${this._esc(p.rssi_offset_override_db)}" ` +
           `placeholder="${p.bermuda_offset_db == null ? "" :
             `Bermuda ${p.bermuda_offset_db}`}"></div>` +
+          `<div><label for="${fieldId("vertical")}">Vertical attenuation override dB</label>` +
+          `<input id="${fieldId("vertical")}" type="number" step="0.5" min="-60" max="60" ` +
+          `data-proxy="${i}" data-field="vertical_attenuation_override_db" ` +
+          `value="${this._esc(p.vertical_attenuation_override_db)}" ` +
+          `placeholder="Cross-floor only"></div>` +
           `</div></div></details>`;
       }).join("");
       return banner +
@@ -5651,7 +5684,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       const added = !s.profiles.some((p) => p.id === "atom");
       if (added) {
         s.profiles.push({ id: "atom", name: "ATOM proxy",
-          rssi_offset_db: 34 });
+          rssi_offset_db: 34, vertical_attenuation_db: 0 });
       }
       this._setupDirty();
       this._renderSetup(added
@@ -5769,7 +5802,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       return;
     }
     if (el.dataset.proxy != null &&
-        ["x", "y", "z", "rssi_offset_override_db"].includes(el.dataset.field)) {
+        ["x", "y", "z", "rssi_offset_override_db",
+         "vertical_attenuation_override_db"].includes(el.dataset.field)) {
       const proxy = s.proxies[Number(el.dataset.proxy)];
       if (proxy) {
         proxy[el.dataset.field] = el.value;
@@ -5798,15 +5832,21 @@ class IrkEnrollmentPanel extends HTMLElement {
           x: num(p.x), y: num(p.y), z: num(p.z) })),
       proxy_adjustment_profiles: (s.profiles || []).map((profile) => ({
         id: profile.id, name: profile.name,
-        rssi_offset_db: Number(profile.rssi_offset_db) })),
+        rssi_offset_db: Number(profile.rssi_offset_db),
+        vertical_attenuation_db:
+          Number(profile.vertical_attenuation_db || 0) })),
       proxy_adjustments: s.proxies
         .filter((p) => p.profile_id ||
           (p.rssi_offset_override_db !== "" &&
-           p.rssi_offset_override_db != null))
+           p.rssi_offset_override_db != null) ||
+          (p.vertical_attenuation_override_db !== "" &&
+           p.vertical_attenuation_override_db != null))
         .map((p) => ({
           proxy_id: p.proxy_id,
           profile_id: p.profile_id || null,
-          rssi_offset_override_db: num(p.rssi_offset_override_db) })),
+          rssi_offset_override_db: num(p.rssi_offset_override_db),
+          vertical_attenuation_override_db:
+            num(p.vertical_attenuation_override_db) })),
       geometry_priors: s.geometrySettings ? {
         enabled: Boolean(s.geometrySettings.enabled),
         strength_windows: Number(s.geometrySettings.strength_windows),

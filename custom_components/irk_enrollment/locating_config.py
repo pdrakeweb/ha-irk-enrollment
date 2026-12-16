@@ -21,18 +21,24 @@ Stored shape (schema version 1, HA ``.storage`` via the manager)::
                           "room_ids": [area_id] or [area_id, area_id],
                           "x": float|null, "y": ..., "z": ...}],
      "proxy_adjustment_profiles": [{"id": slug, "name": str,
-                                    "rssi_offset_db": float}],
+                                    "rssi_offset_db": float,
+                                    "vertical_attenuation_db": float}],
      "proxy_adjustments": [{"proxy_id": opaque ref,
                             "profile_id": slug|null,
-                            "rssi_offset_override_db": float|null}],
+                            "rssi_offset_override_db": float|null,
+                            "vertical_attenuation_override_db":
+                                float|null}],
      "updated_at": iso8601 | null}
 
-Adjustment profiles are device-type RSSI offsets (Pete Dec 16,
-2026: one ATOM profile reused by future ATOM proxies). A proxy's
-effective offset is its override when set, else its profile's
-offset, else 0. The manager writes effective offsets through to
-Bermuda's per-scanner ``rssi_offsets`` on save; attic/global
-calibration is never touched by a profile.
+Adjustment profiles are device-type offsets (Pete Dec 16, 2026:
+one ATOM profile reused by future ATOM proxies; later that day,
+separate horizontal and vertical offsets). ``rssi_offset_db`` is
+the horizontal/same-floor RSSI offset written through to
+Bermuda's per-scanner ``rssi_offsets``. ``vertical_attenuation_db``
+is cross-floor attenuation applied only by IRK floor-aware
+distance/room scoring: positive values increase reported
+cross-floor distance. Per-proxy overrides win over profile values.
+Attic/global calibration is never touched by a profile.
 
 Semantics:
 
@@ -291,10 +297,15 @@ def validate_locating_config(
         offset = _offset_db(raw.get("rssi_offset_db"), "profile.rssi_offset_db")
         if offset is None:
             raise ValueError("profile.rssi_offset_db is required")
+        vertical = _offset_db(
+            raw.get("vertical_attenuation_db"),
+            "profile.vertical_attenuation_db",
+        )
         profiles[profile_id] = {
             "id": profile_id,
             "name": name.strip(),
             "rssi_offset_db": offset,
+            "vertical_attenuation_db": vertical or 0.0,
         }
 
     adjustments_in = data.get("proxy_adjustments") or []
@@ -316,12 +327,17 @@ def validate_locating_config(
             raw.get("rssi_offset_override_db"),
             "proxy_adjustments.rssi_offset_override_db",
         )
-        if profile_id is None and override is None:
+        vertical_override = _offset_db(
+            raw.get("vertical_attenuation_override_db"),
+            "proxy_adjustments.vertical_attenuation_override_db",
+        )
+        if profile_id is None and override is None and vertical_override is None:
             continue  # no adjustment: drop rather than store a no-op
         adjustments[pid] = {
             "proxy_id": pid,
             "profile_id": profile_id,
             "rssi_offset_override_db": override,
+            "vertical_attenuation_override_db": vertical_override,
         }
 
     geometry_priors = validate_geometry_settings(data.get("geometry_priors"))
@@ -390,7 +406,7 @@ def proxy_adjustment_for(config: Mapping, pid: str) -> dict | None:
 
 
 def effective_proxy_offset_db(config: Mapping, pid: str) -> float:
-    """Override wins, then device-type profile, else 0 dB."""
+    """Horizontal RSSI offset: override, then profile, else 0 dB."""
     adjustment = proxy_adjustment_for(config, pid)
     if adjustment is None:
         return 0.0
@@ -402,6 +418,56 @@ def effective_proxy_offset_db(config: Mapping, pid: str) -> float:
         if profile["id"] == profile_id:
             return float(profile["rssi_offset_db"])
     return 0.0
+
+
+def effective_proxy_vertical_attenuation_db(
+    config: Mapping, pid: str
+) -> float:
+    """Cross-floor attenuation: override, then profile, else 0 dB.
+
+    Positive attenuation is subtracted from effective RSSI only
+    when candidate/device floor differs from proxy floor, which
+    increases floor-aware reported distance.
+    """
+    adjustment = proxy_adjustment_for(config, pid)
+    if adjustment is None:
+        return 0.0
+    override = adjustment.get("vertical_attenuation_override_db")
+    if override is not None:
+        return float(override)
+    profile_id = adjustment.get("profile_id")
+    for profile in config.get("proxy_adjustment_profiles", []):
+        if profile["id"] == profile_id:
+            return float(profile.get("vertical_attenuation_db") or 0.0)
+    return 0.0
+
+
+def floor_corrected_distance_ft(
+    distance_ft: float,
+    *,
+    proxy_floor_id: str | None,
+    room_floor_id: str | None,
+    vertical_attenuation_db: float,
+    path_loss_exponent: float = 3.0,
+) -> float:
+    """Apply cross-floor attenuation to a Bermuda distance.
+
+    Bermuda distance follows ``10 ** ((ref - rssi) / (10*n))``.
+    Subtracting attenuation from RSSI multiplies distance by
+    ``10 ** (attenuation / (10*n))``. Unknown floors are not
+    corrected: absence of floor data is not cross-floor evidence.
+    """
+    if (
+        not proxy_floor_id
+        or not room_floor_id
+        or proxy_floor_id == room_floor_id
+        or not vertical_attenuation_db
+    ):
+        return float(distance_ft)
+    exponent = max(float(path_loss_exponent), 0.1)
+    return float(distance_ft) * 10 ** (
+        float(vertical_attenuation_db) / (10.0 * exponent)
+    )
 
 
 def set_adjacency_edge(

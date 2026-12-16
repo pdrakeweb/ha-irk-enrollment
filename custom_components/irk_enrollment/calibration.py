@@ -426,6 +426,7 @@ def fit_classifier(
     known_proxies: list[str] | set[str] | None = None,
     geometry_priors: dict | None = None,
     pseudo_windows: dict[str, list[tuple[dict, float]]] | None = None,
+    distance_transform=None,
 ) -> RoomClassifier:
     """Refit a classifier for one device from stored raw windows.
 
@@ -450,7 +451,10 @@ def fit_classifier(
         room = session["room"]
         spot = session.get("spot") or "spot"
         for window in session["windows"]:
-            obs = observation_from_distances(window["distances"])
+            distances = window["distances"]
+            if distance_transform is not None:
+                distances = distance_transform(room, distances)
+            obs = observation_from_distances(distances)
             proxies.update(obs)
             by_room.setdefault(room, []).append(obs)
             by_spot.setdefault(room, {}).setdefault(spot, []).append(obs)
@@ -472,7 +476,13 @@ def fit_classifier(
             rows = pseudo_windows.get(model.room) or []
             if not rows or model.measured_samples == 0:
                 continue
-            obs_rows = [observation_from_distances(d) for d, _ in rows]
+            obs_rows = [
+                observation_from_distances(
+                    distance_transform(model.room, d)
+                    if distance_transform is not None else d
+                )
+                for d, _ in rows
+            ]
             weights = [float(w) for _, w in rows]
             for obs in obs_rows:
                 proxies.update(obs)

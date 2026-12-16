@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.16.0 — 2026-12-16
+
+- Separate horizontal and vertical proxy offsets. Horizontal RSSI
+  offset is the existing Bermuda per-scanner offset. Vertical/floor
+  attenuation is IRK-only: when the candidate/device floor differs
+  from the proxy's saved room floor, reported distance is multiplied
+  by `10 ** (attenuation_db / (10 * path_loss_exponent))`, so a
+  positive value makes a through-floor proxy read farther without
+  changing same-floor Bermuda distance. Profiles and per-proxy
+  overrides are edited in Setup Wizard step 3; calibration
+  fingerprints and live candidate-room observations are transformed
+  into the same floor-corrected space, so calibrated fingerprint
+  residuals do not change merely from relabeling distance. Unknown
+  proxy/room floors are
+  not corrected. Vertical-only adjustments do not overwrite Bermuda
+  horizontal offsets.
+
 ## 0.15.0 — 2026-12-16
 
 - Self-reinforcing calibration (shadow): high-confidence pseudo-labeled

@@ -244,7 +244,9 @@ health. The **Setup Wizard** tab builds the locating config in four
 steps: **1 Locating areas** (subset of all HA areas used as
 classifier states), **2 Room connections** (adjacency edges with
 type + confirmed flag), **3 Proxy locations** (one room, or the
-intersection of two, optional precise x/y/z), **4 Review and save** (floorplan prior status/settings,
+intersection of two, optional precise x/y/z; device-type profiles
+and per-proxy overrides carry separate horizontal RSSI offset and
+vertical/floor attenuation), **4 Review and save** (floorplan prior status/settings,
 proxy-room expected-distance heatmap, map import/export).
 The **Enrollments / History** tab lists consent records with outcome
 and verification state.
@@ -317,6 +319,24 @@ explicit decision. Design and brainstorm:
   room, floor, proxy, or spot geometry is blocked; placeholder
   walls/openings are ignored. With no measured map, classifier
   behavior is unchanged.
+- Horizontal vs vertical proxy offsets (0.16.0): horizontal RSSI
+  offset is written to Bermuda and affects same-floor distance.
+  Vertical attenuation stays in IRK: if a proxy's saved room floor
+  differs from the candidate/device floor, IRK multiplies that
+  proxy's distance by
+  `10 ** (attenuation_db / (10 * path_loss_exponent))` before
+  nearest-proxy display and room scoring. Calibration fingerprints
+  are refit in the same corrected space. Positive vertical dB is a
+  distance correction: it makes a through-floor proxy read farther
+  (for example a first-floor tablet hearing a phone directly
+  upstairs) without making the tablet read farther for same-floor
+  devices. Because calibration and live candidate observations use
+  the same correction, calibrated fingerprint residuals are
+  intentionally unchanged; the correction changes reported/nearest
+  distance and geometry/uncalibrated-room evidence. It does not by
+  itself distinguish two rooms on the same upstairs floor; that
+  still needs occupied-spot calibration and transition/adjacency
+  evidence.
 - Wizard backend (panel): select the locating subset of all HA
   areas, build room connections (adjacency edges with type +
   confirmed flag; unconfirmed/absent pairs are unknown, never

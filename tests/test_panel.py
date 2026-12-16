@@ -594,7 +594,12 @@ class SetupWizardPanelTest(unittest.TestCase):
             # Honest status/placement/offset text, never dot-only.
             "Saved, not discovered", "Status unknown",
             "Heartbeat unknown", "Partially placed", "Unplaced",
-            "Unmeasured", "Effective offset", "None managed",
+            "Unmeasured", "Effective offset",
+            "No horizontal offset managed",
+            "Horizontal dB", "Vertical dB",
+            "Vertical attenuation override dB",
+            "vertical_attenuation_db",
+            "vertical_attenuation_override_db",
             # Unknown profile is shown and named in validation.
             "Unknown profile", "no longer exists. Pick a profile or None.",
             # Adjustment-only saved proxies are kept for round-trip.
