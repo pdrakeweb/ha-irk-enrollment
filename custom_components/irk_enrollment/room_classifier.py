@@ -84,6 +84,7 @@ class SpotModel:
     proxies: dict[str, ProxyStats]
     samples: int
     weight: float = 1.0  # mixture weight within the room
+    geometry: bool = False
 
 
 @dataclass
@@ -93,6 +94,13 @@ class RoomModel:
     samples: int
     prior: float = 1.0
     spots: list[SpotModel] = field(default_factory=list)
+    measured_samples: int | None = None
+    geometry_weight: float = 0.0
+
+    @property
+    def geometry_only(self) -> bool:
+        measured = self.samples if self.measured_samples is None else self.measured_samples
+        return measured == 0 and self.geometry_weight > 0
 
 
 @dataclass
@@ -135,6 +143,7 @@ def evidence_gate_reason(
     selected_count: int,
     calibration_status: str | None,
     model_used: str | None,
+    measured_windows: int | None = None,
 ) -> str | None:
     """Why room identity must not be published as known, or None.
 
@@ -147,6 +156,10 @@ def evidence_gate_reason(
     """
     if model_used in (None, "none"):
         return "model_none"
+    if calibration_status == "geometry_prior" or (
+        measured_windows == 0 and model_used == "geometry"
+    ):
+        return "geometry_prior_only"
     if calibration_status in (None, "not_calibrated"):
         return "not_calibrated"
     if selected_count < 2:
@@ -233,6 +246,7 @@ def fit_room(
         samples=len(windows),
         prior=prior,
         spots=spots,
+        measured_samples=len(windows),
     )
 
 
@@ -466,11 +480,18 @@ class RoomClassifier:
         # whole classifier onto kNN, whose vote posteriors saturate.
         # Sparse rooms are handled by Beta-smoothed detection rates
         # and the widened sigma floor in _fit_proxies.
+        if self.models and all(m.geometry_only for m in self.models):
+            return "geometry"
         if self.models:
             ready = sum(
-                1 for m in self.models if m.samples >= self.min_bayes_samples
+                1 for m in self.models
+                if (m.measured_samples or 0) >= self.min_bayes_samples
             )
             if ready >= max(1, (len(self.models) + 1) // 2):
+                return "bayes"
+            # Geometry seed spots are Bayes models; kNN fingerprints
+            # cannot represent an uncalibrated geometry room.
+            if any(m.geometry_weight > 0 for m in self.models):
                 return "bayes"
         if self.fingerprints:
             return "knn"
@@ -487,7 +508,7 @@ class RoomClassifier:
         the HMM's tempering keeps their scale honest.
         """
         used = self.model_used()
-        if used == "bayes":
+        if used in ("bayes", "geometry"):
             return bayes_log_likelihoods(self.models, obs, active_proxies), used
         if used == "knn":
             posteriors = knn_posteriors(self.fingerprints, obs)
@@ -502,7 +523,7 @@ class RoomClassifier:
     ) -> Classification:
         """Instant classification (no smoothing, no hysteresis)."""
         used = self.model_used()
-        if used == "bayes":
+        if used in ("bayes", "geometry"):
             posteriors = bayes_posteriors(self.models, obs, active_proxies)
         elif used == "knn":
             posteriors = knn_posteriors(self.fingerprints, obs)

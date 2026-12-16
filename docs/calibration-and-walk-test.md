@@ -30,6 +30,14 @@ of normal couch sitting. "Good" target is 3 spots × 2 days = 6
 sessions/room — the binding constraint is sessions, not windows
 (5 s windows inside one 60 s dwell are ~1–2 effective samples, not 12).
 
+Floorplan priors (v0.9.0): importing a measured irk-house-map seeds
+weak geometry pseudo-evidence and shows proxy-room expected distances
+in Setup Wizard step 4 / import dry-run. This does not replace the
+calibration walk: geometry-only rooms cannot confirm, prior weight is
+capped and falls as measured windows accumulate, and placeholder
+geometry is blocked. Use the prior table to spot wrong proxy positions,
+room mapping, or attenuation assumptions before calibrating.
+
 ## 0. Before anything: prechecks
 
 Do these once, in order. A failed precheck invalidates sessions

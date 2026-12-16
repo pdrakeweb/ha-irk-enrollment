@@ -85,6 +85,7 @@ from .guided import (
     validate_thresholds,
     validate_transition_request,
 )
+from .geometry_priors import compute_geometry_priors, public_geometry_payload
 from .house_map import HouseMapError, diff_house_maps, parse_house_map
 from .locating_config import (
     adjacency_value,
@@ -186,6 +187,8 @@ class RoomTracker:
         self.enabled_entities: list[str] = []  # rollback record
         self._user_disabled_entities: set[str] = set()
         self._known_device_keys: set[str] = set()
+        self._geometry_cache_key: str | None = None
+        self._geometry_cache: dict | None = None
         self._listeners: list[Callable] = []
         self._device_listeners: list[Callable] = []
 
@@ -273,12 +276,67 @@ class RoomTracker:
             {"enabled_entities": list(self.enabled_entities)}
         )
 
+    def _geometry_result(
+        self,
+        config: dict | None = None,
+        house_map: dict | None = None,
+        *,
+        use_stored_map: bool = True,
+    ) -> dict:
+        config = config or self._effective_config()[0]
+        document = house_map if house_map is not None else (
+            self.house_map if use_stored_map else None
+        )
+        measured_by_area: dict[str, int] = {}
+        for device in self.manager._private_ble_devices():
+            for room_name, count in calibration_counts(
+                self.calibration, device["_entry_id"]
+            ).items():
+                area_id = self._area_id_by_name(room_name)
+                if area_id:
+                    measured_by_area[area_id] = (
+                        measured_by_area.get(area_id, 0) + count
+                    )
+        cache_key = None
+        if house_map is None and use_stored_map:
+            cache_key = json.dumps(
+                {
+                    "map": document,
+                    "selected": config.get("selected_area_ids") or [],
+                    "settings": config.get("geometry_priors"),
+                    "proxies": self._proxy_names,
+                    "measured": measured_by_area,
+                },
+                sort_keys=True,
+                default=str,
+            )
+            if cache_key == self._geometry_cache_key and self._geometry_cache:
+                return self._geometry_cache
+        result = compute_geometry_priors(
+            document,
+            areas=self._areas(),
+            selected_area_ids=config.get("selected_area_ids") or [],
+            live_proxies=dict(self._proxy_names),
+            settings=config.get("geometry_priors"),
+            measured_windows_by_area=measured_by_area,
+        )
+        if cache_key is not None:
+            self._geometry_cache_key = cache_key
+            self._geometry_cache = result
+        return result
+
     def _refit(self, device_key: str) -> None:
+        geometry = self._geometry_result()
         self._classifiers[device_key] = fit_classifier(
             self.calibration,
             device_key,
             known_proxies=set(self._proxy_names),
+            geometry_priors=geometry.get("models_by_room") or None,
         )
+
+    def _refit_all(self) -> None:
+        for device in self.manager._private_ble_devices():
+            self._refit(device["_entry_id"])
 
     def refit(self, device_key: str | None = None) -> list[dict]:
         """Refit classifier(s) from stored windows. Returns summary."""
@@ -681,6 +739,9 @@ class RoomTracker:
     def _calibration_status(self, device_key: str, selected: list[str]) -> str:
         counts = calibration_counts(self.calibration, device_key)
         if not counts or sum(counts.values()) == 0:
+            geometry = self._geometry_result()
+            if geometry.get("status") == "ready":
+                return "geometry_prior"
             return "not_calibrated"
         areas = self._areas()
         names = [
@@ -786,6 +847,7 @@ class RoomTracker:
             )
             nearest_proxy = self._proxy_names.get(nearest_id, nearest_id)
         last_seen_epoch = self._last_seen_epoch.get(device_key)
+        geometry = self._geometry_result(config)
         return {
             "shadow": True,
             "experimental": True,
@@ -831,6 +893,13 @@ class RoomTracker:
             "proxy_health": self._proxy_health_rows(
                 device_key, distances, active, online, now_mono, config
             ),
+            "geometry_priors": public_geometry_payload(geometry),
+            "geometry_only_area_ids": [
+                row["area_id"]
+                for row in geometry.get("rooms", [])
+                if row.get("eligible") and row.get("geometry_only")
+                and row.get("area_id")
+            ],
             "classifier_room": None,
             "evidence_gate": None,
             "classifier_confidence": 0.0,
@@ -868,9 +937,18 @@ class RoomTracker:
             len(shadow.get("selected_area_ids") or []),
             shadow.get("calibration_status"),
             model_used,
+            measured_windows=shadow.get("calibration_windows"),
         )
+        geometry_only = set(shadow.get("geometry_only_area_ids") or [])
+        if gate is None and snapshot.best_room in geometry_only:
+            gate = "geometry_only_room"
         shadow["evidence_gate"] = gate
-        belief = cap_belief(snapshot.belief) if gate else snapshot.belief
+        if gate == "geometry_only_room":
+            belief = cap_belief(snapshot.belief, cap=0.65)
+        elif gate:
+            belief = cap_belief(snapshot.belief)
+        else:
+            belief = snapshot.belief
         shadow["belief"] = {k: round(v, 4) for k, v in belief.items()}
         shadow["belief_by_room"] = {
             name_of(state): round(prob, 4)
@@ -879,11 +957,27 @@ class RoomTracker:
         }
         if gate:
             ranked = sorted(belief.items(), key=lambda kv: -kv[1])
-            shadow["status"] = "unknown"
-            shadow["credible_set"] = [state for state, _ in ranked]
-            shadow["credible_rooms"] = [
-                name_of(state) for state, _ in ranked
-            ]
+            if gate == "geometry_only_room":
+                shadow["status"] = (
+                    "between" if ranked and ranked[0][1] >= 0.35 else "unknown"
+                )
+                credible = []
+                total = 0.0
+                for state, prob in ranked:
+                    credible.append(state)
+                    total += prob
+                    if total >= 0.90:
+                        break
+                shadow["credible_set"] = credible
+                shadow["credible_rooms"] = [
+                    name_of(state) for state in credible
+                ]
+            else:
+                shadow["status"] = "unknown"
+                shadow["credible_set"] = [state for state, _ in ranked]
+                shadow["credible_rooms"] = [
+                    name_of(state) for state, _ in ranked
+                ]
             shadow["margin"] = (
                 round(ranked[0][1] - ranked[1][1], 4)
                 if len(ranked) > 1
@@ -905,18 +999,23 @@ class RoomTracker:
             shadow["entropy"] = round(snapshot.entropy, 4)
             shadow["effective_rooms"] = round(snapshot.effective_rooms, 3)
         shadow["classifier_model"] = (
-            f"hmm_{model_used}" if model_used in ("bayes", "knn") else "none"
+            f"hmm_{model_used}"
+            if model_used in ("bayes", "knn", "geometry")
+            else "none"
         )
         best = snapshot.best_room
         published = (
             best
-            if not gate
-            and snapshot.status in ("known", "between")
+            if (not gate or gate == "geometry_only_room")
+            and shadow["status"] in ("known", "between")
             and best != OUTSIDE
             else None
         )
         shadow["best_area_id"] = (
-            best if best != OUTSIDE and not gate else None
+            best
+            if best != OUTSIDE
+            and (not gate or gate == "geometry_only_room")
+            else None
         )
         shadow["classifier_room"] = name_of(published) if published else None
         shadow["classifier_confidence"] = round(
@@ -929,7 +1028,11 @@ class RoomTracker:
         shadow["runner_up_area_id"] = (
             runner if runner and runner != OUTSIDE else None
         )
-        confirmed = None if gate else snapshot.confirmed_room
+        confirmed = (
+            None
+            if gate or snapshot.confirmed_room in geometry_only
+            else snapshot.confirmed_room
+        )
         shadow["confirmed_area_id"] = (
             confirmed if confirmed and confirmed != OUTSIDE else None
         )
@@ -958,6 +1061,12 @@ class RoomTracker:
     ) -> dict | None:
         """One shadow event per confirmed move: entity + bus mirror."""
         if not snapshot.events or shadow.get("evidence_gate"):
+            return None
+        if any(
+            event.get("to_room")
+            in set(shadow.get("geometry_only_area_ids") or [])
+            for event in snapshot.events
+        ):
             return None
         # HMM emits exited/entered/transition together; publish the
         # single mutually-exclusive kind automations should consume.
@@ -1267,6 +1376,9 @@ class RoomTracker:
             ],
             "adjacency_placeholder": bool(unknown_pairs(config)),
             "has_house_map": self.house_map is not None,
+            "geometry_priors": public_geometry_payload(
+                self._geometry_result(config)
+            ),
             "shadow": True,
         }
 
@@ -1297,6 +1409,7 @@ class RoomTracker:
                     "Wizard config could not merge into stored house map"
                 )
         self._hmm_signatures.clear()
+        self._refit_all()
         return self.locating_payload()
 
     async def async_set_adjacency(
@@ -1380,14 +1493,22 @@ class RoomTracker:
                 current = self.export_map()["map"]
             except ValueError:
                 current = None
+        # Preserve operator geometry settings across a map import;
+        # the map carries geometry, not local prior assumptions.
+        config["geometry_priors"] = self.locating.get("geometry_priors")
+        config = validate_locating_config(config)
         diff = diff_house_maps(current, parsed)
+        geometry = self._geometry_result(
+            config, parsed.to_dict(), use_stored_map=False
+        )
         result = {
             "dry_run": dry_run,
             "applied": False,
             "diff": diff,
             "report": report,
             "config": config,
-            "warnings": list(parsed.warnings),
+            "geometry_priors": public_geometry_payload(geometry),
+            "warnings": list(parsed.warnings) + list(geometry.get("warnings") or []),
         }
         if dry_run:
             return result
@@ -1406,6 +1527,10 @@ class RoomTracker:
         self.locating["updated_at"] = config["updated_at"]
         await self._async_save_locating()
         self._hmm_signatures.clear()
+        self._refit_all()
+        result["geometry_priors"] = public_geometry_payload(
+            self._geometry_result(self.locating)
+        )
         result["applied"] = True
         result["config"] = self.locating
         return result

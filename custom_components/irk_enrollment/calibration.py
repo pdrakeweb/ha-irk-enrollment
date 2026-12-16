@@ -22,22 +22,43 @@ addresses devices by index into the locations list).
 from __future__ import annotations
 
 import json
+import math
+import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 try:  # package import inside HA; plain import in offline tests
+    from .geometry_priors import prior_weight
     from .room_classifier import (
         Observation,
+        ProxyStats,
         RoomClassifier,
         RoomModel,
+        SpotModel,
         fit_room,
         observation_from_distances,
     )
 except ImportError:  # pragma: no cover
+    try:
+        from geometry_priors import prior_weight  # type: ignore[no-redef]
+    except ImportError:
+        import importlib.util as _ilu
+        import sys as _sys
+        _spec = _ilu.spec_from_file_location(
+            "geometry_priors",
+            Path(__file__).with_name("geometry_priors.py"),
+        )
+        _mod = _ilu.module_from_spec(_spec)
+        _sys.modules["geometry_priors"] = _mod
+        _spec.loader.exec_module(_mod)
+        prior_weight = _mod.prior_weight  # type: ignore[no-redef]
     from room_classifier import (  # type: ignore[no-redef]
         Observation,
+        ProxyStats,
         RoomClassifier,
         RoomModel,
+        SpotModel,
         fit_room,
         observation_from_distances,
     )
@@ -214,10 +235,194 @@ def session_summaries(store: dict, device_keys: list[str]) -> list[dict]:
     return out
 
 
+
+def _spot_key(label: str) -> str:
+    text = re.sub(r"[^a-z0-9]+", " ", label.lower()).strip()
+    for key in (
+        "far corner", "center", "occupied", "boundary", "doorway",
+        "bedside", "couch", "counter", "desk", "corner",
+    ):
+        if key in text:
+            return key
+    return text
+
+
+def _geometry_stats(raw: dict) -> ProxyStats:
+    return ProxyStats(
+        mean=float(raw["mean"]),
+        sigma=max(0.30, min(0.65, float(raw["sigma"]))),
+        detection_rate=max(0.03, min(0.97, float(raw["detection_rate"]))),
+    )
+
+
+def _blend_stats(
+    measured: ProxyStats,
+    geometry: ProxyStats,
+    *,
+    strength: float,
+    measured_heard: int,
+    measured_windows: int,
+) -> ProxyStats:
+    """Per-proxy pseudo-evidence blend; measured data dominates."""
+    alpha = min(0.35, strength / (strength + max(measured_heard, 0)))
+    mean = (1.0 - alpha) * measured.mean + alpha * geometry.mean
+    variance = (
+        (1.0 - alpha) * (measured.sigma**2 + measured.mean**2)
+        + alpha * (geometry.sigma**2 + geometry.mean**2)
+        - mean**2
+    )
+    # Detection as Beta counts: geometry contributes at most the
+    # configured pseudo-windows, measured windows keep growing.
+    heard = measured.detection_rate * (measured_windows + 2.0) - 1.0
+    detection = (
+        heard + strength * geometry.detection_rate + 1.0
+    ) / (measured_windows + strength + 2.0)
+    return ProxyStats(
+        mean=mean,
+        sigma=max(0.08, min(0.65, math.sqrt(max(variance, 0.0)))),
+        detection_rate=max(0.02, min(0.98, detection)),
+    )
+
+
+def _apply_geometry_priors(
+    models: list[RoomModel],
+    geometry_priors: dict | None,
+    by_room: dict[str, list[Observation]],
+    by_spot: dict[str, dict[str, list[Observation]]],
+    proxies: set[str],
+) -> list[RoomModel]:
+    if not geometry_priors:
+        return models
+    by_name = {model.room: model for model in models}
+    for room, spot_priors in sorted(geometry_priors.items()):
+        if not spot_priors:
+            continue
+        strength = float(spot_priors[0].get("strength_windows", 4.0))
+        measured_windows = len(by_room.get(room, []))
+        weight = prior_weight(strength, measured_windows)
+        model = by_name.get(room)
+        if model is None:
+            spots = []
+            for prior in spot_priors:
+                stats = {
+                    proxy: _geometry_stats(raw)
+                    for proxy, raw in (prior.get("proxies") or {}).items()
+                    if proxy in proxies
+                }
+                if stats:
+                    spots.append(
+                        SpotModel(
+                            spot=str(prior.get("spot") or "floorplan room"),
+                            proxies=stats,
+                            samples=0,
+                            weight=1.0,
+                            geometry=True,
+                        )
+                    )
+            if not spots:
+                continue
+            for spot in spots:
+                spot.weight = 1.0 / len(spots)
+            pooled: dict[str, ProxyStats] = {}
+            for proxy in sorted(proxies):
+                values = [
+                    spot.proxies[proxy]
+                    for spot in spots
+                    if proxy in spot.proxies
+                ]
+                if values:
+                    pooled[proxy] = ProxyStats(
+                        mean=sum(v.mean for v in values) / len(values),
+                        sigma=max(v.sigma for v in values),
+                        detection_rate=(
+                            sum(v.detection_rate for v in values)
+                            / len(values)
+                        ),
+                    )
+            model = RoomModel(
+                room=room,
+                proxies=pooled,
+                samples=0,
+                spots=spots,
+                measured_samples=0,
+                geometry_weight=1.0,
+            )
+            models.append(model)
+            by_name[room] = model
+            continue
+
+        model.geometry_weight = weight
+        # Pooled display/fallback stats blend per proxy.
+        for prior in spot_priors:
+            for proxy, raw in (prior.get("proxies") or {}).items():
+                if proxy not in model.proxies:
+                    continue
+                heard = sum(
+                    1 for obs in by_room.get(room, []) if proxy in obs
+                )
+                model.proxies[proxy] = _blend_stats(
+                    model.proxies[proxy],
+                    _geometry_stats(raw),
+                    strength=strength,
+                    measured_heard=heard,
+                    measured_windows=measured_windows,
+                )
+        unmatched: list[SpotModel] = []
+        for prior in spot_priors:
+            label = str(prior.get("spot") or "floorplan room")
+            match = next(
+                (
+                    spot
+                    for spot in model.spots
+                    if not spot.geometry
+                    and _spot_key(spot.spot) == _spot_key(label)
+                ),
+                None,
+            )
+            stats = {
+                proxy: _geometry_stats(raw)
+                for proxy, raw in (prior.get("proxies") or {}).items()
+                if proxy in proxies
+            }
+            if not stats:
+                continue
+            if match is None:
+                unmatched.append(
+                    SpotModel(
+                        spot=label,
+                        proxies=stats,
+                        samples=0,
+                        weight=1.0,
+                        geometry=True,
+                    )
+                )
+                continue
+            spot_windows = by_spot.get(room, {}).get(match.spot, [])
+            for proxy, geometry in stats.items():
+                if proxy not in match.proxies:
+                    continue
+                heard = sum(1 for obs in spot_windows if proxy in obs)
+                match.proxies[proxy] = _blend_stats(
+                    match.proxies[proxy],
+                    geometry,
+                    strength=strength,
+                    measured_heard=heard,
+                    measured_windows=len(spot_windows),
+                )
+        if unmatched:
+            for spot in model.spots:
+                spot.weight *= 1.0 - weight
+            for spot in unmatched:
+                spot.weight = weight / len(unmatched)
+            model.spots.extend(unmatched)
+    return sorted(models, key=lambda model: model.room)
+
+
 def fit_classifier(
     store: dict,
     device_key: str,
     known_proxies: list[str] | set[str] | None = None,
+    geometry_priors: dict | None = None,
 ) -> RoomClassifier:
     """Refit a classifier for one device from stored raw windows.
 
@@ -235,6 +440,9 @@ def fit_classifier(
     by_spot: dict[str, dict[str, list[Observation]]] = {}
     fingerprints: list[tuple[str, Observation]] = []
     proxies: set[str] = set(known_proxies or ())
+    for spot_priors in (geometry_priors or {}).values():
+        for prior in spot_priors:
+            proxies.update((prior.get("proxies") or {}).keys())
     for session in sessions_for(store, device_key):
         room = session["room"]
         spot = session.get("spot") or "spot"
@@ -253,6 +461,9 @@ def fit_classifier(
         )
         for room, windows in sorted(by_room.items())
     ]
+    models = _apply_geometry_priors(
+        models, geometry_priors, by_room, by_spot, proxies
+    )
     return RoomClassifier(models=models, fingerprints=fingerprints)
 
 

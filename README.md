@@ -235,7 +235,8 @@ health. The **Setup Wizard** tab builds the locating config in four
 steps: **1 Locating areas** (subset of all HA areas used as
 classifier states), **2 Room connections** (adjacency edges with
 type + confirmed flag), **3 Proxy locations** (one room, or the
-intersection of two, optional precise x/y/z), **4 Review and save**.
+intersection of two, optional precise x/y/z), **4 Review and save** (floorplan prior status/settings,
+proxy-room expected-distance heatmap, map import/export).
 The **Enrollments / History** tab lists consent records with outcome
 and verification state.
 
@@ -288,6 +289,21 @@ explicit decision. Design and brainstorm:
   confirmed-room event layer (entry >= 0.75 held 15 s, minimum dwell
   45 s) is the only transition signal; there is no separate
   smoothing/hysteresis stack.
+- Floorplan calibration priors (0.9.0): a measured irk-house-map
+  seeds weak spot-Bayes pseudo-evidence per room/proxy/spot.
+  Calibration spots are representative points when present; otherwise
+  deterministic interior polygon samples are used. Physical 3D
+  distance is adjusted by editable Bermuda/physical distance scale,
+  path-loss exponent, and wall/opening/floor-slab attenuation
+  estimates. Variance stays wide and detection probability is
+  explicit. Prior strength defaults to 4 pseudo-windows, influence
+  beside measured calibration is capped at 35%, and measured windows
+  progressively dominate per room/proxy/spot. A geometry-only room
+  may read between/unknown, with confidence capped, but cannot become
+  the confirmed room or fire a transition event. Placeholder origin,
+  room, floor, proxy, or spot geometry is blocked; placeholder
+  walls/openings are ignored. With no measured map, classifier
+  behavior is unchanged.
 - Wizard backend (panel): select the locating subset of all HA
   areas, build room connections (adjacency edges with type +
   confirmed flag; unconfirmed/absent pairs are unknown, never
@@ -323,6 +339,11 @@ Admin-only services (no service drives physical state):
 | `delete_calibration_session` | None |
 | `export_map`, `get_adjacency`, `get_room_state`, `export_observations` (redacted observation log; no MAC/IRK/entry id) | Response-only — call with `response_variable` |
 
+House-map import dry-run computes the floorplan prior table before
+apply: eligible/blocked rooms and proxies, physical and expected
+proxy-room distances, attenuation crossings, detection probability,
+and measured-window vs prior-weight bars. Applying the import keeps
+local prior settings; Setup Wizard step 4 edits and disables them.
 House-map import/export uses the irk-house-map format:
 [`docs/map-format/SPEC.md`](docs/map-format/SPEC.md).
 

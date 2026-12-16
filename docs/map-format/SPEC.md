@@ -299,6 +299,22 @@ that calibration data overrides, never as measurements.
 | `concrete_floor` | ~10–20 dB | Concrete slab between floors |
 | `unknown` | — | Emitter could not tell; consumer uses its own default |
 
+### Consumer geometry priors (irk_enrollment 0.9.0)
+
+The HA consumer may derive weak calibration priors from measured
+(non-placeholder) room polygons, floors, proxy positions, and
+calibration spots. Representative points are calibration spots when
+present, otherwise deterministic interior polygon samples. For each
+room/proxy/spot it computes 3D physical distance, wall/opening and
+floor-slab crossings, expected Bermuda distance from editable scale,
+path-loss, and attenuation estimates, plus wide log-distance variance
+and detection probability. These are pseudo-evidence only: influence
+is capped beside measured calibration, measured windows dominate as
+they accumulate, and geometry alone cannot confirm a room. Placeholder
+origin/room/floor/proxy/spot objects block affected rows; placeholder
+walls/openings are ignored. Import dry-run must show the computed
+table and blocked rows before apply.
+
 ## 8. Proxies and calibration spots
 
 **Proxy:** `id` (stable map id for this proxy *position/role*), `name`,

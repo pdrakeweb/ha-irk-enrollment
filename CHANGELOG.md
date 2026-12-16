@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.9.0 — 2026-12-16
+
+- Floorplan-based calibration priors from measured irk-house-map
+  geometry: room polygons/floors, proxy x/y/z, calibration spots,
+  wall/opening/floor-slab attenuation estimates, representative
+  physical distances, expected Bermuda distances, wide log-distance
+  variance, and detection probabilities per room/proxy/spot.
+- Geometry is weak pseudo-evidence only. Prior weight is capped at
+  35% beside measured calibration and falls as measured windows grow;
+  matched spots blend per proxy. Geometry-only rooms can read
+  between/unknown but cannot confirm a room or fire transition
+  events. Placeholder origin/room/floor/proxy/spot geometry is
+  blocked and never seeds the classifier. No map means prior behavior
+  is unchanged.
+- Setup Wizard step 4 and map import dry-run show prior status,
+  per-room measured windows vs prior weight bars, proxy-room expected
+  distance/detection heatmap, blocked placeholder rows, enable/disable,
+  and editable strength, distance scale, path-loss exponent, sigma,
+  and attenuation-class estimates. Settings persist in locating config
+  and survive map import.
+
 ## 0.8.0 — 2026-12-16
 
 - Guided Calibration panel tab with three views: room calibration,

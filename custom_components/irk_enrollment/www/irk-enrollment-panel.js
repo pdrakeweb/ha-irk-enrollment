@@ -37,7 +37,9 @@ class IrkEnrollmentPanel extends HTMLElement {
       version: null, updatedAt: null, dirty: false, message: null,
       selectionSource: null, effectiveSelected: [], unknownPairs: [],
       adjacencyPlaceholder: false, hasHouseMap: false, shadow: true,
+      geometryPriors: null, geometrySettings: null,
       importMapJson: null, importResult: null,
+      geometryPriors: null, geometrySettings: null,
     };
     this._setupRenderedStep = 0;
     // Map view (section of Device Locations). The house-map document
@@ -464,6 +466,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         .table-wrap { overflow-x: auto; }
         .table-wrap table { min-width: 900px; }
         .table-wrap button { margin: 0; padding: 5px 10px; }
+        .geometry-heat td { min-width: 118px; vertical-align: top; }
+        .geometry-heat .expected { font-weight: 650; font-size: 15px; }
         button:focus-visible, input:focus-visible,
         select:focus-visible { outline: 2px solid var(--primary-color);
           outline-offset: 1px; }
@@ -2819,6 +2823,9 @@ class IrkEnrollmentPanel extends HTMLElement {
       unknownPairs: root.unknown_pairs || [],
       adjacencyPlaceholder: Boolean(root.adjacency_placeholder),
       hasHouseMap: Boolean(root.has_house_map),
+      geometryPriors: root.geometry_priors || null,
+      geometrySettings: cfg.geometry_priors ||
+        (root.geometry_priors && root.geometry_priors.settings) || null,
       shadow: root.shadow !== false,
       version: cfg.version == null ? null : cfg.version,
       updatedAt: cfg.updated_at || null,
@@ -2849,6 +2856,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       areas, selected: [], adjacency: [], version: null, updatedAt: null,
       effectiveSelected: [], selectionSource: null, unknownPairs: [],
       adjacencyPlaceholder: false, hasHouseMap: false, shadow: true,
+      geometryPriors: null, geometrySettings: null,
       proxies: [...proxyNames].sort().map((name) => ({
         proxy_id: name, proxy_name: name, mode: "room", room_ids: [],
         x: "", y: "", z: "", online: null, heartbeat_age_s: null })),
@@ -2927,6 +2935,25 @@ class IrkEnrollmentPanel extends HTMLElement {
         }
       }
     }
+    if (step >= 4 && s.geometrySettings) {
+      const ranges = {
+        strength_windows: [0.5, 12], distance_scale: [0.5, 5],
+        path_loss_exponent: [1.5, 5], sigma_log10: [0.2, 0.7],
+      };
+      for (const [field, [low, high]] of Object.entries(ranges)) {
+        const value = Number(s.geometrySettings[field]);
+        if (!Number.isFinite(value) || value < low || value > high) {
+          errors.push(`Geometry prior ${field} must be ${low} to ${high}.`);
+        }
+      }
+      for (const [name, raw] of Object.entries(
+        s.geometrySettings.attenuation_db || {})) {
+        const value = Number(raw);
+        if (!Number.isFinite(value) || value < 0 || value > 40) {
+          errors.push(`Attenuation ${name} must be 0 to 40 dB.`);
+        }
+      }
+    }
     return [...new Set(errors)];
   }
 
@@ -2936,6 +2963,93 @@ class IrkEnrollmentPanel extends HTMLElement {
     return blank + this._setup.selected.map((id) =>
       `<option value="${this._esc(id)}"${id === selectedId ? " selected" : ""}>${this._esc(this._areaName(id))}</option>`
     ).join("");
+  }
+
+
+  _geometryPriorHtml(data, title) {
+    if (!data) return "";
+    const rows = data.rows || [];
+    const rooms = data.rooms || [];
+    const status = String(data.status || "unknown").replaceAll("_", " ");
+    const tiles = `<div class="grid">` +
+      `<div class="tile"><div class="num">${this._esc(status)}</div><div class="lbl">Floorplan prior status</div></div>` +
+      `<div class="tile"><div class="num">${data.eligible_rooms || 0}</div><div class="lbl">Eligible rooms</div></div>` +
+      `<div class="tile"><div class="num">${data.matched_proxies || 0}/${data.eligible_proxies || 0}</div><div class="lbl">Matched / eligible proxies</div></div>` +
+      `<div class="tile"><div class="num">${data.blocked_rows || 0}</div><div class="lbl">Blocked rows</div></div></div>`;
+    const warnings = (data.warnings || []).map((w) =>
+      `<p class="${String(data.status).includes("placeholder") ? "warn" : "hint"}">${this._esc(w)}</p>`).join("");
+    const roomRows = rooms.map((room) => {
+      const pct = Math.round(Number(room.prior_weight || 0) * 1000) / 10;
+      return `<tr><td>${this._esc(room.room)}${room.geometry_only ? ' <span class="badge">geometry only</span>' : ""}</td>` +
+        `<td>${room.measured_windows || 0}</td><td>${room.prior_strength_windows || 0}</td>` +
+        `<td>${pct}%</td><td>${this._bar(pct, `${room.room} prior weight`)}</td>` +
+        `<td>${room.eligible ? `${room.spots || 0} spots / ${room.proxies || 0} proxies` : this._esc((room.blocked_reasons || []).join(", ") || "blocked")}</td></tr>`;
+    }).join("");
+    const proxies = [];
+    const proxySeen = new Set();
+    for (const row of rows) {
+      const key = row.map_proxy_id || row.proxy;
+      if (!proxySeen.has(key)) {
+        proxySeen.add(key);
+        proxies.push({ key, name: row.proxy });
+      }
+    }
+    const groups = new Map();
+    for (const row of rows) {
+      const key = `${row.room}\u0000${row.spot}`;
+      if (!groups.has(key)) groups.set(key, { room: row.room, spot: row.spot, cells: new Map() });
+      groups.get(key).cells.set(row.map_proxy_id || row.proxy, row);
+    }
+    const heatRows = [...groups.values()].map((group) =>
+      `<tr><td>${this._esc(group.room)}<span class="sub">${this._esc(group.spot)}</span></td>` +
+      proxies.map((proxy) => {
+        const row = group.cells.get(proxy.key);
+        if (!row) return "<td>-</td>";
+        if (!row.eligible) {
+          return `<td data-geometry-blocked="1"><span class="warn">Blocked</span>` +
+            `<span class="sub">${this._esc((row.blocked_reasons || []).join(", "))}</span></td>`;
+        }
+        const detectionPct = Math.round(Number(row.detection_probability || 0) * 1000) / 10;
+        const intensity = Math.round(detectionPct * 0.45);
+        return `<td data-expected-ft="${row.expected_distance_ft}" data-detection-pct="${detectionPct}" ` +
+          `style="background:color-mix(in srgb, var(--primary-color) ${intensity}%, transparent)">` +
+          `<span class="expected">${row.expected_distance_ft} ft</span>` +
+          `<span class="sub">physical ${row.physical_distance_ft} ft</span>` +
+          `<span class="sub">detect ${detectionPct}%</span>` +
+          `<span class="sub">attenuation ${row.attenuation_db} dB</span></td>`;
+      }).join("") + "</tr>").join("");
+    return `<h3>${this._esc(title)}</h3>` + tiles + warnings +
+      (roomRows
+        ? `<div class="table-wrap"><table aria-label="Geometry prior strength"><tr><th>Room</th><th>Measured windows</th><th>Prior strength</th><th>Prior weight</th><th></th><th>Coverage</th></tr>${roomRows}</table></div>`
+        : "") +
+      (heatRows
+        ? `<div class="table-wrap"><table class="geometry-heat" aria-label="Proxy room expected distances"><tr><th>Room / spot</th>${proxies.map((p) => `<th>${this._esc(p.name)}</th>`).join("")}</tr>${heatRows}</table></div>`
+        : '<p class="hint">No proxy-room prior rows. Import a measured irk-house-map to compute them.</p>');
+  }
+
+  _geometrySettingsHtml() {
+    const settings = this._setup.geometrySettings;
+    if (!settings) return "";
+    const field = (name, label, step) =>
+      `<div><label>${label}</label><input type="number" step="${step}" ` +
+      `data-geometry="${name}" value="${this._esc(settings[name])}"></div>`;
+    const attenuation = Object.entries(settings.attenuation_db || {})
+      .map(([name, value]) =>
+        `<tr><td>${this._esc(name.replaceAll("_", " "))}</td>` +
+        `<td><input type="number" step="0.5" min="0" max="40" ` +
+        `data-attenuation="${this._esc(name)}" value="${this._esc(value)}"></td></tr>`)
+      .join("");
+    return `<h3>Floorplan prior settings</h3>` +
+      `<label class="consent"><input type="checkbox" data-geometry-enabled="1"` +
+      `${settings.enabled ? " checked" : ""}> Enable geometry priors</label>` +
+      `<p class="hint">Defaults are estimates. Measured calibration progressively replaces prior weight; geometry alone cannot confirm a room.</p>` +
+      `<div class="rowflex">` +
+      field("strength_windows", "Prior strength (windows)", "0.5") +
+      field("distance_scale", "Bermuda / physical distance scale", "0.1") +
+      field("path_loss_exponent", "Path-loss exponent", "0.1") +
+      field("sigma_log10", "Sigma (log10 ft)", "0.01") +
+      `</div><details><summary>Attenuation estimates (dB)</summary>` +
+      `<table><tr><th>Class</th><th>dB estimate</th></tr>${attenuation}</table></details>`;
   }
 
   _setupHtml() {
@@ -3079,6 +3193,8 @@ class IrkEnrollmentPanel extends HTMLElement {
           `<td>${p.room_ids.filter(Boolean).map((id) => this._esc(this._areaName(id))).join(", ") || "-"}</td>` +
           `<td>${[p.x, p.y, p.z].map((v) => v === "" || v == null ? "-" : this._esc(v)).join(" / ")}</td></tr>`).join("")
       }</table>` +
+      this._geometrySettingsHtml() +
+      this._geometryPriorHtml(s.geometryPriors, "Floorplan calibration priors") +
       `<div><button class="secondary" data-action="setup-back">Back</button>` +
       `<button class="primary" data-action="setup-save">Save locating config</button>` +
       `<button class="secondary" data-action="map-export">Export map</button>` +
@@ -3095,6 +3211,8 @@ class IrkEnrollmentPanel extends HTMLElement {
                 `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table>` : "") +
           ((importResult.warnings || []).length
             ? `<p class="hint">Warnings: ${importResult.warnings.map((w) => this._esc(w)).join("; ")}</p>` : "") +
+          this._geometryPriorHtml(importResult.geometry_priors,
+            importResult.applied ? "Applied floorplan priors" : "Dry-run floorplan priors") +
           (importResult.config &&
             !(importResult.config.selected_area_ids || []).length
             ? `<p class="warn">Imported map matches no locating areas; ` +
@@ -3166,6 +3284,11 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._readImportFile(el.files && el.files[0]);
       return;
     }
+    if (el.dataset.geometryEnabled) {
+      if (s.geometrySettings) s.geometrySettings.enabled = el.checked;
+      this._setupDirty();
+      return;
+    }
     if (el.dataset.area) {
       const id = el.dataset.area;
       s.selected = el.checked
@@ -3211,6 +3334,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       });
       return;
     }
+    if (el.dataset.geometry && s.geometrySettings) {
+      s.geometrySettings[el.dataset.geometry] = el.value;
+      this._setupDirty();
+      return;
+    }
+    if (el.dataset.attenuation && s.geometrySettings) {
+      s.geometrySettings.attenuation_db[el.dataset.attenuation] = el.value;
+      this._setupDirty();
+      return;
+    }
     if (el.dataset.proxy != null && ["x", "y", "z"].includes(el.dataset.field)) {
       const proxy = s.proxies[Number(el.dataset.proxy)];
       if (proxy) {
@@ -3238,6 +3371,15 @@ class IrkEnrollmentPanel extends HTMLElement {
           proxy_id: p.proxy_id, mode: p.mode,
           room_ids: p.room_ids.filter(Boolean),
           x: num(p.x), y: num(p.y), z: num(p.z) })),
+      geometry_priors: s.geometrySettings ? {
+        enabled: Boolean(s.geometrySettings.enabled),
+        strength_windows: Number(s.geometrySettings.strength_windows),
+        distance_scale: Number(s.geometrySettings.distance_scale),
+        path_loss_exponent: Number(s.geometrySettings.path_loss_exponent),
+        sigma_log10: Number(s.geometrySettings.sigma_log10),
+        attenuation_db: Object.fromEntries(Object.entries(
+          s.geometrySettings.attenuation_db || {}).map(([k, v]) => [k, Number(v)])),
+      } : null,
       version: s.version == null ? 1 : s.version,
       updated_at: s.updatedAt || null,
     };
@@ -3342,6 +3484,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         report: (result && result.report) || null,
         config: (result && result.config) || null,
         warnings: (result && result.warnings) || [],
+        geometry_priors: (result && result.geometry_priors) || null,
         errors: (result && result.errors) || [],
       };
       s.errors = [];

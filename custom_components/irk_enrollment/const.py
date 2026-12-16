@@ -60,7 +60,7 @@ CALIBRATION_DEFAULT_SECONDS = 60
 # tracked device was heard by it, or its Bermuda entity reported,
 # within this window. Stale heartbeat gates the absent term off.
 PROXY_ONLINE_SECONDS = 90
-PARAMS_VERSION = "0.6.0/hmm-1/debounce-log-1/spot-bayes-1"
+PARAMS_VERSION = "0.9.0/hmm-1/debounce-log-1/spot-bayes-1/geometry-prior-1"
 BUS_EVENT = "irk_enrollment_event"
 PLATFORMS = ["sensor", "event"]
 

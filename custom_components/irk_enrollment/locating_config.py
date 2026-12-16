@@ -54,8 +54,23 @@ from itertools import combinations
 from typing import Any, Iterable, Mapping
 
 try:  # package import inside HA; plain import in offline tests
+    from .geometry_priors import validate_geometry_settings
     from .house_map import HouseMap, parse_house_map
 except ImportError:  # pragma: no cover
+    try:
+        from geometry_priors import validate_geometry_settings  # type: ignore[no-redef]
+    except ImportError:
+        import importlib.util as _ilu
+        import sys as _sys
+        from pathlib import Path as _Path
+        _spec = _ilu.spec_from_file_location(
+            "geometry_priors",
+            _Path(__file__).with_name("geometry_priors.py"),
+        )
+        _mod = _ilu.module_from_spec(_spec)
+        _sys.modules["geometry_priors"] = _mod
+        _spec.loader.exec_module(_mod)
+        validate_geometry_settings = _mod.validate_geometry_settings  # type: ignore[no-redef]
     from house_map import HouseMap, parse_house_map  # type: ignore[no-redef]
 
 SCHEMA_VERSION = 1
@@ -95,6 +110,7 @@ def empty_config() -> dict:
         "selected_area_ids": [],
         "adjacency": [],
         "proxy_locations": [],
+        "geometry_priors": validate_geometry_settings(None),
         "updated_at": None,
     }
 
@@ -231,6 +247,7 @@ def validate_locating_config(
             "z": _coord(raw.get("z"), "proxy location z"),
         }
 
+    geometry_priors = validate_geometry_settings(data.get("geometry_priors"))
     updated_at = data.get("updated_at")
     if updated_at is not None and not isinstance(updated_at, str):
         raise ValueError("updated_at must be an ISO timestamp or null")
@@ -241,6 +258,7 @@ def validate_locating_config(
         "proxy_locations": sorted(
             proxy_locations.values(), key=lambda p: p["proxy_id"]
         ),
+        "geometry_priors": geometry_priors,
         "updated_at": updated_at,
     }
 
