@@ -546,8 +546,8 @@ def _clean_str_list(value: object) -> list[str]:
     ]
 
 
-def _clean_proxy_health(value: object) -> list[dict]:
-    """Per-proxy health rows: names/refs and numbers only, no MACs."""
+def _clean_device_detection(value: object) -> list[dict]:
+    """Per-device detection rows. No proxy health fields, no MACs."""
     if not isinstance(value, list):
         return []
     rows = []
@@ -561,35 +561,19 @@ def _clean_proxy_health(value: object) -> list[dict]:
             {
                 "proxy": name,
                 "proxy_id": _clean_str(item.get("proxy_id")),
-                "online": bool(item.get("online")),
-                "heartbeat_age_s": _clean_float(
-                    item.get("heartbeat_age_s"), 1
-                ),
-                "raw_ft": _clean_float(item.get("raw_ft"), 1),
-                "debounced_ft": _clean_float(item.get("debounced_ft"), 1),
-                "confidence": _clean_float(item.get("confidence"), 3),
-                "state": item.get("state")
-                if item.get("state") in ("heard", "absent", "offline")
-                else None,
-                "visibility": item.get("visibility")
-                if item.get("visibility")
+                "detection": item.get("detection")
+                if item.get("detection")
                 in ("heard", "not_heard", "no_recent_sighting")
                 else None,
                 "distance_available": bool(
                     item.get("distance_available")
                 ),
-                "accepted": item.get("accepted")
-                if isinstance(item.get("accepted"), int)
-                else 0,
-                "rejected": item.get("rejected")
-                if isinstance(item.get("rejected"), int)
-                else 0,
-                "censored_far": item.get("censored_far")
-                if isinstance(item.get("censored_far"), int)
-                else 0,
-                "location": item.get("location")
-                if isinstance(item.get("location"), dict)
-                else None,
+                "raw_ft": _clean_float(item.get("raw_ft"), 1),
+                "debounced_ft": _clean_float(item.get("debounced_ft"), 1),
+                "confidence": _clean_float(item.get("confidence"), 3),
+                "last_detected_age_s": _clean_float(
+                    item.get("last_detected_age_s"), 1
+                ),
             }
         )
     return rows
@@ -771,8 +755,8 @@ def location_rows(devices: object) -> list[dict]:
                 "selected_area_ids": _clean_str_list(
                     device.get("selected_area_ids")
                 ),
-                "proxy_health": _clean_proxy_health(
-                    device.get("proxy_health")
+                "device_detection": _clean_device_detection(
+                    device.get("device_detection")
                 ),
             }
         )

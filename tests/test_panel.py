@@ -603,13 +603,24 @@ class ShadowLocationsPanelTest(unittest.TestCase):
         for marker in (
             "Shadow mode", "Classifier (shadow)", "Bermuda area",
             "Credible set", "credible_set", "credible_set_probs",
-            "confirmed_room", "proxy_health", "Device visibility by proxy",
+            "confirmed_room", "device_detection", "Device detection by proxy",
+            "Proxy Health", "tab-proxy-health", "Bermuda active proxies",
             "Debounced per-proxy", "Calibration windows",
             '"known"', '"between"', '"unknown"',
             "First-run checklist", "Select locating areas",
             "Calibrate 3 spots per room",
         ):
             self.assertIn(marker, js)
+
+    def test_no_proxy_health_on_device_rows(self):
+        js = _panel_js()
+        self.assertNotIn("Device visibility by proxy", js)
+        self.assertNotIn("Proxy sightings / debounce", js)
+        self.assertNotIn("_healthDots", js)
+        locations = js.split("_locationsHtml() {", 1)[1].split(
+            "// ---- map view", 1)[0]
+        self.assertNotIn("heartbeat", locations)
+        self.assertNotIn("online", locations)
 
     def test_confidence_bar_width_matches_value(self):
         js = _panel_js()
@@ -621,9 +632,9 @@ class ShadowLocationsPanelTest(unittest.TestCase):
         js = _panel_js()
         for marker in (
             "Windows per room", "Walk-test checklist",
-            "Proxy sightings / debounce", "Accepted / rejected",
+            "Accepted / rejected / censored",
             "Stationary flap test", 'id="cal-counts"',
-            'id="walk-checklist"', 'id="proxy-diagnostics"',
+            'id="walk-checklist"',
             "irk_enrollment/calibration_start",
         ):
             self.assertIn(marker, js)

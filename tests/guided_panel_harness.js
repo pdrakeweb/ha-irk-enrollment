@@ -213,7 +213,7 @@ assert.deepStrictEqual(sections.map((s) => s.id),
   ["devices", "enrollment", "calibration", "setup", "notifications"]);
 assert.deepStrictEqual(sections.flatMap((s) => s.tabs).sort(),
   ["calibration", "enrollments", "find-devices", "guided",
-   "locations", "notifications", "setup", "wizard"]);
+   "locations", "notifications", "proxy-health", "setup", "wizard"]);
 assert.strictEqual(panel._sectionForTab("guided"), "calibration");
 assert.strictEqual(panel._sectionForTab("wizard"), "enrollment");
 assert.strictEqual(panel._sectionForTab("find-devices"), "devices");

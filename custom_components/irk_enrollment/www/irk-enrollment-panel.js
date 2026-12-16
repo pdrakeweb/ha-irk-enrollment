@@ -62,6 +62,10 @@ class IrkEnrollmentPanel extends HTMLElement {
     // active. Their forms live in the one-time shell; polls update
     // only the results / rule-list containers, never the inputs,
     // so search and form focus survive the 3 s refresh.
+    this._proxyHealth = {
+      payload: null, loaded: false, loading: false, error: null,
+      signature: "",
+    };
     this._find = {
       devices: [], shadow: true, loaded: false, loading: false,
       error: null, query: "", signature: "", pendingRender: false,
@@ -188,6 +192,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     // Find Devices / Notifications poll only while their tab is
     // active; each load isolates its own websocket errors.
     if (this._tab === "find-devices") this._loadFindDevices();
+    if (this._tab === "proxy-health") this._loadProxyHealth();
     if (this._tab === "notifications") this._loadNotifications();
     if (this._tab === "guided") this._loadGuided();
   }
@@ -228,7 +233,7 @@ class IrkEnrollmentPanel extends HTMLElement {
   _sections() {
     return [
       { id: "devices", label: "Devices",
-        tabs: ["locations", "find-devices"] },
+        tabs: ["locations", "find-devices", "proxy-health"] },
       { id: "enrollment", label: "Enrollment",
         tabs: ["wizard", "enrollments"] },
       { id: "calibration", label: "Calibration",
@@ -713,6 +718,8 @@ class IrkEnrollmentPanel extends HTMLElement {
             aria-controls="tab-locations" aria-selected="true">Locations</button>
           <button role="tab" id="tab-btn-find-devices" data-tab="find-devices" data-section="devices"
             aria-controls="tab-find-devices" aria-selected="false" tabindex="-1">Find Devices</button>
+          <button role="tab" id="tab-btn-proxy-health" data-tab="proxy-health" data-section="devices"
+            aria-controls="tab-proxy-health" aria-selected="false" tabindex="-1" hidden>Proxy Health</button>
           <button role="tab" id="tab-btn-wizard" data-tab="wizard" data-section="enrollment"
             aria-controls="tab-wizard" aria-selected="false" tabindex="-1" hidden>New Enrollment</button>
           <button role="tab" id="tab-btn-enrollments" data-tab="enrollments" data-section="enrollment"
@@ -776,6 +783,18 @@ class IrkEnrollmentPanel extends HTMLElement {
           old.</p>
         </details>
       </div>
+      <div class="card wide" role="tabpanel" id="tab-proxy-health"
+        aria-labelledby="tab-btn-proxy-health" hidden>
+        <h2>Proxy Health</h2>
+        <p class="status-line" id="proxy-health-status" role="status"></p>
+        <div id="proxy-health-body"><p class="hint">Loading proxy health.</p></div>
+        <details><summary>Online basis</summary>
+          <p>Online means a tracked-device heartbeat or fresh Bermuda
+          distance entity was seen recently. Bermuda active/total is
+          the scanner authority. A healthy proxy may not detect a
+          given device; per-device detection is on each device.</p>
+        </details>
+      </div>
       <div class="card" role="tabpanel" id="tab-calibration"
         aria-labelledby="tab-btn-calibration" hidden>
         <h2>Room calibration (shadow mode)</h2>
@@ -815,8 +834,9 @@ class IrkEnrollmentPanel extends HTMLElement {
         <div id="cal-counts"></div>
         <h3>Walk-test checklist</h3>
         <div id="walk-checklist"></div>
-        <h3>Proxy sightings / debounce</h3>
-        <div id="proxy-diagnostics"></div>
+        <h3>Proxy health</h3>
+        <p class="hint">Proxy online, heartbeat, scanner registration,
+        and debounce counts are in Devices &gt; Proxy Health.</p>
       </div>
       <div class="card wide" role="tabpanel" id="tab-guided"
         aria-labelledby="tab-btn-guided" hidden>
@@ -1016,6 +1036,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         this._loadLocatingConfig();
       }
       if (tab === "find-devices") this._loadFindDevices();
+      if (tab === "proxy-health") this._loadProxyHealth();
       if (tab === "notifications") this._loadNotifications();
       if (tab === "guided") this._loadGuided();
       this._update();
@@ -1312,57 +1333,127 @@ class IrkEnrollmentPanel extends HTMLElement {
     return { ...loc, ...shadow };
   }
 
-  _proxyHealthRows(source) {
-    if (!source) return [];
-    const rows = Array.isArray(source)
-      ? source
-      : Object.entries(source).map(([name, v]) =>
-          typeof v === "object" && v ? { proxy: name, ...v } : { proxy: name, online: v }
-        );
-    const mapped = rows.map((r) => ({
-      name: r.proxy_name || r.proxy || r.name || r.proxy_id || "Proxy",
-      // Per-device sighting state, distinct from proxy online:
-      // heard = this proxy heard this device and a distance is
-      // available; absent = proxy active but device not heard;
-      // offline = no recent tracked-device heartbeat via it.
-      sighting: r.visibility || r.state ||
-        (r.debounced_ft != null || r.distance_ft != null ? "heard" : null),
+  _detectionRows(source) {
+    if (!Array.isArray(source)) return [];
+    const mapped = source.map((r) => ({
+      name: r.proxy || r.proxy_name || r.name || "Proxy",
+      detection: r.detection || r.visibility ||
+        (r.debounced_ft != null ? "heard" : "no_recent_sighting"),
       distance: r.debounced_ft != null ? r.debounced_ft : r.distance_ft,
-      online:
-        r.online != null ? Boolean(r.online)
-        : r.status ? ["online", "heard", "ok"].includes(String(r.status).toLowerCase())
-        : null,
-      heartbeatState: r.heartbeat_state || null,
-      age: r.heartbeat_age_s != null ? r.heartbeat_age_s
-        : r.last_heard_age_s != null ? r.last_heard_age_s : r.age_s,
-      accepted: r.accepted, rejected: r.rejected,
+      raw: r.raw_ft,
+      age: r.last_detected_age_s,
     }));
-    // Bermuda keeps stale scanner records; collapse duplicates by
-    // name, preferring a heard row with a distance.
-    const rank = (r) => r.sighting === "heard" ? 3
-      : r.sighting === "absent" ? 2 : r.online ? 1 : 0;
+    const rank = (r) => r.detection === "heard" ? 3
+      : r.detection === "not_heard" ? 2 : 1;
     const byName = new Map();
     for (const r of mapped) {
       const cur = byName.get(r.name);
       if (!cur || rank(r) > rank(cur)) byName.set(r.name, r);
     }
-    return [...byName.values()];
+    return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  _healthDots(rows) {
-    if (!rows.length) return "-";
-    return rows.map((r) => {
-      const heard = r.sighting === "heard";
-      const cls = heard ? "online" : "";
-      const label = heard
-        ? `heard${r.distance == null ? "" : ` ${Number(r.distance).toFixed(1)} ft`}`
-        : r.sighting === "absent" ? "not heard" : "no recent sighting";
-      const title = heard
-        ? "This proxy heard this device; distance available"
-        : "Proxy may be online; it has not heard this device recently";
-      return `<span class="chip" title="${this._esc(title)}">` +
-        `<span class="dot ${cls}"></span>${this._esc(r.name)}: ${this._esc(label)}</span>`;
+  _detectionTable(source) {
+    const rows = this._detectionRows(source);
+    if (!rows.length) return '<p class="hint">No proxy detection data.</p>';
+    const label = (r) => r.detection === "heard" ? "heard"
+      : r.detection === "not_heard" ? "not heard" : "no recent sighting";
+    const age = (v) => v == null ? "-"
+      : v < 60 ? `${Math.round(v)}s ago`
+      : v < 3600 ? `${Math.floor(v / 60)}m ago`
+      : `${Math.floor(v / 3600)}h ago`;
+    return `<div class="table-wrap"><table aria-label="Device detection by proxy">` +
+      `<thead><tr><th scope="col">Proxy</th><th scope="col">Detection</th>` +
+      `<th scope="col">Distance</th><th scope="col">Last detected</th></tr></thead><tbody>` +
+      rows.map((r) => `<tr><td>${this._esc(r.name)}</td>` +
+        `<td><span class="dot ${r.detection === "heard" ? "online" : ""}"></span>${label(r)}</td>` +
+        `<td>${r.distance == null ? "-" : `${Number(r.distance).toFixed(1)} ft`}</td>` +
+        `<td>${age(r.age)}</td></tr>`).join("") +
+      `</tbody></table></div>`;
+  }
+
+  async _loadProxyHealth() {
+    const ph = this._proxyHealth;
+    if (!this._hass || ph.loading) return;
+    ph.loading = true;
+    try {
+      ph.payload = await this._hass.callWS({
+        type: "irk_enrollment/proxy_health",
+      });
+      ph.error = null;
+    } catch (err) {
+      ph.error = (err && err.message) || "Proxy health unavailable";
+    }
+    ph.loaded = true;
+    ph.loading = false;
+    this._updateProxyHealth();
+  }
+
+  _proxyHealthHtml() {
+    const ph = this._proxyHealth;
+    if (!ph.loaded) return '<p class="hint">Loading proxy health.</p>';
+    if (ph.error && !ph.payload) {
+      return `<p class="hint">Proxy health unavailable: ${this._esc(ph.error)}</p>`;
+    }
+    const payload = ph.payload || {};
+    const proxies = Array.isArray(payload.proxies) ? payload.proxies : [];
+    const bermuda = payload.bermuda || {};
+    const onlineCount = proxies.filter((r) => r.online).length;
+    const tile = (num, lbl) =>
+      `<div class="tile"><div class="num">${num == null ? "-" : num}</div>` +
+      `<div class="lbl">${lbl}</div></div>`;
+    const tiles = `<div class="grid">` +
+      tile(bermuda.active_proxies, "Bermuda active proxies") +
+      tile(bermuda.total_proxies, "Bermuda total proxies") +
+      tile(bermuda.visible_devices, "Bermuda visible devices") +
+      tile(bermuda.total_devices, "Bermuda total devices") +
+      tile(`${onlineCount}/${proxies.length}`, "Heartbeat online") +
+      `</div>`;
+    if (!proxies.length) return tiles + '<p class="hint">No proxies registered.</p>';
+    const location = (loc) => {
+      if (!loc || typeof loc !== "object") return "-";
+      const rooms = loc.room_ids || loc.rooms || [];
+      return rooms.length ? rooms.join(", ") : loc.mode || "-";
+    };
+    const rows = proxies.map((r) => {
+      const state = r.heartbeat_state || (r.online ? "online" : "unknown");
+      const cls = state === "online" ? "online"
+        : state === "stale" ? "offline" : "";
+      return `<tr><td><span class="dot ${cls}"></span>${this._esc(r.proxy || "-")}</td>` +
+        `<td>${this._esc(state)}</td>` +
+        `<td>${r.heartbeat_age_s == null ? "-" : `${Math.round(r.heartbeat_age_s)}s`}</td>` +
+        `<td>${r.scanner_registered ? "registered" : "-"}</td>` +
+        `<td>${r.devices_heard != null ? r.devices_heard : r.heard_by_devices != null ? r.heard_by_devices : "-"}</td>` +
+        `<td>${r.accepted == null ? "-" : r.accepted} / ${r.rejected == null ? "-" : r.rejected} / ${r.censored_far == null ? "-" : r.censored_far}</td>` +
+        `<td>${this._esc(location(r.location))}</td></tr>`;
     }).join("");
+    return tiles +
+      `<div class="table-wrap"><table aria-label="Proxy health">` +
+      `<thead><tr><th scope="col">Proxy</th><th scope="col">State</th>` +
+      `<th scope="col">Heartbeat age</th><th scope="col">Scanner</th>` +
+      `<th scope="col">Devices heard</th>` +
+      `<th scope="col">Accepted / rejected / censored</th>` +
+      `<th scope="col">Location</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+
+  _updateProxyHealth() {
+    if (!this._shellRendered) return;
+    const root = this.shadowRoot;
+    const ph = this._proxyHealth;
+    const statusEl = root.getElementById("proxy-health-status");
+    if (statusEl) {
+      const text = !ph.loaded ? "Loading proxy health."
+        : ph.error ? `Update failed: ${ph.error}. Showing last loaded data.`
+        : `${((ph.payload || {}).proxies || []).length} proxy record(s).`;
+      if (statusEl.textContent !== text) statusEl.textContent = text;
+      statusEl.classList.toggle("is-error", Boolean(ph.error));
+    }
+    const body = root.getElementById("proxy-health-body");
+    if (!body) return;
+    const signature = JSON.stringify([ph.payload, ph.error, ph.loaded]);
+    if (signature === ph.signature) return;
+    ph.signature = signature;
+    body.innerHTML = this._proxyHealthHtml();
   }
 
   _areaName(areaId) {
@@ -1429,7 +1520,7 @@ class IrkEnrollmentPanel extends HTMLElement {
             .sort((a, b) => b[1] - a[1]).slice(0, 5)
         : [];
       const debounced = loc.debounced_distances || [];
-      const health = this._proxyHealthRows(loc.proxy_health);
+      const detection = loc.device_detection || [];
       const updated = loc.last_updated
         ? new Date(loc.last_updated).toLocaleTimeString() : "-";
       return `<h3>${this._esc(who)} <span class="badge">Shadow</span>
@@ -1465,11 +1556,7 @@ class IrkEnrollmentPanel extends HTMLElement {
             ).join("")
           : '<tr><td colspan="2">No proxy distances</td></tr>'
       }</table>
-      <div style="margin-top:6px"><span class="hint">Device visibility by proxy</span> ${
-        health.length ? this._healthDots(health)
-          : this._healthDots(debounced.map((d) => ({
-              name: d.proxy || d.proxy_name, online: true, age: null })))
-      }</div>`;
+      <h4>Device detection by proxy</h4>${this._detectionTable(detection)}`;
     }).join("");
   }
 
@@ -1946,6 +2033,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `${seen.age == null ? '<span class="sub">last seen unknown</span>' : ""}</td></tr>` +
         `<tr><th scope="row">Proxies heard</th><td${heardTitle ? ` title="${this._esc(heardTitle)}"` : ""}>${heard == null || !Number.isFinite(heard) ? "-" : heard}</td></tr>` +
         `<tr><th scope="row">Guidance</th><td>${this._esc(device.guidance || "-")}${ring}</td></tr>` +
+        `<tr><th scope="row">Device detection by proxy</th><td>${this._detectionTable(device.device_detection)}</td></tr>` +
         `</tbody></table></td></tr>`;
       return summary + detail;
     }).join("");
@@ -3010,48 +3098,6 @@ class IrkEnrollmentPanel extends HTMLElement {
       `state, route reversed.</p></details>`;
   }
 
-  _proxyDiagnosticsHtml() {
-    const heard = {};
-    for (const raw of this._locations) {
-      const loc = this._shadowOf(raw);
-      for (const d of loc.debounced_distances || []) {
-        const name = d.proxy || d.proxy_name || "Proxy";
-        heard[name] = heard[name] || { devices: 0, min: null };
-        heard[name].devices += 1;
-        if (d.distance_ft != null) {
-          heard[name].min = heard[name].min == null
-            ? d.distance_ft : Math.min(heard[name].min, d.distance_ft);
-        }
-      }
-    }
-    const health = [];
-    for (const raw of this._locations) {
-      health.push(...this._proxyHealthRows(this._shadowOf(raw).proxy_health));
-    }
-    const configured = this._setup.proxies;
-    const names = [...new Set([...Object.keys(heard),
-      ...health.map((h) => h.name),
-      ...configured.map((p) => p.proxy_name)])].sort();
-    if (!names.length) return '<p class="hint">No proxies heard yet.</p>';
-    return `<table><tr><th>Proxy</th><th>Sighting state</th><th>Tracked-device heartbeat age</th>` +
-      `<th>Devices heard</th><th>Nearest</th><th>Accepted / rejected</th></tr>${
-      names.map((name) => {
-        const h = health.find((x) => x.name === name);
-        const cfg = configured.find((p) => p.proxy_name === name);
-        const online = h ? h.online : cfg ? cfg.online
-          : heard[name] ? true : null;
-        const age = h && h.age != null ? h.age : cfg ? cfg.heartbeat_age_s : null;
-        const cls = online === true ? "online" : online === false ? "offline" : "";
-        const state = heard[name] ? "hearing tracked devices" : online === true ? "tracked-device heartbeat recent" : "no recent tracked-device heartbeat";
-        return `<tr><td><span class="dot ${cls}"></span>${this._esc(name)}</td>` +
-          `<td class="${online === false ? "warn" : ""}">${state}</td>` +
-          `<td>${age == null ? "-" : `${Math.round(age)}s`}</td>` +
-          `<td>${heard[name] ? heard[name].devices : 0}</td>` +
-          `<td>${heard[name] && heard[name].min != null ? `${Number(heard[name].min).toFixed(1)} ft` : "-"}</td>` +
-          `<td>${h && h.accepted != null ? `${h.accepted} / ${h.rejected == null ? "-" : h.rejected}` : "-"}</td></tr>`;
-      }).join("")}</table>`;
-  }
-
   // ---- Setup Wizard -------------------------------------------------
   // Backend contract (irk_enrollment/locating and locating_save):
   // {config: {version, selected_area_ids, adjacency: [{a,b,type,
@@ -3878,7 +3924,6 @@ class IrkEnrollmentPanel extends HTMLElement {
     for (const [id, content] of [
       ["cal-counts", this._calCountsHtml()],
       ["walk-checklist", this._walkChecklistHtml()],
-      ["proxy-diagnostics", this._proxyDiagnosticsHtml()],
     ]) {
       const el = root.getElementById(id);
       if (el && el.innerHTML !== content) el.innerHTML = content;

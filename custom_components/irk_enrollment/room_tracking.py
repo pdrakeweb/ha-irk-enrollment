@@ -890,7 +890,7 @@ class RoomTracker:
             "selected_area_ids": list(selected),
             "selection_source": selection_source,
             "adjacency_placeholder": bool(unknown_pairs(config)),
-            "proxy_health": self._proxy_health_rows(
+            "device_detection": self._device_detection_rows(
                 device_key, distances, active, online, now_mono, config
             ),
             "geometry_priors": public_geometry_payload(geometry),
@@ -1153,9 +1153,16 @@ class RoomTracker:
         self.hass.bus.async_fire(BUS_EVENT, payload)
         return payload
 
-    def _proxy_health_rows(
+    def _device_detection_rows(
         self, device_key, distances, active, online, now_mono, config
     ) -> list[dict]:
+        """Per-device detection by proxy. No proxy health fields.
+
+        heard = this proxy heard this device, distance available.
+        not_heard = proxy active/online, device not heard.
+        no_recent_sighting = no recent detection evidence.
+        Proxy online/heartbeat belongs in proxy_health_payload.
+        """
         bank = self._banks.get(device_key)
         rows = []
         for proxy_id, name in sorted(
@@ -1165,7 +1172,6 @@ class RoomTracker:
             diagnostics = (
                 debouncer.diagnostics(now_mono) if debouncer else {}
             )
-            heartbeat = self._proxy_heartbeat.get(proxy_id)
             if proxy_id in distances:
                 state = "heard"
             elif proxy_id in active or proxy_id in online:
@@ -1176,18 +1182,7 @@ class RoomTracker:
                 {
                     "proxy": name,
                     "proxy_id": proxy_ref(proxy_id),
-                    "online": proxy_id in online,
-                    "heartbeat_age_s": (
-                        round(now_mono - heartbeat, 1)
-                        if heartbeat is not None
-                        else None
-                    ),
-                    "state": state,
-                    # Visibility is per device: heard means this
-                    # proxy heard this device. It is not proxy
-                    # online/health; a healthy proxy may simply
-                    # not hear this device.
-                    "visibility": (
+                    "detection": (
                         "heard" if state == "heard"
                         else "not_heard" if state == "absent"
                         else "no_recent_sighting"
@@ -1196,21 +1191,18 @@ class RoomTracker:
                     "raw_ft": diagnostics.get("raw_ft"),
                     "debounced_ft": diagnostics.get("debounced_ft"),
                     "confidence": diagnostics.get("confidence"),
-                    "accepted": diagnostics.get("accepted", 0),
-                    "rejected": diagnostics.get("rejected", 0),
-                    "censored_far": diagnostics.get("censored_far", 0),
-                    "location": proxy_location_for(
-                        config, proxy_ref(proxy_id)
+                    "last_detected_age_s": diagnostics.get(
+                        "last_accepted_age_s"
                     ),
                 }
             )
         # Collapse stale duplicate scanner records by name,
         # preferring a heard row with a distance.
-        rank = {"heard": 3, "absent": 2, "offline": 1}
+        rank = {"heard": 3, "not_heard": 2, "no_recent_sighting": 1}
         by_name: dict[str, dict] = {}
         for row in rows:
             current = by_name.get(row["proxy"])
-            if current is None or rank[row["state"]] > rank[current["state"]]:
+            if current is None or rank[row["detection"]] > rank[current["detection"]]:
                 by_name[row["proxy"]] = row
         return sorted(by_name.values(), key=lambda r: r["proxy"])
 
@@ -1325,6 +1317,8 @@ class RoomTracker:
                         else None
                     ),
                     "heard_by_devices": heard_by,
+                    "devices_heard": heard_by,
+                    "scanner_registered": True,
                     "accepted": accepted,
                     "rejected": rejected,
                     "censored_far": censored,
@@ -1363,8 +1357,29 @@ class RoomTracker:
                 "hearing_tracked_devices" if row["heard_by_devices"]
                 else "no_recent_tracked_device_sighting"
             )
+        def _bermuda_count(entity_id: str) -> int | None:
+            state = self.hass.states.get(entity_id)
+            try:
+                return int(float(state.state)) if state else None
+            except (TypeError, ValueError):
+                return None
+
         return {
             "proxies": deduped,
+            "bermuda": {
+                "active_proxies": _bermuda_count(
+                    "sensor.bermuda_global_active_proxy_count"
+                ),
+                "total_proxies": _bermuda_count(
+                    "sensor.bermuda_global_total_proxy_count"
+                ),
+                "visible_devices": _bermuda_count(
+                    "sensor.bermuda_global_visible_device_count"
+                ),
+                "total_devices": _bermuda_count(
+                    "sensor.bermuda_global_total_device_count"
+                ),
+            },
             "enabled_entities": len(self.enabled_entities),
             "user_disabled_entities": len(self._user_disabled_entities),
             "shadow": True,

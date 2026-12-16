@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.11.5 — 2026-12-16
+
+- Device detection and proxy health are separate. Per-device
+  detail shows Device detection by proxy only: heard, not heard,
+  or no recent sighting, with distance and last detected age. No
+  proxy online/heartbeat chips on device rows. New Devices >
+  Proxy Health view: Bermuda active/total proxies and devices,
+  heartbeat state/age, scanner registration, devices heard,
+  accepted/rejected/censored counts, and location.
+
 ## 0.11.4 — 2026-12-16
 
 - Pass visibility and distance_available through the locations

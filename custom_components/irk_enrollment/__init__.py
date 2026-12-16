@@ -511,6 +511,7 @@ class EnrollmentManager:
                     or row.get("last_updated"),
                     "data_age_seconds": age,
                     "proxies_heard": row.get("proxies_heard"),
+                    "device_detection": row.get("device_detection") or [],
                     "tracker_state": row.get("tracker_state"),
                     "verification": row.get("verification"),
                     "guidance": guidance,
