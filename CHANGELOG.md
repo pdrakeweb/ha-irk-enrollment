@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.6.0 — 2026-12-15
+
+Room triangulation core (shadow/experimental; Bermuda authoritative,
+no physical-state automations):
+
+- Log-domain debounce: censor > 90 ft, q35 warm-up/re-warm-up seed,
+  ratio gate x2.2 with level-agreeing 3-sample step confirm, q35
+  window + EMA 0.50, log-rate cap, confidence decay 25 s / absent
+  60 s. Phase-2 API preserved.
+- Spot-mixture Bayes observation model (Beta-smoothed detection
+  rates, common-mode offset, outlier mixture) feeding a graph HMM
+  over the wizard-selected subset of HA areas + outside_or_unseen:
+  belief, credible set, status, confirmed-room events. Single stack,
+  no separate smoothing/hysteresis. Empty ticks classify: absent
+  evidence only from heartbeat-online proxies, otherwise diffusion
+  to unknown.
+- Defect fixes: proxy-online heartbeat set gates the absent term;
+  `_rediscover` respects `disabled_by: user`, tracked devices only,
+  persisted rollback list; calibration fit keeps all-absent windows
+  and the known-proxy universe; capture keeps all-absent windows.
+- Wizard backend storage + websocket: locating config
+  (selected areas, adjacency edges, proxy room/intersection
+  locations with optional x/y/z), house-map export/import with
+  dry-run diff, room state, proxy health. Proxy ids in payloads are
+  hashed refs, never MACs.
+- Sensor/event platforms per tracked device (room, confirmed room,
+  confidence, floor, status, nearest proxy/distance, proxies heard,
+  last seen, runner-up, calibration status, data age;
+  room_transition event + `irk_enrollment_event` bus mirror).
+  Hashed unique ids, shadow attributes, no device tracker.
+- Admin services: calibration start/stop/delete, refit, map
+  import/export, set/get adjacency, get room state, export
+  observations (redacted). Services registered in `async_setup`.
+- Raw observation log wired per tick with redacted export.
+- `docs/sensor-automation-brainstorm.md`: sensors x automations
+  mapped to shipped blocks; device triggers deliberately not
+  shipped (event entity is the HA-preferred contract).
+
 ## 0.5.1 — 2026-12-15
 
 - Calibration session summaries sent to the panel carry a proxy count,

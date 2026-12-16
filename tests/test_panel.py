@@ -425,3 +425,157 @@ class CalibrationPanelTest(unittest.TestCase):
                        "Bermuda stays authoritative",
                        'id="cal-room"', 'id="cal-spot"'):
             self.assertIn(marker, js)
+
+
+def _panel_js():
+    return (
+        pathlib.Path(__file__).resolve().parent.parent
+        / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
+    ).read_text()
+
+
+class SetupWizardPanelTest(unittest.TestCase):
+    def test_tab_order(self):
+        js = _panel_js()
+        order = [js.index(f'data-tab="{tab}"') for tab in (
+            "locations", "calibration", "setup", "enrollments", "wizard")]
+        self.assertEqual(order, sorted(order))
+        for marker in ("Calibration", "Setup Wizard", 'id="tab-calibration"',
+                       'id="tab-setup"'):
+            self.assertIn(marker, js)
+
+    def test_wizard_steps_and_contract_commands(self):
+        js = _panel_js()
+        for marker in (
+            "Step 1: Locating areas", "Step 2: Room connections",
+            "Step 3: Proxy locations", "Step 4: Review and save",
+            "irk_enrollment/locating",
+            "irk_enrollment/locating_save",
+            "irk_enrollment/map_export",
+            "irk_enrollment/map_import",
+            "selected_area_ids", "proxy_locations", "adjacency",
+            "dry_run: dryRun", "Import dry run", "Apply import",
+            "Export map", "Save locating config", "Config version",
+            'id="setup-search"', "Search areas",
+            "In one room", "Intersection of two rooms",
+            "Unsaved changes", "Discard changes",
+            "Leave Setup Wizard?",
+        ):
+            self.assertIn(marker, js)
+
+    def test_adjacency_types_and_validation(self):
+        js = _panel_js()
+        for marker in ('"door", "open", "stair"', "Add connection",
+                       "Duplicate connection", "must differ",
+                       "must be a number or empty"):
+            self.assertIn(marker, js)
+
+    def test_unknown_never_placeholder_as_fact(self):
+        js = _panel_js()
+        # Absence of an edge stays unknown; new edges start unconfirmed;
+        # fallback selection starts empty; coordinates start unmeasured.
+        self.assertIn("never treated as connected", js)
+        self.assertIn("All pairs unknown.", js)
+        self.assertIn(
+            's.adjacency.push({ a: "", b: "", type: "door", '
+            'confirmed: false })', js)
+        self.assertIn("areas, selected: [], adjacency: []", js)
+        self.assertIn("leave empty when", js)
+        for banned in ("assumed adjacent", "default connection",
+                       "placeholder room", "guessed"):
+            self.assertNotIn(banned, js.lower())
+
+    def test_poll_never_rerenders_setup_body(self):
+        js = _panel_js()
+        self.assertEqual(js.count("body.innerHTML = this._setupHtml()"), 1)
+        update = js.split("  _update() {", 1)[1]
+        self.assertIn("this._setupRenderedStep === 0", update)
+        self.assertIn("[hidden] { display: none !important; }", js)
+
+
+    def test_backend_contract_names_and_shapes(self):
+        js = _panel_js()
+        # Exact backend websocket names; the old guessed names are gone.
+        for marker in (
+            'type: "irk_enrollment/locating"',
+            'type: "irk_enrollment/locating_save"',
+            'type: "irk_enrollment/map_export"',
+            'type: "irk_enrollment/map_import"',
+            # locating payload: config + sibling areas/proxies/meta
+            "effective_selected_area_ids", "selection_source",
+            "unknown_pairs", "adjacency_placeholder", "has_house_map",
+            "floor_name", "floor_level", "calibration_windows",
+            "heartbeat_age_s", "row.location", "savedById",
+            # save payload is exactly the stored config shape
+            "selected_area_ids", "proxy_locations", "adjacency",
+            "updated_at: s.updatedAt || null",
+            "version: s.version == null ? 1 : s.version",
+            # map export/import shapes
+            "result.map_json", "result.source",
+            "map_json: s.importMapJson", "dry_run: dryRun",
+            "result.applied", "result.report", "result.config",
+            "result.warnings", "Import applied",
+        ):
+            self.assertIn(marker, js)
+        for banned in (
+            "locating_config/get", "locating_config/save",
+            "irk_enrollment/map/export", "irk_enrollment/map/import",
+            "map: s.importMap", '"single"',
+            "proxy_id: p.proxy_id, proxy_name:",
+        ):
+            self.assertNotIn(banned, js)
+
+    def test_proxy_mode_room_not_single(self):
+        js = _panel_js()
+        # Backend proxy mode is room|intersection everywhere.
+        self.assertIn('value="room"', js)
+        self.assertIn('p.mode === "room"', js)
+        self.assertIn('mode: "room"', js)
+        self.assertIn('"intersection" : "room"', js)
+
+    def test_empty_selection_warns_hmm_off_not_blocked(self):
+        js = _panel_js()
+        for marker in (
+            "No locating areas selected. Saving this ",
+            "turns the room HMM off",
+            "saving turns ",
+            "the room HMM off.",
+            "Save anyway?",
+            "Room HMM is off (no areas selected).",
+            "placement is paused (HMM off)",
+        ):
+            self.assertIn(marker, js)
+        # Empty selection must not be a hard validation error again.
+        self.assertNotIn("Select at least one locating area.", js)
+
+
+class ShadowLocationsPanelTest(unittest.TestCase):
+    def test_shadow_status_credible_and_health(self):
+        js = _panel_js()
+        for marker in (
+            "Shadow mode", "Classifier (shadow)", "Bermuda area",
+            "Credible set", "credible_set", "credible_set_probs",
+            "confirmed_room", "proxy_health", "Proxy health",
+            "Debounced per-proxy", "Calibration windows",
+            '"known"', '"between"', '"unknown"',
+            "First-run checklist", "Select locating areas",
+            "Calibrate 3 spots per room",
+        ):
+            self.assertIn(marker, js)
+
+    def test_confidence_bar_width_matches_value(self):
+        js = _panel_js()
+        self.assertIn('data-confidence-pct="${pct}"', js)
+        self.assertIn('style="width:${pct}%"', js)
+        self.assertIn("Math.min(1, Math.max(0, frac))", js)
+
+    def test_calibration_tab_extras(self):
+        js = _panel_js()
+        for marker in (
+            "Windows per room", "Walk-test checklist",
+            "Proxy health / debounce", "Accepted / rejected",
+            "Stationary flap test", 'id="cal-counts"',
+            'id="walk-checklist"', 'id="proxy-diagnostics"',
+            "irk_enrollment/calibration_start",
+        ):
+            self.assertIn(marker, js)

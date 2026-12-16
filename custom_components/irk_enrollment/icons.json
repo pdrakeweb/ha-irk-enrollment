@@ -1,0 +1,35 @@
+{
+  "services": {
+    "start_ceremony": "mdi:key-wireless",
+    "stop_ceremony": "mdi:key-wireless",
+    "start_calibration": "mdi:crosshairs-gps",
+    "stop_calibration": "mdi:crosshairs-off",
+    "delete_calibration_session": "mdi:delete-outline",
+    "refit_classifier": "mdi:brain",
+    "import_map": "mdi:map-marker-path",
+    "export_map": "mdi:map-outline",
+    "set_adjacency": "mdi:door-open",
+    "get_adjacency": "mdi:graph-outline",
+    "get_room_state": "mdi:floor-plan",
+    "export_observations": "mdi:file-export-outline"
+  },
+  "entity": {
+    "sensor": {
+      "room": {"default": "mdi:floor-plan"},
+      "confirmed_room": {"default": "mdi:home-map-marker"},
+      "room_confidence": {"default": "mdi:gauge"},
+      "floor": {"default": "mdi:stairs"},
+      "room_status": {"default": "mdi:help-rhombus-outline"},
+      "nearest_proxy": {"default": "mdi:bluetooth-connect"},
+      "nearest_proxy_distance": {"default": "mdi:ruler"},
+      "proxies_heard": {"default": "mdi:access-point-network"},
+      "last_seen": {"default": "mdi:clock-outline"},
+      "runner_up_room": {"default": "mdi:floor-plan"},
+      "calibration_status": {"default": "mdi:crosshairs-gps"},
+      "data_age": {"default": "mdi:timer-outline"}
+    },
+    "event": {
+      "room_transition": {"default": "mdi:swap-horizontal"}
+    }
+  }
+}

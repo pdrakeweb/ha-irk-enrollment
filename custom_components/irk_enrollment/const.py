@@ -26,17 +26,41 @@ DEFAULT_TIMEOUT_MINUTES = 10
 
 SERVICE_START_CEREMONY = "start_ceremony"
 SERVICE_STOP_CEREMONY = "stop_ceremony"
+SERVICE_START_CALIBRATION = "start_calibration"
+SERVICE_STOP_CALIBRATION = "stop_calibration"
+SERVICE_DELETE_CALIBRATION_SESSION = "delete_calibration_session"
+SERVICE_REFIT_CLASSIFIER = "refit_classifier"
+SERVICE_IMPORT_MAP = "import_map"
+SERVICE_EXPORT_MAP = "export_map"
+SERVICE_SET_ADJACENCY = "set_adjacency"
+SERVICE_GET_ADJACENCY = "get_adjacency"
+SERVICE_GET_ROOM_STATE = "get_room_state"
+SERVICE_EXPORT_OBSERVATIONS = "export_observations"
 
 STORAGE_KEY = "irk_enrollment.records"
 STORAGE_VERSION = 1
 CALIBRATION_STORAGE_KEY = "irk_enrollment.calibration"
 CALIBRATION_STORAGE_VERSION = 1
+LOCATING_STORAGE_KEY = "irk_enrollment.locating"
+LOCATING_STORAGE_VERSION = 1
+HOUSE_MAP_STORAGE_KEY = "irk_enrollment.house_map"
+HOUSE_MAP_STORAGE_VERSION = 1
+ROOM_STATE_STORAGE_KEY = "irk_enrollment.room_state"
+ROOM_STATE_STORAGE_VERSION = 1
 
-# Room classifier shadow mode (phase 2): Bermuda per-proxy debounced
-# distances, classifier display only, Bermuda stays authoritative.
+# Room triangulation shadow mode: Bermuda per-proxy debounced
+# distances -> spot Bayes -> HMM belief/event layer. Bermuda stays
+# authoritative; sensors/events are experimental shadow output.
 ROOM_TICK_SECONDS = 5
 CALIBRATION_SAMPLE_SECONDS = 5
 CALIBRATION_DEFAULT_SECONDS = 60
+# A proxy is "online" (absent evidence allowed) only while some
+# tracked device was heard by it, or its Bermuda entity reported,
+# within this window. Stale heartbeat gates the absent term off.
+PROXY_ONLINE_SECONDS = 90
+PARAMS_VERSION = "0.6.0/hmm-1/debounce-log-1/spot-bayes-1"
+BUS_EVENT = "irk_enrollment_event"
+PLATFORMS = ["sensor", "event"]
 
 # Admin panel
 PANEL_URL_PATH = "irk-enrollment"
@@ -56,6 +80,12 @@ WS_CALIBRATION_CANCEL = "irk_enrollment/calibration_cancel"
 WS_CALIBRATION_DELETE = "irk_enrollment/calibration_delete"
 WS_CALIBRATION_EXPORT = "irk_enrollment/calibration_export"
 WS_CALIBRATION_IMPORT = "irk_enrollment/calibration_import"
+WS_LOCATING = "irk_enrollment/locating"
+WS_LOCATING_SAVE = "irk_enrollment/locating_save"
+WS_MAP_EXPORT = "irk_enrollment/map_export"
+WS_MAP_IMPORT = "irk_enrollment/map_import"
+WS_ROOM_STATE = "irk_enrollment/room_state"
+WS_PROXY_HEALTH = "irk_enrollment/proxy_health"
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

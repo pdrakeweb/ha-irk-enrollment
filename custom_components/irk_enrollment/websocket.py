@@ -22,7 +22,13 @@ from .const import (
     WS_CALIBRATION_IMPORT,
     WS_CALIBRATION_START,
     WS_ENROLLMENTS,
+    WS_LOCATING,
+    WS_LOCATING_SAVE,
     WS_LOCATIONS,
+    WS_MAP_EXPORT,
+    WS_MAP_IMPORT,
+    WS_PROXY_HEALTH,
+    WS_ROOM_STATE,
     WS_START,
     WS_STATUS,
     WS_STOP,
@@ -57,6 +63,12 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_calibration_delete)
     websocket_api.async_register_command(hass, ws_calibration_export)
     websocket_api.async_register_command(hass, ws_calibration_import)
+    websocket_api.async_register_command(hass, ws_locating)
+    websocket_api.async_register_command(hass, ws_locating_save)
+    websocket_api.async_register_command(hass, ws_map_export)
+    websocket_api.async_register_command(hass, ws_map_import)
+    websocket_api.async_register_command(hass, ws_room_state)
+    websocket_api.async_register_command(hass, ws_proxy_health)
     hass.data[_REGISTERED_KEY] = True
 
 
@@ -259,3 +271,104 @@ async def ws_calibration_import(hass, connection, msg) -> None:
         connection.send_error(msg["id"], "invalid_request", str(err))
         return
     connection.send_result(msg["id"], manager.calibration_payload())
+
+
+# -- Room triangulation wizard / shadow payloads -------------------------
+# Contract for the panel (all admin-only, no MAC/IRK/entry id):
+#   irk_enrollment/locating        -> locating_payload (see tracker)
+#   irk_enrollment/locating_save   {config: {...}} -> locating_payload
+#   irk_enrollment/map_export      -> {map, map_json, source}
+#   irk_enrollment/map_import      {map_json, dry_run} -> diff/report
+#   irk_enrollment/room_state      -> {devices: [shadow rows]}
+#   irk_enrollment/proxy_health    -> {proxies: [health rows]}
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_LOCATING})
+@websocket_api.async_response
+async def ws_locating(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], manager.room_tracker.locating_payload()
+        )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_LOCATING_SAVE,
+        vol.Required("config"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_locating_save(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        payload = await manager.room_tracker.async_save_locating_config(
+            msg["config"]
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_MAP_EXPORT})
+@websocket_api.async_response
+async def ws_map_export(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        connection.send_result(msg["id"], manager.room_tracker.export_map())
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_MAP_IMPORT,
+        vol.Required("map_json"): str,
+        vol.Optional("dry_run", default=True): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_map_import(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        result = await manager.room_tracker.async_import_map(
+            msg["map_json"], dry_run=bool(msg.get("dry_run", True))
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_ROOM_STATE})
+@websocket_api.async_response
+async def ws_room_state(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], manager.room_tracker.get_room_state()
+        )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_PROXY_HEALTH})
+@websocket_api.async_response
+async def ws_proxy_health(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], manager.room_tracker.proxy_health_payload()
+        )

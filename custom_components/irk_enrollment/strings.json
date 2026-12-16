@@ -1,1 +1,243 @@
-{"config":{"abort":{"single_instance_allowed":"Only one IRK Enrollment entry is supported."},"step":{"user":{"data":{"advertising_switch":"BLE Advertising switch","advertising_timeout_minutes":"Advertising timeout","auto_create_private_ble":"Create Private BLE Device entry on capture","auto_disable_key_entities":"Disable key-bearing entities at setup","device_id":"Capture station device (optional, filters events)","key_entities":"Key-bearing entities to disable","profile_select":"BLE Profile select","purge_after_capture":"Purge key entity history after capture"},"description":"Pick the ESP32 capture station entities. Consent scope recorded per enrollment: {consent_scope}","title":"IRK Enrollment"}}},"options":{"step":{"init":{"data":{"advertising_switch":"BLE Advertising switch","advertising_timeout_minutes":"Advertising timeout","auto_create_private_ble":"Create Private BLE Device entry on capture","auto_disable_key_entities":"Disable key-bearing entities at setup","device_id":"Capture station device (optional, filters events)","key_entities":"Key-bearing entities to disable","profile_select":"BLE Profile select","purge_after_capture":"Purge key entity history after capture"},"title":"IRK Enrollment options"}}}}
+{
+  "config": {
+    "abort": {
+      "single_instance_allowed": "Only one IRK Enrollment entry is supported."
+    },
+    "step": {
+      "user": {
+        "data": {
+          "advertising_switch": "BLE Advertising switch",
+          "advertising_timeout_minutes": "Advertising timeout",
+          "auto_create_private_ble": "Create Private BLE Device entry on capture",
+          "auto_disable_key_entities": "Disable key-bearing entities at setup",
+          "device_id": "Capture station device (optional, filters events)",
+          "key_entities": "Key-bearing entities to disable",
+          "profile_select": "BLE Profile select",
+          "purge_after_capture": "Purge key entity history after capture"
+        },
+        "description": "Pick the ESP32 capture station entities. Consent scope recorded per enrollment: {consent_scope}",
+        "title": "IRK Enrollment"
+      }
+    }
+  },
+  "entity": {
+    "event": {
+      "room_transition": {
+        "name": "Room transition"
+      }
+    },
+    "sensor": {
+      "calibration_status": {
+        "name": "Calibration status",
+        "state": {
+          "collecting": "Collecting",
+          "not_calibrated": "Not calibrated",
+          "ready": "Ready",
+          "stale": "Stale"
+        }
+      },
+      "confirmed_room": {
+        "name": "Confirmed room"
+      },
+      "data_age": {
+        "name": "Data age"
+      },
+      "floor": {
+        "name": "Floor"
+      },
+      "last_seen": {
+        "name": "Last seen"
+      },
+      "nearest_proxy": {
+        "name": "Nearest proxy"
+      },
+      "nearest_proxy_distance": {
+        "name": "Nearest proxy distance"
+      },
+      "proxies_heard": {
+        "name": "Proxies heard"
+      },
+      "room": {
+        "name": "Room"
+      },
+      "room_confidence": {
+        "name": "Room confidence"
+      },
+      "room_status": {
+        "name": "Room status"
+      },
+      "runner_up_room": {
+        "name": "Runner-up room"
+      }
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "advertising_switch": "BLE Advertising switch",
+          "advertising_timeout_minutes": "Advertising timeout",
+          "auto_create_private_ble": "Create Private BLE Device entry on capture",
+          "auto_disable_key_entities": "Disable key-bearing entities at setup",
+          "device_id": "Capture station device (optional, filters events)",
+          "key_entities": "Key-bearing entities to disable",
+          "profile_select": "BLE Profile select",
+          "purge_after_capture": "Purge key entity history after capture"
+        },
+        "title": "IRK Enrollment options"
+      }
+    }
+  },
+  "services": {
+    "delete_calibration_session": {
+      "description": "Delete one stored calibration session by id.",
+      "fields": {
+        "session_id": {
+          "description": "Calibration session id from the panel.",
+          "name": "Session id"
+        }
+      },
+      "name": "Delete calibration session"
+    },
+    "export_map": {
+      "description": "Return the stored house map, or a wizard-generated map with adjacency and proxy locations. Admin only.",
+      "name": "Export house map"
+    },
+    "export_observations": {
+      "description": "Return the redacted raw observation log for replay and tuning.",
+      "fields": {
+        "device_id": {
+          "description": "Limit to one room classifier device.",
+          "name": "Device"
+        },
+        "format": {
+          "description": "JSON or JSON lines.",
+          "name": "Format"
+        }
+      },
+      "name": "Export observations"
+    },
+    "get_adjacency": {
+      "description": "Return selected areas, adjacency edges, and unknown pairs.",
+      "name": "Get adjacency"
+    },
+    "get_room_state": {
+      "description": "Return the shadow room belief snapshot for tracked devices.",
+      "fields": {
+        "device_id": {
+          "description": "Limit to one room classifier device.",
+          "name": "Device"
+        }
+      },
+      "name": "Get room state"
+    },
+    "import_map": {
+      "description": "Validate and optionally apply an irk-house-map JSON document (rooms, adjacency, proxy locations). Dry run by default.",
+      "fields": {
+        "dry_run": {
+          "description": "Report the diff without applying.",
+          "name": "Dry run"
+        },
+        "map_json": {
+          "description": "irk-house-map v1 JSON text.",
+          "name": "Map JSON"
+        }
+      },
+      "name": "Import house map"
+    },
+    "refit_classifier": {
+      "description": "Refit the room classifier from stored calibration windows. No physical effect.",
+      "fields": {
+        "all_devices": {
+          "description": "Refit every tracked device instead of one.",
+          "name": "All devices"
+        },
+        "device_id": {
+          "description": "Room classifier device to refit.",
+          "name": "Device"
+        }
+      },
+      "name": "Refit classifier"
+    },
+    "set_adjacency": {
+      "description": "Confirm a room connection, or remove it back to unknown. Setting one pair never rewrites the graph.",
+      "fields": {
+        "adjacent": {
+          "description": "On confirms the connection; off removes it (unknown).",
+          "name": "Adjacent"
+        },
+        "area_a": {
+          "description": "First area.",
+          "name": "Area A"
+        },
+        "area_b": {
+          "description": "Second area.",
+          "name": "Area B"
+        },
+        "edge_type": {
+          "description": "Door, open plan, stairs, and so on.",
+          "name": "Connection type"
+        }
+      },
+      "name": "Set adjacency"
+    },
+    "start_calibration": {
+      "description": "Start a labeled calibration capture for a tracked device in a room and spot (shadow mode).",
+      "fields": {
+        "device_id": {
+          "description": "Room classifier device to calibrate.",
+          "name": "Device"
+        },
+        "duration_seconds": {
+          "description": "Capture length in seconds.",
+          "name": "Duration"
+        },
+        "room": {
+          "description": "Ground-truth area for this dwell.",
+          "name": "Room"
+        },
+        "spot": {
+          "description": "Spot label, for example couch arm or far corner.",
+          "name": "Spot"
+        }
+      },
+      "name": "Start calibration"
+    },
+    "start_ceremony": {
+      "description": "Record consent, set the capture profile, and turn BLE advertising on. The device owner then pairs from Bluetooth settings.",
+      "fields": {
+        "consent_confirmed": {
+          "description": "The device owner agreed to this enrollment. Home Assistant stores the device's IRK (Identity Resolving Key) in Private BLE Device so Bermuda can detect which room the device is in, in this home only. Home Assistant admins and backups can recover the IRK. Deleting the Private BLE Device entry stops tracking but does not rotate the device's IRK.",
+          "name": "Owner consent (required)"
+        },
+        "device_label": {
+          "description": "Which device is being enrolled.",
+          "name": "Device"
+        },
+        "person_label": {
+          "description": "Who owns the device.",
+          "name": "Person"
+        },
+        "profile": {
+          "description": "Heart Sensor for Apple devices and watches, Keyboard for Android phones.",
+          "name": "Profile"
+        }
+      },
+      "name": "Start ceremony"
+    },
+    "stop_calibration": {
+      "description": "Stop the running calibration capture. Discards the partial capture unless finish is set.",
+      "fields": {
+        "finish": {
+          "description": "Save the partial capture (needs at least 3 windows) instead of discarding it.",
+          "name": "Finish and save"
+        }
+      },
+      "name": "Stop calibration"
+    },
+    "stop_ceremony": {
+      "description": "Turn BLE advertising off and close the pending record.",
+      "name": "Stop ceremony"
+    }
+  }
+}

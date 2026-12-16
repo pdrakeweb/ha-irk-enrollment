@@ -15,5 +15,5 @@
   "issue_tracker": "https://github.com/pdrakeweb/ha-irk-enrollment/issues",
   "name": "IRK Enrollment",
   "requirements": [],
-  "version": "0.5.1"
+  "version": "0.6.0"
 }

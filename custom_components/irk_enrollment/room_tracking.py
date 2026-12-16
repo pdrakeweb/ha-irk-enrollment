@@ -1,34 +1,39 @@
-"""Room classifier shadow mode: Bermuda-complement ingestion + capture.
+"""Room triangulation shadow mode: ingestion, HMM belief, wizard store.
 
-Phase 2 (Pete, Dec 15, 2026): build ours as an extension that
-complements Bermuda, using per-proxy debounced distances. Bermuda
-stays authoritative for presence/area; this runs in shadow mode and
-only feeds the Device Locations tab. No automations consume it.
+Pete's Dec 15, 2026 decisions govern this module: room connections
+and proxy spots (one room, or the intersection of two, with optional
+precise x/y/z) are built in the panel wizard; all HA areas are
+supported with a wizard-selected subset as HMM states; sensors,
+events and services are the automation building blocks. Everything
+here is shadow/experimental: Bermuda stays authoritative and no
+physical-state automation is created or driven by this code.
 
-Ingestion source, chosen over the alternatives:
-- ``bermuda.dump_devices`` service: returns every tracked device and
-  scanner address (~880 KB observed Dec 15) on each poll, with an
-  undocumented structure. Too heavy and too broad for a 5-10 s loop.
-- Bermuda coordinator internals: private API, breaks on Bermuda
-  updates, and would couple this integration to Bermuda's object model.
-- Enabling Bermuda's per-proxy ``distance_to_*`` entities for tracked
-  (IRK-enrolled) devices only: public entity interface, state-change
-  push, scoped to exactly the devices Pete enrolled. Pete authorized
-  enabling these for tracked devices. Untracked devices are untouched.
+Ingestion: Bermuda per-proxy ``distance_to_*`` entities for tracked
+(IRK-enrolled, consented) devices only. Entities disabled by the
+user (``disabled_by: user``) are never re-enabled; entities this
+integration enables are recorded in a persisted rollback list.
+Untracked devices are untouched.
 
-Distances go through ``distance_debounce`` per (device, proxy), then
-the log-distance classifier in ``room_classifier``. Calibration
-sessions (``calibration.py``) are captured from the debounced stream
-and stored versioned in HA ``.storage``.
+Single stack, no triple lag: log-domain debounce
+(``distance_debounce``) -> spot-mixture Bayes observation
+log-likelihoods (``room_classifier``) -> graph HMM belief + credible
+set + confirmed-room event layer (``room_hmm``). The tick classifies
+every 5 s including empty observations: with proxies known online,
+silence is absent evidence favouring outside; with heartbeat stale,
+the absent term is gated off and belief only diffuses toward
+unknown. It never freezes at a stale confident room.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import math
 import re
 import time
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Callable
 
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import area_registry as ar
@@ -38,26 +43,59 @@ from homeassistant.helpers.event import (
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
-from datetime import timedelta
 
 from .calibration import (
     calibration_counts,
+    calibration_spot_counts,
     empty_store,
     export_json,
     fit_classifier,
     import_json,
     new_session,
+    newest_session_at,
     session_summaries,
     validate_store,
 )
 from .const import (
+    BUS_EVENT,
     CALIBRATION_SAMPLE_SECONDS,
     CALIBRATION_STORAGE_KEY,
     CALIBRATION_STORAGE_VERSION,
+    HOUSE_MAP_STORAGE_KEY,
+    HOUSE_MAP_STORAGE_VERSION,
+    LOCATING_STORAGE_KEY,
+    LOCATING_STORAGE_VERSION,
+    PARAMS_VERSION,
+    PROXY_ONLINE_SECONDS,
+    ROOM_STATE_STORAGE_KEY,
+    ROOM_STATE_STORAGE_VERSION,
     ROOM_TICK_SECONDS,
 )
 from .distance_debounce import DebounceBank
-from .room_classifier import RoomClassifier, observation_from_distances
+from .house_map import HouseMapError, diff_house_maps, parse_house_map
+from .locating_config import (
+    adjacency_value,
+    config_to_house_map,
+    confirmed_edges,
+    device_ref,
+    empty_config,
+    house_map_to_config,
+    merge_config_into_map,
+    proxy_location_for,
+    proxy_ref,
+    set_adjacency_edge,
+    unknown_pairs,
+    validate_locating_config,
+)
+from .observation_log import ObservationLog
+from .room_classifier import (
+    OUTSIDE,
+    RoomClassifier,
+    broad_log_likelihood,
+    observation_from_distances,
+    outside_log_likelihood,
+)
+from .room_hmm import RoomHMM
 
 if TYPE_CHECKING:
     from . import EnrollmentManager
@@ -66,6 +104,7 @@ _LOGGER = logging.getLogger(__name__)
 
 _PROXY_MAC_RE = re.compile(r"_([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})_range$")
 _FEET_PER_METER = 3.28084
+_STALE_CALIBRATION_DAYS = 90
 
 
 def proxy_id_from_unique_id(unique_id: str) -> str | None:
@@ -80,8 +119,12 @@ def proxy_name_from_entity_id(entity_id: str) -> str:
     return suffix.replace("_", " ").title()
 
 
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
 class RoomTracker:
-    """Debounce + classify + calibration capture for tracked devices."""
+    """Debounce + spot Bayes + HMM + calibration + wizard config."""
 
     def __init__(self, hass: HomeAssistant, manager: "EnrollmentManager") -> None:
         self.hass = hass
@@ -89,19 +132,42 @@ class RoomTracker:
         self.store = Store(
             hass, CALIBRATION_STORAGE_VERSION, CALIBRATION_STORAGE_KEY
         )
+        self.locating_store = Store(
+            hass, LOCATING_STORAGE_VERSION, LOCATING_STORAGE_KEY
+        )
+        self.map_store = Store(
+            hass, HOUSE_MAP_STORAGE_VERSION, HOUSE_MAP_STORAGE_KEY
+        )
+        self.state_store = Store(
+            hass, ROOM_STATE_STORAGE_VERSION, ROOM_STATE_STORAGE_KEY
+        )
         self.calibration: dict = empty_store()
+        self.locating: dict = empty_config()
+        self.house_map: dict | None = None
+        self.observation_log = ObservationLog()
         self._banks: dict[str, DebounceBank] = {}
         self._classifiers: dict[str, RoomClassifier] = {}
+        self._hmms: dict[str, RoomHMM] = {}
+        self._hmm_signatures: dict[str, tuple] = {}
         self._shadow: dict[str, dict] = {}
-        self._entity_map: dict[str, tuple[str, str]] = {}  # entity -> (device, proxy)
+        self._entity_map: dict[str, tuple[str, str]] = {}
+        self._device_proxies: dict[str, set[str]] = {}
         self._proxy_names: dict[str, str] = {}
+        self._proxy_heartbeat: dict[str, float] = {}  # proxy -> mono
+        self._raw: dict[str, dict[str, tuple[float, float]]] = {}
+        self._last_seen_epoch: dict[str, float] = {}
+        self._last_tick_mono: dict[str, float] = {}
         self._subscribed: set[str] = set()
         self._unsubs: list = []
         self._tick_unsub = None
         self._rediscover_counter = 0
         self._capture: dict | None = None
         self.last_capture_error: str | None = None
-        self.enabled_entities: list[str] = []
+        self.enabled_entities: list[str] = []  # rollback record
+        self._user_disabled_entities: set[str] = set()
+        self._known_device_keys: set[str] = set()
+        self._listeners: list[Callable] = []
+        self._device_listeners: list[Callable] = []
 
     # -- lifecycle -----------------------------------------------------
 
@@ -111,10 +177,28 @@ class RoomTracker:
             try:
                 self.calibration = validate_store(data)
             except ValueError:
-                _LOGGER.warning(
-                    "Stored calibration data invalid; starting empty"
-                )
+                _LOGGER.warning("Stored calibration data invalid; starting empty")
                 self.calibration = empty_store()
+        locating = await self.locating_store.async_load()
+        if locating:
+            try:
+                self.locating = validate_locating_config(locating)
+            except ValueError:
+                _LOGGER.warning("Stored locating config invalid; starting empty")
+                self.locating = empty_config()
+        house_map = await self.map_store.async_load()
+        if house_map:
+            try:
+                parse_house_map(house_map)
+                self.house_map = house_map
+            except (ValueError, HouseMapError):
+                _LOGGER.warning("Stored house map invalid; ignoring")
+                self.house_map = None
+        state = await self.state_store.async_load()
+        if state and isinstance(state.get("enabled_entities"), list):
+            self.enabled_entities = [
+                e for e in state["enabled_entities"] if isinstance(e, str)
+            ]
         for device in self.manager._private_ble_devices():
             self._refit(device["_entry_id"])
 
@@ -136,41 +220,214 @@ class RoomTracker:
     async def _async_save_calibration(self) -> None:
         await self.store.async_save(self.calibration)
 
+    async def _async_save_locating(self) -> None:
+        await self.locating_store.async_save(self.locating)
+
+    async def _async_save_state(self) -> None:
+        await self.state_store.async_save(
+            {"enabled_entities": list(self.enabled_entities)}
+        )
+
     def _refit(self, device_key: str) -> None:
-        old = self._classifiers.get(device_key)
-        classifier = fit_classifier(self.calibration, device_key)
-        if old is not None and old.current_room is not None:
-            classifier._current_room = old.current_room
-        self._classifiers[device_key] = classifier
+        self._classifiers[device_key] = fit_classifier(
+            self.calibration,
+            device_key,
+            known_proxies=set(self._proxy_names),
+        )
+
+    def refit(self, device_key: str | None = None) -> list[dict]:
+        """Refit classifier(s) from stored windows. Returns summary."""
+        devices = self.tracked_devices()
+        if device_key is not None:
+            devices = [d for d in devices if d["device_key"] == device_key]
+            if not devices:
+                raise ValueError("tracked device not found")
+        summary = []
+        for device in devices:
+            key = device["device_key"]
+            self._refit(key)
+            classifier = self._classifiers[key]
+            summary.append(
+                {
+                    "device_ref": device["device_ref"],
+                    "person_label": device["person_label"],
+                    "device_label": device["device_label"],
+                    "rooms": classifier.rooms,
+                    "windows": sum(
+                        calibration_counts(self.calibration, key).values()
+                    ),
+                    "model": classifier.model_used(),
+                }
+            )
+        return summary
+
+    # -- listeners (sensor/event platforms) ----------------------------
+
+    def add_listener(self, listener: Callable) -> Callable:
+        """Register cb(device_key, shadow, event_or_none) per tick."""
+        self._listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _remove
+
+    def add_device_listener(self, listener: Callable) -> Callable:
+        """Register cb(device_info) when a new tracked device appears."""
+        self._device_listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self._device_listeners:
+                self._device_listeners.remove(listener)
+
+        return _remove
+
+    def tracked_devices(self) -> list[dict]:
+        return [
+            {
+                "device_key": device["_entry_id"],
+                "device_ref": device_ref(device["_entry_id"]),
+                "person_label": device.get("person_label", ""),
+                "device_label": device.get("device_label", ""),
+                "bermuda_area": device.get("area"),
+            }
+            for device in self.manager._private_ble_devices()
+        ]
+
+    # -- areas / floors --------------------------------------------------
+
+    def _areas(self) -> dict[str, dict]:
+        """All HA areas: {area_id: {name, floor_id, floor_name, level}}."""
+        floors: dict[str, dict] = {}
+        try:
+            from homeassistant.helpers import floor_registry as fr
+
+            for floor in fr.async_get(self.hass).floors.values():
+                floors[floor.id] = {
+                    "name": floor.name,
+                    "level": getattr(floor, "level", None),
+                }
+        except Exception:  # floor registry is optional context
+            floors = {}
+        areas: dict[str, dict] = {}
+        for area in ar.async_get(self.hass).areas.values():
+            floor = floors.get(getattr(area, "floor_id", None) or "", {})
+            areas[area.id] = {
+                "area_id": area.id,
+                "name": area.name,
+                "floor_id": getattr(area, "floor_id", None),
+                "floor_name": floor.get("name"),
+                "floor_level": floor.get("level"),
+            }
+        return areas
+
+    def _area_id_by_name(self, name: str | None) -> str | None:
+        if not name:
+            return None
+        for area_id, info in self._areas().items():
+            if info["name"] == name:
+                return area_id
+        return None
+
+    def _default_selected_area_ids(self) -> list[str]:
+        """Areas with calibration or a Bermuda area, before wizard save."""
+        areas = self._areas()
+        by_name = {info["name"]: area_id for area_id, info in areas.items()}
+        selected: list[str] = []
+        for device in self.manager._private_ble_devices():
+            counts = calibration_counts(self.calibration, device["_entry_id"])
+            for room_name in counts:
+                area_id = by_name.get(room_name)
+                if area_id and area_id not in selected:
+                    selected.append(area_id)
+            bermuda_area = by_name.get(device.get("area") or "")
+            if bermuda_area and bermuda_area not in selected:
+                selected.append(bermuda_area)
+        return selected
+
+    def _effective_config(self) -> tuple[dict, str]:
+        """Stored wizard config, or defaults until the wizard saves."""
+        if self.locating.get("updated_at") or self.locating["selected_area_ids"]:
+            return self.locating, "wizard"
+        config = dict(self.locating)
+        config["selected_area_ids"] = self._default_selected_area_ids()
+        return config, "default"
+
+    def _known_proxy_refs(self) -> dict[str, str]:
+        """{hashed ref: live proxy id} for every known proxy."""
+        return {proxy_ref(pid): pid for pid in self._proxy_names}
 
     # -- ingestion -----------------------------------------------------
 
     def _rediscover(self) -> None:
-        """Enable + subscribe per-proxy distance entities, tracked only."""
+        """Enable + subscribe per-proxy distance entities, tracked only.
+
+        Tracked = IRK-enrolled (consented) Private BLE devices.
+        ``disabled_by: user`` is respected absolutely; entities we
+        enable go on the persisted rollback list.
+        """
         registry = er.async_get(self.hass)
         new_entities: list[str] = []
+        rollback_changed = False
         for device in self.manager._private_ble_devices():
             device_key = device["_entry_id"]
             self._banks.setdefault(device_key, DebounceBank())
             if device_key not in self._classifiers:
                 self._refit(device_key)
+            if device_key not in self._known_device_keys:
+                self._known_device_keys.add(device_key)
+                info = {
+                    "device_key": device_key,
+                    "device_ref": device_ref(device_key),
+                    "person_label": device.get("person_label", ""),
+                    "device_label": device.get("device_label", ""),
+                }
+                for listener in list(self._device_listeners):
+                    try:
+                        listener(info)
+                    except Exception:  # platform add must not break tick
+                        _LOGGER.exception("device listener failed")
             for entity in device.get("_distance_entities", []):
                 entity_id = entity["entity_id"]
-                self._entity_map[entity_id] = (device_key, entity["proxy_id"])
-                self._proxy_names[entity["proxy_id"]] = entity["proxy_name"]
+                proxy_id = entity["proxy_id"]
+                self._entity_map[entity_id] = (device_key, proxy_id)
+                self._device_proxies.setdefault(device_key, set()).add(proxy_id)
+                if proxy_id not in self._proxy_names:
+                    self._proxy_names[proxy_id] = entity["proxy_name"]
+                    # Proxy universe grew: detection-rate denominators
+                    # must include it for every device.
+                    for key in list(self._classifiers):
+                        self._refit(key)
                 reg = registry.async_get(entity_id)
                 if reg is not None and reg.disabled_by is not None:
-                    # Pete authorized enabling per-proxy distance
-                    # entities for tracked devices (Dec 15, 2026).
-                    registry.async_update_entity(entity_id, disabled_by=None)
-                    self.enabled_entities.append(entity_id)
-                    _LOGGER.info(
-                        "Enabled Bermuda per-proxy distance entity %s "
-                        "for room classifier shadow mode",
-                        entity_id,
+                    disabled_by = getattr(
+                        reg.disabled_by, "value", reg.disabled_by
                     )
+                    if str(disabled_by) == "user":
+                        if entity_id not in self._user_disabled_entities:
+                            self._user_disabled_entities.add(entity_id)
+                            _LOGGER.info(
+                                "Bermuda distance entity %s disabled by "
+                                "user; leaving it disabled",
+                                entity_id,
+                            )
+                    else:
+                        registry.async_update_entity(
+                            entity_id, disabled_by=None
+                        )
+                        if entity_id not in self.enabled_entities:
+                            self.enabled_entities.append(entity_id)
+                            rollback_changed = True
+                        _LOGGER.info(
+                            "Enabled Bermuda per-proxy distance entity %s "
+                            "for room triangulation shadow mode",
+                            entity_id,
+                        )
                 if entity_id not in self._subscribed:
                     new_entities.append(entity_id)
+        if rollback_changed:
+            self.hass.async_create_task(self._async_save_state())
         if new_entities:
             self._subscribed.update(new_entities)
             self._unsubs.append(
@@ -181,8 +438,26 @@ class RoomTracker:
             for entity_id in new_entities:
                 state = self.hass.states.get(entity_id)
                 if state is not None:
-                    self._feed(entity_id, state.state, state.attributes,
-                               state.last_updated)
+                    self._feed(
+                        entity_id, state.state, state.attributes,
+                        state.last_updated,
+                    )
+
+    async def async_rollback_enabled_entities(self) -> list[str]:
+        """Re-disable entities this integration enabled (rollback list)."""
+        registry = er.async_get(self.hass)
+        rolled_back = []
+        for entity_id in list(self.enabled_entities):
+            reg = registry.async_get(entity_id)
+            if reg is not None and reg.disabled_by is None:
+                registry.async_update_entity(
+                    entity_id,
+                    disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+                )
+                rolled_back.append(entity_id)
+        self.enabled_entities = []
+        await self._async_save_state()
+        return rolled_back
 
     def _feed(self, entity_id: str, raw_state, attributes, last_updated) -> None:
         mapped = self._entity_map.get(entity_id)
@@ -196,15 +471,24 @@ class RoomTracker:
         if unit in ("m", "meters", "metres"):
             value *= _FEET_PER_METER
         now_mono = time.monotonic()
-        ts = now_mono
+        age = 0.0
         if last_updated is not None:
             age = (
                 datetime.now(timezone.utc) - last_updated
             ).total_seconds()
-            if age > 60:
-                return  # stale seed; debouncer would mark it absent
-            ts = now_mono - max(age, 0.0)
+            if age > 300:
+                return  # stale seed; not heartbeat, not evidence
+            age = max(age, 0.0)
+        ts = now_mono - age
         device_key, proxy_id = mapped
+        # Heartbeat: this proxy heard a tracked device just now.
+        # Absent evidence for other devices is gated on this.
+        if ts > self._proxy_heartbeat.get(proxy_id, 0.0):
+            self._proxy_heartbeat[proxy_id] = ts
+        epoch = time.time() - age
+        self._raw.setdefault(device_key, {})[proxy_id] = (epoch, value)
+        if epoch > self._last_seen_epoch.get(device_key, 0.0):
+            self._last_seen_epoch[device_key] = epoch
         bank = self._banks.setdefault(device_key, DebounceBank())
         bank.add(proxy_id, ts, value)
 
@@ -220,83 +504,869 @@ class RoomTracker:
             new_state.last_updated,
         )
 
-    # -- classification tick + capture sampling ------------------------
+    def _online_proxies(self, now_mono: float) -> set[str]:
+        """Proxies known online: fresh heartbeat or fresh entity.
+
+        Absent evidence is allowed only for these. A backgrounded
+        tablet (heartbeat stale, entity unavailable/stale) drops out
+        and its silence stops counting against every room.
+        """
+        online = {
+            proxy
+            for proxy, stamp in self._proxy_heartbeat.items()
+            if now_mono - stamp <= PROXY_ONLINE_SECONDS
+        }
+        for entity_id, (_, proxy_id) in self._entity_map.items():
+            if proxy_id in online:
+                continue
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state in ("unavailable", "unknown"):
+                continue
+            try:
+                float(state.state)
+            except (TypeError, ValueError):
+                continue
+            if state.last_updated is None:
+                continue
+            age = (
+                datetime.now(timezone.utc) - state.last_updated
+            ).total_seconds()
+            if age <= PROXY_ONLINE_SECONDS:
+                online.add(proxy_id)
+                stamp = now_mono - max(age, 0.0)
+                if stamp > self._proxy_heartbeat.get(proxy_id, 0.0):
+                    self._proxy_heartbeat[proxy_id] = stamp
+        return online
+
+    # -- HMM wiring ------------------------------------------------------
+
+    def _ensure_hmm(self, device_key: str, config: dict) -> RoomHMM | None:
+        selected = [
+            area_id
+            for area_id in config["selected_area_ids"]
+            if area_id in self._areas()
+        ]
+        if not selected:
+            self._hmms.pop(device_key, None)
+            self._hmm_signatures.pop(device_key, None)
+            return None
+        selected_set = set(selected)
+        edges = [
+            pair
+            for pair in confirmed_edges(config)
+            if pair[0] in selected_set and pair[1] in selected_set
+        ]
+        unknown = [
+            pair
+            for pair in unknown_pairs(config)
+            if pair[0] in selected_set and pair[1] in selected_set
+        ]
+        signature = (tuple(selected), tuple(sorted(edges)), tuple(sorted(unknown)))
+        existing = self._hmms.get(device_key)
+        if existing is not None and self._hmm_signatures.get(device_key) == signature:
+            return existing
+        initial_belief = None
+        initial_confirmed = None
+        if existing is not None:
+            belief = {
+                state: prob
+                for state, prob in existing.belief.items()
+                if state in selected_set or state == OUTSIDE
+            }
+            if belief and sum(belief.values()) > 0:
+                initial_belief = belief
+            if existing.confirmed_room in selected_set or (
+                existing.confirmed_room == OUTSIDE
+            ):
+                initial_confirmed = existing.confirmed_room
+        hmm = RoomHMM(
+            selected,
+            edges,
+            adjacency_placeholder=False,
+            unknown_pairs=unknown,
+            initial_belief=initial_belief,
+            initial_confirmed_room=initial_confirmed,
+            shadow=True,
+        )
+        self._hmms[device_key] = hmm
+        self._hmm_signatures[device_key] = signature
+        return hmm
+
+    def _log_likelihoods(
+        self,
+        device_key: str,
+        selected: list[str],
+        distances: dict[str, float],
+        active: set[str],
+        config: dict,
+    ) -> tuple[dict[str, float], str]:
+        """Per-area log-likelihoods + outside, for the HMM."""
+        areas = self._areas()
+        obs = observation_from_distances(distances)
+        classifier = self._classifiers.get(device_key)
+        by_name: dict[str, float] = {}
+        model_used = "none"
+        if classifier is not None:
+            by_name, model_used = classifier.log_likelihoods(obs, active)
+        # Proxy-location bonus for uncalibrated rooms only: a heard
+        # proxy placed in a room (or on its intersection) is weak
+        # evidence for that room until fingerprints encode it.
+        bonus: dict[str, float] = {}
+        refs = self._known_proxy_refs()
+        for proxy_id, feet in distances.items():
+            location = proxy_location_for(config, proxy_ref(proxy_id))
+            if not location:
+                continue
+            weight = 0.4 * math.exp(-feet / 20.0)
+            for room_id in location["room_ids"]:
+                bonus[room_id] = min(bonus.get(room_id, 0.0) + weight, 0.8)
+        _ = refs
+        loglik: dict[str, float] = {}
+        for area_id in selected:
+            name = (areas.get(area_id) or {}).get("name")
+            if name in by_name:
+                loglik[area_id] = by_name[name]
+            else:
+                loglik[area_id] = broad_log_likelihood(obs, active) + bonus.get(
+                    area_id, 0.0
+                )
+        loglik[OUTSIDE] = outside_log_likelihood(obs, active)
+        return loglik, model_used
+
+    def _calibration_status(self, device_key: str, selected: list[str]) -> str:
+        counts = calibration_counts(self.calibration, device_key)
+        if not counts or sum(counts.values()) == 0:
+            return "not_calibrated"
+        areas = self._areas()
+        names = [
+            (areas.get(area_id) or {}).get("name") for area_id in selected
+        ]
+        ready = bool(names) and all(
+            counts.get(name or "", 0) >= 8 for name in names
+        )
+        newest = newest_session_at(self.calibration, device_key)
+        stale = False
+        if newest:
+            try:
+                parsed = datetime.fromisoformat(newest.replace("Z", "+00:00"))
+                stale = (
+                    datetime.now(timezone.utc) - parsed
+                ).days > _STALE_CALIBRATION_DAYS
+            except ValueError:
+                stale = False
+        if stale:
+            return "stale"
+        return "ready" if ready else "collecting"
+
+    # -- classification tick ---------------------------------------------
 
     async def _async_tick(self, _now) -> None:
         self._rediscover_counter += 1
         if self._rediscover_counter % 12 == 0:  # about once a minute
             self._rediscover()
         now_mono = time.monotonic()
-        devices = self.manager._private_ble_devices()
-        for device in devices:
+        now_epoch = time.time()
+        config, selection_source = self._effective_config()
+        areas = self._areas()
+        selected = [
+            area_id
+            for area_id in config["selected_area_ids"]
+            if area_id in areas
+        ]
+        online = self._online_proxies(now_mono)
+        for device in self.manager._private_ble_devices():
             device_key = device["_entry_id"]
             bank = self._banks.setdefault(device_key, DebounceBank())
             distances = bank.snapshot(now_mono)
-            classifier = self._classifiers.get(device_key)
-            shadow: dict = {
-                "debounced_distances": [
-                    {
-                        "proxy": self._proxy_names.get(proxy, proxy),
-                        "distance_ft": feet,
-                    }
-                    for proxy, feet in distances.items()
-                ],
-                "calibration_windows": sum(
-                    calibration_counts(self.calibration, device_key).values()
-                ),
-            }
-            if classifier is not None and distances:
-                result = classifier.update(
-                    observation_from_distances(distances),
-                    active_proxies=set(distances),
+            device_proxies = self._device_proxies.get(device_key, set())
+            # Absent evidence only from proxies known online AND
+            # with a Bermuda distance entity for this device.
+            active = (online & device_proxies) | set(distances)
+            dt = now_mono - self._last_tick_mono.get(
+                device_key, now_mono - ROOM_TICK_SECONDS
+            )
+            self._last_tick_mono[device_key] = now_mono
+            hmm = self._ensure_hmm(device_key, config)
+            event_payload = None
+            shadow = self._base_shadow(
+                device, device_key, distances, active, online,
+                now_mono, now_epoch, config, selected, selection_source,
+            )
+            if hmm is not None:
+                if active or distances:
+                    loglik, model_used = self._log_likelihoods(
+                        device_key, selected, distances, active, config
+                    )
+                    snapshot = hmm.update(
+                        dt, log_likelihoods=loglik, timestamp=now_mono
+                    )
+                else:
+                    # Every proxy offline/unknown: diffusion only.
+                    # Belief spreads to unknown; it never freezes.
+                    model_used = (
+                        self._classifiers[device_key].model_used()
+                        if device_key in self._classifiers
+                        else "none"
+                    )
+                    snapshot = hmm.predict_only(dt, timestamp=now_mono)
+                self._apply_snapshot(
+                    shadow, snapshot, device, areas, model_used
                 )
-                ranked = sorted(
-                    result.posteriors.items(), key=lambda kv: -kv[1]
-                )
-                shadow.update(
-                    {
-                        "classifier_room": result.room,
-                        "classifier_confidence": result.confidence,
-                        "classifier_runner_up": (
-                            ranked[1][0]
-                            if len(ranked) > 1 and ranked[0][0] == result.room
-                            else ranked[0][0]
-                            if ranked and ranked[0][0] != result.room
-                            else None
-                        ),
-                        "classifier_model": result.model_used,
-                        "classifier_agrees": (
-                            result.room == device.get("area")
-                            if result.room and device.get("area")
-                            else None
-                        ),
-                    }
+                event_payload = self._publish_events(
+                    snapshot, device, device_key, shadow, areas, config
                 )
             self._shadow[device_key] = shadow
+            self._append_observation(
+                device_key, shadow, distances, active, online, now_mono,
+                now_epoch,
+            )
+            for listener in list(self._listeners):
+                try:
+                    listener(device_key, shadow, event_payload)
+                except Exception:  # entity update must not break tick
+                    _LOGGER.exception("room listener failed")
         await self._async_capture_tick(now_mono)
+
+    def _base_shadow(
+        self, device, device_key, distances, active, online,
+        now_mono, now_epoch, config, selected, selection_source,
+    ) -> dict:
+        bank = self._banks[device_key]
+        nearest_proxy = None
+        nearest_ft = None
+        if distances:
+            nearest_id, nearest_ft = min(
+                distances.items(), key=lambda kv: kv[1]
+            )
+            nearest_proxy = self._proxy_names.get(nearest_id, nearest_id)
+        last_seen_epoch = self._last_seen_epoch.get(device_key)
+        return {
+            "shadow": True,
+            "experimental": True,
+            "debounced_distances": [
+                {
+                    "proxy": self._proxy_names.get(proxy, proxy),
+                    "distance_ft": round(feet, 2),
+                }
+                for proxy, feet in sorted(
+                    distances.items(), key=lambda kv: kv[1]
+                )
+            ],
+            "calibration_windows": sum(
+                calibration_counts(self.calibration, device_key).values()
+            ),
+            "calibration_counts": calibration_counts(
+                self.calibration, device_key
+            ),
+            "calibration_status": self._calibration_status(
+                device_key, selected
+            ),
+            "proxies_heard": len(distances),
+            "proxies_online": len(active),
+            "nearest_proxy": nearest_proxy,
+            "nearest_proxy_distance_ft": (
+                round(nearest_ft, 2) if nearest_ft is not None else None
+            ),
+            "last_seen": (
+                datetime.fromtimestamp(
+                    last_seen_epoch, timezone.utc
+                ).isoformat()
+                if last_seen_epoch
+                else None
+            ),
+            "data_age_seconds": (
+                round(now_epoch - last_seen_epoch, 1)
+                if last_seen_epoch
+                else None
+            ),
+            "selected_area_ids": list(selected),
+            "selection_source": selection_source,
+            "adjacency_placeholder": bool(unknown_pairs(config)),
+            "proxy_health": self._proxy_health_rows(
+                device_key, distances, active, online, now_mono, config
+            ),
+            "classifier_room": None,
+            "classifier_confidence": 0.0,
+            "classifier_runner_up": None,
+            "classifier_model": "none",
+            "classifier_agrees": None,
+            "belief": {},
+            "belief_by_room": {},
+            "status": "unknown",
+            "credible_set": [],
+            "credible_rooms": [],
+            "best_area_id": None,
+            "confirmed_room": None,
+            "confirmed_area_id": None,
+            "runner_up_area_id": None,
+            "margin": None,
+            "entropy": None,
+            "effective_rooms": None,
+            "floor_id": None,
+            "floor": None,
+            "bermuda_area": device.get("area"),
+        }
+
+    def _apply_snapshot(self, shadow, snapshot, device, areas, model_used):
+        def name_of(state):
+            if state == OUTSIDE:
+                return "Outside or unseen"
+            return (areas.get(state) or {}).get("name")
+
+        belief = snapshot.belief
+        shadow["belief"] = {k: round(v, 4) for k, v in belief.items()}
+        shadow["belief_by_room"] = {
+            name_of(state): round(prob, 4)
+            for state, prob in belief.items()
+            if name_of(state)
+        }
+        shadow["status"] = snapshot.status
+        shadow["credible_set"] = list(snapshot.credible_set)
+        shadow["credible_rooms"] = [
+            name_of(state) for state in snapshot.credible_set
+        ]
+        shadow["margin"] = round(snapshot.margin, 4)
+        shadow["entropy"] = round(snapshot.entropy, 4)
+        shadow["effective_rooms"] = round(snapshot.effective_rooms, 3)
+        shadow["classifier_model"] = (
+            f"hmm_{model_used}" if model_used in ("bayes", "knn") else "none"
+        )
+        best = snapshot.best_room
+        published = (
+            best
+            if snapshot.status in ("known", "between") and best != OUTSIDE
+            else None
+        )
+        shadow["best_area_id"] = best if best != OUTSIDE else None
+        shadow["classifier_room"] = name_of(published) if published else None
+        shadow["classifier_confidence"] = round(snapshot.confidence, 4)
+        runner = snapshot.runner_up_room
+        shadow["classifier_runner_up"] = (
+            name_of(runner) if runner and runner != OUTSIDE else None
+        )
+        shadow["runner_up_area_id"] = (
+            runner if runner and runner != OUTSIDE else None
+        )
+        confirmed = snapshot.confirmed_room
+        shadow["confirmed_area_id"] = (
+            confirmed if confirmed and confirmed != OUTSIDE else None
+        )
+        shadow["confirmed_room"] = (
+            name_of(confirmed) if confirmed and confirmed != OUTSIDE else None
+        )
+        shadow["classifier_agrees"] = (
+            shadow["classifier_room"] == device.get("area")
+            if shadow["classifier_room"] and device.get("area")
+            else None
+        )
+        floor_area = published or shadow["confirmed_area_id"]
+        shadow["floor_id"] = (
+            (areas.get(floor_area) or {}).get("floor_id")
+            if floor_area
+            else None
+        )
+        shadow["floor"] = (
+            (areas.get(floor_area) or {}).get("floor_name")
+            if floor_area
+            else None
+        )
+
+    def _publish_events(
+        self, snapshot, device, device_key, shadow, areas, config
+    ) -> dict | None:
+        """One shadow event per confirmed move: entity + bus mirror."""
+        if not snapshot.events:
+            return None
+        # HMM emits exited/entered/transition together; publish the
+        # single mutually-exclusive kind automations should consume.
+        chosen = None
+        for event in snapshot.events:
+            if event["event"] == "transition":
+                chosen = event
+        if chosen is None:
+            chosen = snapshot.events[0]
+        from_state = chosen.get("from_room")
+        to_state = chosen.get("to_room")
+        if from_state is None:
+            kind = "entered"
+            reason = "initial"
+        elif to_state == OUTSIDE:
+            kind = "exited"
+            reason = "classifier"
+        else:
+            kind = "transition"
+            reason = "classifier"
+
+        def name_of(state):
+            if not state or state == OUTSIDE:
+                return None
+            return (areas.get(state) or {}).get("name")
+
+        def floor_of(state):
+            if not state or state == OUTSIDE:
+                return None
+            return (areas.get(state) or {}).get("floor_name")
+
+        payload = {
+            "event_kind": kind,
+            "transition_id": uuid.uuid4().hex,
+            "device_ref": device_ref(device_key),
+            "person_label": device.get("person_label", ""),
+            "device_label": device.get("device_label", ""),
+            "from_room": name_of(from_state),
+            "to_room": name_of(to_state),
+            "from_area_id": from_state if from_state != OUTSIDE else None,
+            "to_area_id": to_state if to_state != OUTSIDE else None,
+            "from_floor": floor_of(from_state),
+            "to_floor": floor_of(to_state),
+            # Percent for automations; probability kept alongside so
+            # the unit is never ambiguous.
+            "confidence": int(round(chosen.get("confidence", 0.0) * 100)),
+            "confidence_probability": round(
+                float(chosen.get("confidence", 0.0)), 4
+            ),
+            "runner_up_room": name_of(chosen.get("runner_up_room")),
+            "runner_up_confidence": int(
+                round(chosen.get("runner_up_probability", 0.0) * 100)
+            ),
+            "model": shadow.get("classifier_model"),
+            "reason": reason,
+            "adjacent": adjacency_value(config, from_state, to_state)
+            if from_state and to_state
+            else None,
+            "dwell_seconds": (
+                int(chosen["dwell_seconds"])
+                if chosen.get("dwell_seconds") is not None
+                else None
+            ),
+            "proxies_heard": shadow.get("proxies_heard", 0),
+            "nearest_proxy": shadow.get("nearest_proxy"),
+            "data_age_seconds": (
+                int(shadow["data_age_seconds"])
+                if shadow.get("data_age_seconds") is not None
+                else None
+            ),
+            "bermuda_area": device.get("area"),
+            "agrees_with_bermuda": (
+                name_of(to_state) == device.get("area")
+                if name_of(to_state) and device.get("area")
+                else None
+            ),
+            "credible_set": shadow.get("credible_rooms", []),
+            "credible_area_ids": shadow.get("credible_set", []),
+            "status": snapshot.status,
+            "occurred_at": _now_iso(),
+            "shadow": True,
+            "experimental": True,
+        }
+        self.hass.bus.async_fire(BUS_EVENT, payload)
+        return payload
+
+    def _proxy_health_rows(
+        self, device_key, distances, active, online, now_mono, config
+    ) -> list[dict]:
+        bank = self._banks.get(device_key)
+        rows = []
+        for proxy_id, name in sorted(
+            self._proxy_names.items(), key=lambda kv: kv[1]
+        ):
+            debouncer = bank.get(proxy_id) if bank else None
+            diagnostics = (
+                debouncer.diagnostics(now_mono) if debouncer else {}
+            )
+            heartbeat = self._proxy_heartbeat.get(proxy_id)
+            if proxy_id in distances:
+                state = "heard"
+            elif proxy_id in active or proxy_id in online:
+                state = "absent"
+            else:
+                state = "offline"
+            rows.append(
+                {
+                    "proxy": name,
+                    "proxy_id": proxy_ref(proxy_id),
+                    "online": proxy_id in online,
+                    "heartbeat_age_s": (
+                        round(now_mono - heartbeat, 1)
+                        if heartbeat is not None
+                        else None
+                    ),
+                    "state": state,
+                    "raw_ft": diagnostics.get("raw_ft"),
+                    "debounced_ft": diagnostics.get("debounced_ft"),
+                    "confidence": diagnostics.get("confidence"),
+                    "accepted": diagnostics.get("accepted", 0),
+                    "rejected": diagnostics.get("rejected", 0),
+                    "censored_far": diagnostics.get("censored_far", 0),
+                    "location": proxy_location_for(
+                        config, proxy_ref(proxy_id)
+                    ),
+                }
+            )
+        return rows
+
+    def _append_observation(
+        self, device_key, shadow, distances, active, online,
+        now_mono, now_epoch,
+    ) -> None:
+        bank = self._banks[device_key]
+        proxies = {}
+        for proxy_id in self._proxy_names:
+            debouncer = bank.get(proxy_id)
+            raw = self._raw.get(device_key, {}).get(proxy_id)
+            heartbeat = self._proxy_heartbeat.get(proxy_id)
+            if proxy_id in distances:
+                state = "heard"
+            elif proxy_id in active:
+                state = "absent"
+            else:
+                state = "offline"
+            proxies[proxy_ref(proxy_id)] = {
+                "raw_ft": round(raw[1], 2) if raw else None,
+                "debounced_ft": (
+                    round(distances[proxy_id], 2)
+                    if proxy_id in distances
+                    else None
+                ),
+                "heartbeat_age_s": (
+                    round(now_mono - heartbeat, 1)
+                    if heartbeat is not None
+                    else None
+                ),
+                "state": state,
+            }
+            _ = debouncer
+        try:
+            self.observation_log.record(
+                ts=now_epoch,
+                device_ref=device_ref(device_key),
+                proxies=proxies,
+                belief=shadow.get("belief") or None,
+                status=shadow.get("status"),
+                params_version=PARAMS_VERSION,
+                credible_set=shadow.get("credible_set"),
+                confirmed_area_id=shadow.get("confirmed_area_id"),
+                bermuda_area=shadow.get("bermuda_area"),
+            )
+        except ValueError:
+            _LOGGER.exception("observation log append failed")
 
     def shadow_for(self, device_key: str) -> dict:
         return dict(self._shadow.get(device_key, {}))
 
-    # -- calibration capture -------------------------------------------
+    def get_room_state(self, device_key: str | None = None) -> dict:
+        devices = []
+        for device in self.tracked_devices():
+            if device_key and device["device_key"] != device_key:
+                continue
+            row = {
+                "device_ref": device["device_ref"],
+                "person_label": device["person_label"],
+                "device_label": device["device_label"],
+                "bermuda_area": device["bermuda_area"],
+            }
+            row.update(self.shadow_for(device["device_key"]))
+            devices.append(row)
+        if device_key and not devices:
+            raise ValueError("tracked device not found")
+        return {"devices": devices, "shadow": True, "experimental": True}
+
+    def export_observations(
+        self, device_key: str | None = None, fmt: str = "json"
+    ) -> dict:
+        ref = device_ref(device_key) if device_key else None
+        if fmt == "jsonl":
+            text = self.observation_log.export_jsonl(ref)
+        else:
+            text = self.observation_log.export_json(ref)
+        return {
+            "format": fmt,
+            "observations": text,
+            "summary": self.observation_log.summary(ref),
+            "redacted": True,
+        }
+
+    def proxy_health_payload(self) -> dict:
+        now_mono = time.monotonic()
+        config, _ = self._effective_config()
+        online = self._online_proxies(now_mono)
+        proxies = []
+        for proxy_id, name in sorted(
+            self._proxy_names.items(), key=lambda kv: kv[1]
+        ):
+            heartbeat = self._proxy_heartbeat.get(proxy_id)
+            accepted = rejected = censored = heard_by = 0
+            for bank in self._banks.values():
+                debouncer = bank.get(proxy_id)
+                if debouncer is None:
+                    continue
+                accepted += debouncer.accepted
+                rejected += debouncer.rejected
+                censored += debouncer.censored_far
+                if debouncer.value(now_mono) is not None:
+                    heard_by += 1
+            proxies.append(
+                {
+                    "proxy_id": proxy_ref(proxy_id),
+                    "proxy": name,
+                    "online": proxy_id in online,
+                    "heartbeat_age_s": (
+                        round(now_mono - heartbeat, 1)
+                        if heartbeat is not None
+                        else None
+                    ),
+                    "heard_by_devices": heard_by,
+                    "accepted": accepted,
+                    "rejected": rejected,
+                    "censored_far": censored,
+                    "location": proxy_location_for(
+                        config, proxy_ref(proxy_id)
+                    ),
+                }
+            )
+        return {
+            "proxies": proxies,
+            "enabled_entities": len(self.enabled_entities),
+            "user_disabled_entities": len(self._user_disabled_entities),
+            "shadow": True,
+        }
+
+    # -- wizard locating config -------------------------------------------
+
+    def locating_payload(self) -> dict:
+        config, selection_source = self._effective_config()
+        areas = self._areas()
+        selected = set(config["selected_area_ids"])
+        calibration_by_area: dict[str, int] = {}
+        for device in self.manager._private_ble_devices():
+            for room_name, count in calibration_counts(
+                self.calibration, device["_entry_id"]
+            ).items():
+                area_id = self._area_id_by_name(room_name)
+                if area_id:
+                    calibration_by_area[area_id] = (
+                        calibration_by_area.get(area_id, 0) + count
+                    )
+        health = {
+            row["proxy_id"]: row
+            for row in self.proxy_health_payload()["proxies"]
+        }
+        return {
+            "config": self.locating,
+            "effective_selected_area_ids": list(config["selected_area_ids"]),
+            "selection_source": selection_source,
+            "areas": [
+                {
+                    **info,
+                    "selected": area_id in selected,
+                    "calibration_windows": calibration_by_area.get(area_id, 0),
+                }
+                for area_id, info in sorted(
+                    areas.items(), key=lambda kv: kv[1]["name"].lower()
+                )
+            ],
+            "proxies": [
+                {
+                    "proxy_id": ref,
+                    "proxy": self._proxy_names[pid],
+                    "online": health.get(ref, {}).get("online", False),
+                    "heartbeat_age_s": health.get(ref, {}).get(
+                        "heartbeat_age_s"
+                    ),
+                    "location": proxy_location_for(self.locating, ref),
+                }
+                for ref, pid in sorted(
+                    self._known_proxy_refs().items(),
+                    key=lambda kv: self._proxy_names[kv[1]],
+                )
+            ],
+            "unknown_pairs": [
+                {"a": a, "b": b} for a, b in unknown_pairs(config)
+            ],
+            "adjacency_placeholder": bool(unknown_pairs(config)),
+            "has_house_map": self.house_map is not None,
+            "shadow": True,
+        }
+
+    async def async_save_locating_config(self, data: dict) -> dict:
+        config = validate_locating_config(
+            data,
+            known_area_ids=set(self._areas()),
+            known_proxy_ids=set(self._known_proxy_refs()),
+        )
+        config["updated_at"] = _now_iso()
+        self.locating = config
+        await self._async_save_locating()
+        if self.house_map is not None:
+            try:
+                merged = merge_config_into_map(
+                    self.house_map,
+                    config,
+                    areas=self._areas(),
+                    proxies={
+                        ref: {"name": self._proxy_names[pid]}
+                        for ref, pid in self._known_proxy_refs().items()
+                    },
+                )
+                self.house_map = merged
+                await self.map_store.async_save(merged)
+            except ValueError:
+                _LOGGER.warning(
+                    "Wizard config could not merge into stored house map"
+                )
+        self._hmm_signatures.clear()
+        return self.locating_payload()
+
+    async def async_set_adjacency(
+        self, a: str, b: str, *, adjacent: bool, edge_type: str = "unknown"
+    ) -> dict:
+        areas = self._areas()
+        for endpoint in (a, b):
+            if endpoint not in areas:
+                raise ValueError(f"unknown area id: {endpoint}")
+        config, _ = self._effective_config()
+        updated = set_adjacency_edge(
+            config, a, b, adjacent=adjacent, edge_type=edge_type
+        )
+        return await self.async_save_locating_config(updated)
+
+    def get_adjacency(self) -> dict:
+        config, selection_source = self._effective_config()
+        return {
+            "selected_area_ids": list(config["selected_area_ids"]),
+            "selection_source": selection_source,
+            "edges": [
+                {
+                    "a": edge["a"],
+                    "b": edge["b"],
+                    "type": edge["type"],
+                    "confirmed": edge["confirmed"],
+                    "adjacent": True if edge["confirmed"] else None,
+                }
+                for edge in config["adjacency"]
+            ],
+            "unknown_pairs": [
+                {"a": a, "b": b} for a, b in unknown_pairs(config)
+            ],
+            "adjacency_placeholder": bool(unknown_pairs(config)),
+        }
+
+    # -- house map import/export -------------------------------------------
+
+    def export_map(self) -> dict:
+        if self.house_map is not None:
+            document = self.house_map
+            source = "stored"
+        else:
+            config, _ = self._effective_config()
+            document = config_to_house_map(
+                config,
+                areas=self._areas(),
+                proxies={
+                    ref: {"name": self._proxy_names[pid]}
+                    for ref, pid in self._known_proxy_refs().items()
+                },
+                updated_at=_now_iso(),
+            )
+            source = "wizard"
+        return {
+            "map": document,
+            "map_json": json.dumps(document, indent=2, sort_keys=True),
+            "source": source,
+        }
+
+    async def async_import_map(self, text: str, *, dry_run: bool = True) -> dict:
+        if not isinstance(text, str) or len(text) > 5_000_000:
+            raise ValueError("map import must be JSON text under 5 MB")
+        try:
+            parsed = parse_house_map(text)
+        except HouseMapError as err:
+            raise ValueError(
+                "invalid house map: " + "; ".join(err.errors[:8])
+            ) from None
+        config, report = house_map_to_config(
+            parsed,
+            areas=self._areas(),
+            proxies={
+                ref: {"name": self._proxy_names[pid]}
+                for ref, pid in self._known_proxy_refs().items()
+            },
+        )
+        current = self.house_map
+        if current is None:
+            try:
+                current = self.export_map()["map"]
+            except ValueError:
+                current = None
+        diff = diff_house_maps(current, parsed)
+        result = {
+            "dry_run": dry_run,
+            "applied": False,
+            "diff": diff,
+            "report": report,
+            "config": config,
+            "warnings": list(parsed.warnings),
+        }
+        if dry_run:
+            return result
+        if not config["selected_area_ids"]:
+            raise ValueError(
+                "map rooms match no HA areas; set ha_area_id in the map"
+            )
+        self.house_map = parsed.to_dict()
+        await self.map_store.async_save(self.house_map)
+        config["updated_at"] = _now_iso()
+        self.locating = validate_locating_config(
+            config,
+            known_area_ids=set(self._areas()),
+            known_proxy_ids=set(self._known_proxy_refs()),
+        )
+        self.locating["updated_at"] = config["updated_at"]
+        await self._async_save_locating()
+        self._hmm_signatures.clear()
+        result["applied"] = True
+        result["config"] = self.locating
+        return result
+
+    # -- calibration capture ------------------------------------------------
 
     async def async_start_capture(
         self, device_index: int, room: str, spot: str, duration: int
     ) -> None:
-        if self._capture is not None:
-            raise ValueError("a calibration capture is already running")
         devices = self.manager._private_ble_devices()
         if device_index >= len(devices):
             raise ValueError("device_index out of range")
+        await self.async_start_capture_for(
+            devices[device_index]["_entry_id"], room, spot, duration,
+            device_index=device_index,
+        )
+
+    async def async_start_capture_for(
+        self,
+        device_key: str,
+        room: str,
+        spot: str,
+        duration: int,
+        device_index: int | None = None,
+    ) -> None:
+        if self._capture is not None:
+            raise ValueError("a calibration capture is already running")
+        known = {d["device_key"] for d in self.tracked_devices()}
+        if device_key not in known:
+            raise ValueError("tracked device not found")
+        # Room may arrive as an area_id (service) or a name (panel);
+        # sessions store the area name, the classifier's room key.
+        areas = self._areas()
+        room_label = (areas.get(room) or {}).get("name") or room
         now_mono = time.monotonic()
         self._capture = {
-            "device_key": devices[device_index]["_entry_id"],
+            "device_key": device_key,
             "device_index": device_index,
-            "room": room,
+            "room": room_label,
             "spot": spot,
             "duration": duration,
             "started_mono": now_mono,
-            "started_at": datetime.now(timezone.utc).isoformat(),
+            "started_at": _now_iso(),
             "next_sample_mono": now_mono,
             "windows": [],
         }
@@ -305,6 +1375,52 @@ class RoomTracker:
 
     def cancel_capture(self) -> None:
         self._capture = None
+
+    async def async_stop_capture(self, *, finish: bool = False) -> bool:
+        """Stop capture: discard partial, or finish-save if asked.
+
+        Finishing early requires at least 3 windows; it is never
+        implicit, so a stray stop cannot save a half dwell as truth.
+        """
+        capture = self._capture
+        if capture is None:
+            return False
+        self._capture = None
+        if not finish:
+            return False
+        if len(capture["windows"]) < 3:
+            raise ValueError(
+                "capture has fewer than 3 windows; not saved"
+            )
+        await self._async_save_capture(capture)
+        return True
+
+    async def _async_save_capture(self, capture: dict) -> None:
+        # All-absent windows are kept: they are detection-rate
+        # denominator data, not failed samples.
+        windows = capture["windows"]
+        if not windows:
+            self.last_capture_error = "Capture recorded no windows."
+            return
+        session = new_session(
+            capture["device_key"],
+            capture["room"],
+            capture["spot"],
+            windows,
+            capture["started_at"],
+        )
+        self.calibration["sessions"].append(session)
+        self.calibration = validate_store(self.calibration)
+        await self._async_save_calibration()
+        self._refit(capture["device_key"])
+        heard = sum(1 for w in windows if w["distances"])
+        _LOGGER.info(
+            "Calibration session saved: %s / %s, %d windows (%d heard)",
+            capture["room"],
+            capture["spot"],
+            len(windows),
+            heard,
+        )
 
     async def _async_capture_tick(self, now_mono: float) -> None:
         capture = self._capture
@@ -321,36 +1437,10 @@ class RoomTracker:
                     },
                 }
             )
-            capture["next_sample_mono"] = (
-                now_mono + CALIBRATION_SAMPLE_SECONDS
-            )
+            capture["next_sample_mono"] = now_mono + CALIBRATION_SAMPLE_SECONDS
         if now_mono - capture["started_mono"] >= capture["duration"]:
             self._capture = None
-            windows = [w for w in capture["windows"] if w["distances"]]
-            if not windows:
-                self.last_capture_error = (
-                    "Capture recorded no proxy distances. Check the "
-                    "device is home and Bermuda sees it, then retry."
-                )
-                _LOGGER.warning("Calibration capture had no distances")
-                return
-            session = new_session(
-                capture["device_key"],
-                capture["room"],
-                capture["spot"],
-                windows,
-                capture["started_at"],
-            )
-            self.calibration["sessions"].append(session)
-            self.calibration = validate_store(self.calibration)
-            await self._async_save_calibration()
-            self._refit(capture["device_key"])
-            _LOGGER.info(
-                "Calibration session saved: %s / %s, %d windows",
-                capture["room"],
-                capture["spot"],
-                len(windows),
-            )
+            await self._async_save_capture(capture)
 
     async def async_delete_session(self, session_id: str) -> None:
         before = len(self.calibration["sessions"])
@@ -375,9 +1465,7 @@ class RoomTracker:
     def calibration_payload(self) -> dict:
         devices = self.manager._private_ble_devices()
         device_keys = [d["_entry_id"] for d in devices]
-        areas = sorted(
-            area.name for area in ar.async_get(self.hass).areas.values()
-        )
+        areas = self._areas()
         capture = self._capture
         active = None
         if capture is not None:
@@ -393,7 +1481,18 @@ class RoomTracker:
                 "windows_collected": len(capture["windows"]),
             }
         return {
-            "rooms": areas,
+            "rooms": sorted(info["name"] for info in areas.values()),
+            "areas": [
+                {
+                    "area_id": area_id,
+                    "name": info["name"],
+                    "floor_id": info["floor_id"],
+                    "floor_name": info["floor_name"],
+                }
+                for area_id, info in sorted(
+                    areas.items(), key=lambda kv: kv[1]["name"].lower()
+                )
+            ],
             "devices": [
                 {
                     "index": index,
@@ -403,6 +1502,12 @@ class RoomTracker:
                     "calibration_counts": calibration_counts(
                         self.calibration, device["_entry_id"]
                     ),
+                    "calibration_spot_counts": calibration_spot_counts(
+                        self.calibration, device["_entry_id"]
+                    ),
+                    "calibration_status": self._shadow.get(
+                        device["_entry_id"], {}
+                    ).get("calibration_status"),
                 }
                 for index, device in enumerate(devices)
             ],

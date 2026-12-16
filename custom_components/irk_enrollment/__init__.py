@@ -20,10 +20,9 @@ import asyncio
 import logging
 import time
 
-import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
-from homeassistant.core import Event, HomeAssistant, ServiceCall, callback
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
@@ -49,9 +48,8 @@ from .const import (
     DEFAULT_TIMEOUT_MINUTES,
     DOMAIN,
     EVENT_CAPTURED,
+    PLATFORMS,
     PRIVATE_BLE_DOMAIN,
-    SERVICE_START_CEREMONY,
-    SERVICE_STOP_CEREMONY,
     STATION_WAIT_POLL_SECONDS,
     STATION_WAIT_TIMEOUT_SECONDS,
     STORAGE_KEY,
@@ -75,7 +73,10 @@ from .room_tracking import (
     proxy_id_from_unique_id,
     proxy_name_from_entity_id,
 )
+from .services import async_setup_services
 from .websocket import async_register_websocket
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -589,6 +590,16 @@ class EnrollmentManager:
         return "private_ble_validation_failed"
 
 
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register services even before/without a loaded entry.
+
+    Handlers raise a validation error until an entry is set up, so
+    automations stay editable while the entry is disabled.
+    """
+    await async_setup_services(hass)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     manager = EnrollmentManager(hass, entry)
     await manager.async_load()
@@ -607,10 +618,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
 
-    _register_services(hass)
+    await async_setup_services(hass)
     async_register_websocket(hass)
     await async_register_panel(hass)
     await manager.room_tracker.async_start()
+    # Shadow sensor/event platforms. With no tracked devices they
+    # add nothing and wait for enrollment (device listener).
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
 
 
@@ -619,6 +633,9 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    unload_ok = await hass.config_entries.async_unload_platforms(
+        entry, PLATFORMS
+    )
     manager = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if manager is not None:
         manager.room_tracker.async_stop()
@@ -626,41 +643,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             manager._watchdog_cancel()
         manager._cancel_station_wait()
     if not hass.data.get(DOMAIN):
-        hass.services.async_remove(DOMAIN, SERVICE_START_CEREMONY)
-        hass.services.async_remove(DOMAIN, SERVICE_STOP_CEREMONY)
+        # Services stay registered (async_setup owns them); handlers
+        # report not-set-up until an entry loads again.
         async_remove_panel(hass)
-    return True
+    return unload_ok
 
 
-def _manager(hass: HomeAssistant) -> EnrollmentManager:
-    managers = hass.data.get(DOMAIN, {})
-    if not managers:
-        raise ValueError("IRK Enrollment is not set up")
-    return next(iter(managers.values()))
-
-
-def _register_services(hass: HomeAssistant) -> None:
-    if hass.services.has_service(DOMAIN, SERVICE_START_CEREMONY):
-        return
-
-    async def _start(call: ServiceCall) -> None:
-        person, device, profile = validate_start_request(dict(call.data))
-        await _manager(hass).async_start_ceremony(person, device, profile)
-
-    async def _stop(call: ServiceCall) -> None:
-        await _manager(hass).async_stop_ceremony()
-
-    hass.services.async_register(
-        DOMAIN,
-        SERVICE_START_CEREMONY,
-        _start,
-        schema=vol.Schema(
-            {
-                vol.Required("person_label"): cv.string,
-                vol.Required("device_label"): cv.string,
-                vol.Required("profile"): vol.In(["Heart Sensor", "Keyboard"]),
-                vol.Required("consent_confirmed"): cv.boolean,
-            }
-        ),
-    )
-    hass.services.async_register(DOMAIN, SERVICE_STOP_CEREMONY, _stop)

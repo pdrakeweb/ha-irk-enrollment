@@ -198,24 +198,70 @@ def session_summaries(store: dict, device_keys: list[str]) -> list[dict]:
     return out
 
 
-def fit_classifier(store: dict, device_key: str) -> RoomClassifier:
-    """Refit a classifier for one device from stored raw windows."""
+def fit_classifier(
+    store: dict,
+    device_key: str,
+    known_proxies: list[str] | set[str] | None = None,
+) -> RoomClassifier:
+    """Refit a classifier for one device from stored raw windows.
+
+    All-absent windows (no proxy heard the device) are kept: they
+    are the denominator that makes detection rates honest, and an
+    all-absent fingerprint is real evidence for the kNN fallback.
+    The proxy universe is every known proxy (``known_proxies``, e.g.
+    all Bermuda scanners seen for tracked devices) union every proxy
+    heard in calibration, so a proxy never heard during calibration
+    still contributes "heard now" evidence instead of vanishing
+    from the model. Windows are grouped by spot for the spot-mixture
+    observation model.
+    """
     by_room: dict[str, list[Observation]] = {}
+    by_spot: dict[str, dict[str, list[Observation]]] = {}
     fingerprints: list[tuple[str, Observation]] = []
-    proxies: set[str] = set()
+    proxies: set[str] = set(known_proxies or ())
     for session in sessions_for(store, device_key):
+        room = session["room"]
+        spot = session.get("spot") or "spot"
         for window in session["windows"]:
             obs = observation_from_distances(window["distances"])
-            if not obs:
-                continue
             proxies.update(obs)
-            by_room.setdefault(session["room"], []).append(obs)
-            fingerprints.append((session["room"], obs))
+            by_room.setdefault(room, []).append(obs)
+            by_spot.setdefault(room, {}).setdefault(spot, []).append(obs)
+            fingerprints.append((room, obs))
     models: list[RoomModel] = [
-        fit_room(room, windows, sorted(proxies))
+        fit_room(
+            room,
+            windows,
+            sorted(proxies),
+            spot_windows=by_spot.get(room),
+        )
         for room, windows in sorted(by_room.items())
     ]
     return RoomClassifier(models=models, fingerprints=fingerprints)
+
+
+def calibration_spot_counts(
+    store: dict, device_key: str
+) -> dict[str, dict[str, int]]:
+    """Windows per room per spot, for panel coverage bars."""
+    counts: dict[str, dict[str, int]] = {}
+    for session in sessions_for(store, device_key):
+        room_counts = counts.setdefault(session["room"], {})
+        spot = session.get("spot") or "spot"
+        room_counts[spot] = room_counts.get(spot, 0) + len(
+            session["windows"]
+        )
+    return counts
+
+
+def newest_session_at(store: dict, device_key: str) -> str | None:
+    """ISO timestamp of the newest calibration session, if any."""
+    stamps = [
+        s.get("finished_at") or s.get("started_at") or ""
+        for s in sessions_for(store, device_key)
+    ]
+    stamps = [s for s in stamps if s]
+    return max(stamps) if stamps else None
 
 
 def calibration_counts(store: dict, device_key: str) -> dict[str, int]:

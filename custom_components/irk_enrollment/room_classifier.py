@@ -1,30 +1,53 @@
-"""Room-level BLE location classifier (phase 2: debounced distances).
+"""Room-level BLE observation model: spot-mixture Bayes over log-distance.
 
 Pure Python, no Home Assistant imports, so it is unit-testable outside HA.
-Per Pete's Dec 15, 2026 direction this complements Bermuda: the input is
-Bermuda's per-proxy distances after the debounce layer
+Input is Bermuda's per-proxy distances after the debounce layer
 (``distance_debounce.py``), transformed to log10(feet). Log-distance is
 the natural feature: Bermuda distance is exponential in RSSI, so equal
-RSSI steps are equal log-distance steps, and a Gaussian over
-log-distance matches the multipath noise shape far better than a
-Gaussian over raw feet.
+RSSI steps are equal log-distance steps.
 
-Primary model: naive-Bayes Gaussian classifier over per-proxy
-log-distance. Each room, per proxy, is a Gaussian (mean, sigma) fitted
-from calibration samples, plus a detection rate P(proxy hears device |
-room). A missing proxy in an observation contributes
-log(1 - detection_rate) instead of being ignored, so "attic hears it
-close, basement does not hear it at all" is evidence, and a proxy that
-is offline for everyone can be excluded by the caller via
-``active_proxies``.
+This module is the *observation* layer of the single stack
+(``docs/research-classification-sparse-transitions.md`` section 4):
+spot-mixture Bayes here, graph HMM belief + event layer in
+``room_hmm.py``. There is deliberately no posterior smoothing and no
+hysteresis here any more -- the HMM is the temporal filter and
+hysteresis lives only in its confirmed-room event layer. Stacking
+smoothing + HMM + hysteresis was triple lag.
 
-Fallback model: weighted kNN over raw calibration fingerprints, used
-while any room has too few samples to fit a stable Gaussian.
+Observation model, per room r, calibration spot s, proxy p:
 
-Temporal layer: exponential smoothing of the posterior plus hysteresis
-(a challenger room must beat the incumbent by a margin for a dwell
-period before the reported room switches), so the room does not flap
-when Pete sits on a boundary like the living-room couch.
+- Spot mixture: a room is a mixture over its calibration spots
+  (couch, far corner, occupied spot), weighted by window count. A
+  couch spot and a far-corner spot no longer average into one wide
+  Gaussian centred where nobody sits.
+- Three-valued proxies: heard(value), absent-but-online, and
+  unknown/offline. The caller passes ``active_proxies`` = proxies
+  known online (heartbeat-gated in ``room_tracking``); a proxy not
+  in that set contributes a factor of 1 (excluded), a proxy in the
+  set but not heard contributes ``log(1 - q)``. Absence is evidence
+  only when the proxy is known to be listening.
+- Detection rate q is Beta-smoothed, ``(heard + 1) / (windows + 2)``,
+  so 18/18 heard gives q=0.95 (not 1.0) and 0/18 gives q=0.05.
+  All-absent calibration windows count in the denominator (the
+  caller must keep them; see ``calibration.fit_classifier``).
+- Heard values: Gaussian in log-distance with a heavy-tail outlier
+  mixture, plus a common-mode offset ``b ~ N(0, sigma_b^2)`` shared
+  across proxies (pocket vs hand shifts every distance at once).
+  Integrating b out gives covariance ``diag(sigma_p^2) +
+  sigma_b^2 * 11^T``, computed in O(P) via the matrix determinant
+  lemma / Sherman-Morrison. With one proxy heard the effective
+  sigma widens; with two or more, distance *ratios* dominate and
+  absolute level is discounted, which is the robust sparse feature.
+- ``bayes_log_likelihoods`` returns raw per-room log-likelihoods
+  (no prior, no temperature) for the HMM, which applies its own
+  transition prior and likelihood tempering. ``bayes_posteriors``
+  is the instant, temperature-softened posterior for display and
+  for the kNN-fallback comparison; temperature applies to the
+  likelihood only, never to the prior.
+
+Fallback model: weighted kNN over raw calibration fingerprints,
+used while any room has too few windows to fit a stable Gaussian.
+Its posteriors convert to pseudo-log-likelihoods for the HMM.
 """
 
 from __future__ import annotations
@@ -35,6 +58,8 @@ from dataclasses import dataclass, field
 # Observations are {proxy_id: log10(distance_ft)}. Proxies not in the
 # dict were not heard (or were stale) in the observation window.
 Observation = dict[str, float]
+
+OUTSIDE = "outside_or_unseen"
 
 
 def distance_feature(distance_ft: float) -> float:
@@ -50,15 +75,24 @@ def observation_from_distances(distances: dict[str, float]) -> Observation:
 class ProxyStats:
     mean: float
     sigma: float
-    detection_rate: float  # 0..1, fraction of calibration windows heard
+    detection_rate: float  # Beta-smoothed P(proxy hears device | spot)
+
+
+@dataclass
+class SpotModel:
+    spot: str
+    proxies: dict[str, ProxyStats]
+    samples: int
+    weight: float = 1.0  # mixture weight within the room
 
 
 @dataclass
 class RoomModel:
     room: str
-    proxies: dict[str, ProxyStats]
+    proxies: dict[str, ProxyStats]  # pooled over spots (display/fallback)
     samples: int
     prior: float = 1.0
+    spots: list[SpotModel] = field(default_factory=list)
 
 
 @dataclass
@@ -67,6 +101,8 @@ class Classification:
     confidence: float  # posterior of the winning room, 0..1
     posteriors: dict[str, float]
     model_used: str  # "bayes" | "knn" | "none"
+    runner_up: str | None = None
+    runner_up_confidence: float = 0.0
 
 
 MIN_SIGMA = 0.08  # log10-ft floor (~20% distance spread, indoor multipath)
@@ -75,12 +111,41 @@ MAX_SIGMA = 0.60
 # infinitely strong: clamp the miss probability.
 MISS_FLOOR = 0.02
 MISS_CEIL = 0.98
-# Naive Bayes treats proxies as independent; they are not (one wall
-# attenuates several paths at once), so raw posteriors saturate at
-# 1.0. Temperature < 1 softens log-scores before the softmax so the
-# reported confidence stays meaningful. Tune against calibration
-# hold-out data in phase 2.
+# Instant-posterior temperature (display only; the HMM tempers raw
+# log-likelihoods itself). Naive Bayes treats proxies as independent;
+# they are not, so raw posteriors saturate at 1.0.
 POSTERIOR_TEMPERATURE = 0.5
+# Common-mode offset sigma (dex): pocket/hand/TX shift shared by all
+# proxies at once.
+COMMON_MODE_SIGMA = 0.15
+# Heavy-tail outlier mixture weight for heard values.
+OUTLIER_WEIGHT = 0.03
+# Uniform outlier density over log10[1, 150] ft.
+_LOG_UNIFORM = -math.log(distance_feature(150.0) - distance_feature(1.0))
+# Per-proxy absent log-likelihood floor: one sick proxy cannot veto
+# a room with more than ~3 nats in a single tick.
+ABSENT_LOG_FLOOR = -3.0
+
+
+def _fit_proxies(
+    windows: list[Observation], all_proxies: list[str]
+) -> dict[str, ProxyStats]:
+    proxies: dict[str, ProxyStats] = {}
+    n = len(windows)
+    for proxy in all_proxies:
+        heard = [w[proxy] for w in windows if proxy in w]
+        # Beta(1,1) smoothing: encodes how much data backs the rate.
+        rate = (len(heard) + 1.0) / (n + 2.0) if n else 0.5
+        if heard:
+            mean = sum(heard) / len(heard)
+            var = sum((v - mean) ** 2 for v in heard) / len(heard)
+            sigma = min(max(math.sqrt(var), MIN_SIGMA), MAX_SIGMA)
+        else:
+            # Never heard here: mean is meaningless, keep a very-far
+            # placeholder; the miss term does the work.
+            mean, sigma = distance_feature(150.0), MAX_SIGMA
+        proxies[proxy] = ProxyStats(mean=mean, sigma=sigma, detection_rate=rate)
+    return proxies
 
 
 def fit_room(
@@ -88,28 +153,36 @@ def fit_room(
     windows: list[Observation],
     all_proxies: list[str],
     prior: float = 1.0,
+    spot_windows: dict[str, list[Observation]] | None = None,
 ) -> RoomModel:
     """Fit per-proxy Gaussian + detection rate from calibration windows.
 
-    Each window is one observation snapshot (e.g. median RSSI per proxy
-    over a few seconds) taken while the device was known to be in
-    ``room``.
+    ``windows`` must include all-absent windows (empty observations):
+    they are the denominator that makes detection rates honest.
+    ``spot_windows`` optionally groups the same windows by spot label
+    for the spot mixture; spots with no windows are skipped.
     """
-    proxies: dict[str, ProxyStats] = {}
-    n = max(len(windows), 1)
-    for proxy in all_proxies:
-        heard = [w[proxy] for w in windows if proxy in w]
-        rate = len(heard) / n
-        if heard:
-            mean = sum(heard) / len(heard)
-            var = sum((v - mean) ** 2 for v in heard) / len(heard)
-            sigma = min(max(math.sqrt(var), MIN_SIGMA), MAX_SIGMA)
-        else:
-            # Never heard in this room: mean is meaningless, keep a
-            # very-far placeholder; the miss term does the work.
-            mean, sigma = distance_feature(150.0), MAX_SIGMA
-        proxies[proxy] = ProxyStats(mean=mean, sigma=sigma, detection_rate=rate)
-    return RoomModel(room=room, proxies=proxies, samples=len(windows), prior=prior)
+    spots: list[SpotModel] = []
+    if spot_windows:
+        total = sum(len(w) for w in spot_windows.values()) or 1
+        for spot, windows_for_spot in sorted(spot_windows.items()):
+            if not windows_for_spot:
+                continue
+            spots.append(
+                SpotModel(
+                    spot=spot,
+                    proxies=_fit_proxies(windows_for_spot, all_proxies),
+                    samples=len(windows_for_spot),
+                    weight=len(windows_for_spot) / total,
+                )
+            )
+    return RoomModel(
+        room=room,
+        proxies=_fit_proxies(windows, all_proxies),
+        samples=len(windows),
+        prior=prior,
+        spots=spots,
+    )
 
 
 def _log_gaussian(x: float, mean: float, sigma: float) -> float:
@@ -117,36 +190,152 @@ def _log_gaussian(x: float, mean: float, sigma: float) -> float:
     return -0.5 * z * z - math.log(sigma) - 0.5 * math.log(2 * math.pi)
 
 
+def _heard_log_likelihood(
+    heard: list[tuple[float, ProxyStats]],
+) -> float:
+    """Log P(heard values | spot), common-mode offset integrated out.
+
+    ``heard`` is [(observed log-distance, stats)]. Gaussian core with
+    covariance diag(sigma^2) + sigma_b^2 11^T, mixed with a uniform
+    outlier component so one wild proxy cannot veto the room.
+    Detection-rate terms are added by the caller.
+    """
+    if not heard:
+        return 0.0
+    residuals = [x - stats.mean for x, stats in heard]
+    variances = [stats.sigma**2 for _, stats in heard]
+    sb2 = COMMON_MODE_SIGMA**2
+    # Sherman-Morrison: (D + sb2 11^T)^-1 = D^-1 - sb2 D^-1 11^T D^-1
+    # / (1 + sb2 * sum(1/var)). Determinant lemma for logdet.
+    inv = [1.0 / v for v in variances]
+    denom = 1.0 + sb2 * sum(inv)
+    quad = sum(r * r * i for r, i in zip(residuals, inv))
+    cross = sum(r * i for r, i in zip(residuals, inv))
+    quad -= sb2 * cross * cross / denom
+    logdet = sum(math.log(v) for v in variances) + math.log(denom)
+    gaussian = -0.5 * (
+        quad + logdet + len(heard) * math.log(2 * math.pi)
+    )
+    outlier = len(heard) * _LOG_UNIFORM
+    top = max(gaussian, outlier)
+    return top + math.log(
+        (1.0 - OUTLIER_WEIGHT) * math.exp(gaussian - top)
+        + OUTLIER_WEIGHT * math.exp(outlier - top)
+    )
+
+
+def _spot_log_likelihood(
+    proxies: dict[str, ProxyStats],
+    obs: Observation,
+    active_proxies: set[str] | None,
+) -> float:
+    heard: list[tuple[float, ProxyStats]] = []
+    score = 0.0
+    for proxy, stats in proxies.items():
+        if active_proxies is not None and proxy not in active_proxies:
+            continue  # unknown/offline: factor 1, no evidence either way
+        if proxy in obs:
+            score += math.log(max(stats.detection_rate, MISS_FLOOR))
+            heard.append((obs[proxy], stats))
+        else:
+            miss = min(max(1.0 - stats.detection_rate, MISS_FLOOR), MISS_CEIL)
+            score += max(math.log(miss), ABSENT_LOG_FLOOR)
+    # Proxies heard now but absent from the model (never in the
+    # calibration universe): weak uniform evidence, same for every
+    # room, so they cannot swing the ranking by omission.
+    for proxy in obs:
+        if proxy not in proxies and (
+            active_proxies is None or proxy in active_proxies
+        ):
+            score += math.log(0.5) + _LOG_UNIFORM
+    score += _heard_log_likelihood(heard)
+    return score
+
+
+def bayes_log_likelihoods(
+    models: list[RoomModel],
+    obs: Observation,
+    active_proxies: set[str] | None = None,
+) -> dict[str, float]:
+    """Raw per-room log-likelihood of one observation (HMM input).
+
+    No prior, no temperature: the HMM supplies both. Spot mixture via
+    log-sum-exp over spots weighted by calibration window count.
+    """
+    out: dict[str, float] = {}
+    for model in models:
+        if model.spots:
+            terms = [
+                math.log(max(spot.weight, 1e-9))
+                + _spot_log_likelihood(spot.proxies, obs, active_proxies)
+                for spot in model.spots
+            ]
+            top = max(terms)
+            out[model.room] = top + math.log(
+                sum(math.exp(t - top) for t in terms)
+            )
+        else:
+            out[model.room] = _spot_log_likelihood(
+                model.proxies, obs, active_proxies
+            )
+    return out
+
+
+def broad_log_likelihood(
+    obs: Observation,
+    active_proxies: set[str] | None = None,
+    *,
+    heard_rate: float = 0.5,
+) -> float:
+    """Log-likelihood for a room with no calibration model.
+
+    Broad/uninformative: each online proxy is heard with probability
+    ``heard_rate`` at a uniform log-distance. Comparable in scale to
+    calibrated likelihoods, so an uncalibrated selected room neither
+    wins by omission nor is vetoed.
+    """
+    proxies = set(obs) | (active_proxies or set())
+    score = 0.0
+    for proxy in proxies:
+        if active_proxies is not None and proxy not in active_proxies:
+            continue
+        if proxy in obs:
+            score += math.log(heard_rate) + _LOG_UNIFORM
+        else:
+            score += math.log(1.0 - heard_rate)
+    return score
+
+
+def outside_log_likelihood(
+    obs: Observation,
+    active_proxies: set[str] | None = None,
+    *,
+    heard_rate: float = 0.02,
+) -> float:
+    """Log-likelihood of outside_or_unseen: proxies rarely hear it."""
+    return broad_log_likelihood(obs, active_proxies, heard_rate=heard_rate)
+
+
 def bayes_posteriors(
     models: list[RoomModel],
     obs: Observation,
     active_proxies: set[str] | None = None,
 ) -> dict[str, float]:
-    """Posterior per room for one observation window.
+    """Instant posterior per room (display; HMM does temporal work).
 
-    ``active_proxies`` restricts scoring to proxies known to be online;
-    a proxy that dropped out (tablet backgrounded, S10 rebooting) must
-    not count as "not heard" evidence against every room.
+    ``active_proxies`` restricts scoring to proxies known online; a
+    proxy that dropped out (tablet backgrounded, S10 rebooting) must
+    not count as "not heard" evidence against every room. Temperature
+    softens the likelihood only, not the prior.
     """
     if not models:
         return {}
-    log_scores: dict[str, float] = {}
-    for model in models:
-        score = math.log(max(model.prior, 1e-9))
-        for proxy, stats in model.proxies.items():
-            if active_proxies is not None and proxy not in active_proxies:
-                continue
-            if proxy in obs:
-                # Heard: detection term + distance likelihood. Clamp the
-                # detection term so a proxy never heard in calibration
-                # for this room is strong evidence, not a veto.
-                score += math.log(max(stats.detection_rate, MISS_FLOOR))
-                score += _log_gaussian(obs[proxy], stats.mean, stats.sigma)
-            else:
-                miss = min(max(1.0 - stats.detection_rate, MISS_FLOOR), MISS_CEIL)
-                score += math.log(miss)
-        log_scores[model.room] = score
-    scaled = {r: s * POSTERIOR_TEMPERATURE for r, s in log_scores.items()}
+    loglik = bayes_log_likelihoods(models, obs, active_proxies)
+    scaled = {
+        model.room: math.log(max(model.prior, 1e-9))
+        + POSTERIOR_TEMPERATURE * loglik[model.room]
+        for model in models
+    }
     top = max(scaled.values())
     weights = {r: math.exp(s - top) for r, s in scaled.items()}
     total = sum(weights.values())
@@ -164,7 +353,8 @@ def knn_posteriors(
     Distance is RMS log-distance difference over the union of proxies;
     a proxy heard in one vector but not the other costs
     ``missing_penalty`` (0.5 log10-ft is about a 3x distance ratio).
-    Weight is 1 / (1 + distance).
+    All-absent fingerprints are kept: an empty observation matching
+    an empty fingerprint is real evidence. Weight is 1 / (1 + dist).
     """
     if not fingerprints:
         return {}
@@ -172,6 +362,7 @@ def knn_posteriors(
     for room, fp in fingerprints:
         proxies = set(fp) | set(obs)
         if not proxies:
+            scored.append((0.0, room))
             continue
         sq = 0.0
         for proxy in proxies:
@@ -190,83 +381,84 @@ def knn_posteriors(
 
 @dataclass
 class RoomClassifier:
-    """Stateful classifier: model selection + smoothing + hysteresis."""
+    """Observation model selection: spot Bayes, kNN while sparse.
+
+    Stateless across ticks by design (single-stack): ``update``
+    returns the instant posterior; temporal belief, credible sets
+    and confirmed-room events belong to ``room_hmm.RoomHMM`` fed by
+    ``log_likelihoods``. Legacy smoothing/hysteresis fields are kept
+    for constructor compatibility and ignored.
+    """
 
     models: list[RoomModel] = field(default_factory=list)
     fingerprints: list[tuple[str, Observation]] = field(default_factory=list)
     # Rooms below this many calibration windows use kNN instead of Bayes.
     min_bayes_samples: int = 8
-    # Posterior smoothing: new = alpha*instant + (1-alpha)*previous.
-    smoothing_alpha: float = 0.35
-    # Challenger must exceed incumbent posterior by this margin...
-    switch_margin: float = 0.15
-    # ...for this many consecutive windows before the room switches.
-    switch_dwell_windows: int = 3
+    smoothing_alpha: float = 0.35  # legacy, ignored (HMM tempers)
+    switch_margin: float = 0.15  # legacy, ignored (HMM event layer)
+    switch_dwell_windows: int = 3  # legacy, ignored
 
-    _smoothed: dict[str, float] = field(default_factory=dict)
     _current_room: str | None = None
-    _challenger: str | None = None
-    _challenger_windows: int = 0
 
     @property
     def current_room(self) -> str | None:
         return self._current_room
 
-    def _instant_posteriors(
-        self, obs: Observation, active_proxies: set[str] | None
-    ) -> tuple[dict[str, float], str]:
+    @property
+    def rooms(self) -> list[str]:
+        return [model.room for model in self.models]
+
+    def model_used(self) -> str:
         if self.models and all(
             m.samples >= self.min_bayes_samples for m in self.models
         ):
-            return bayes_posteriors(self.models, obs, active_proxies), "bayes"
+            return "bayes"
         if self.fingerprints:
-            return knn_posteriors(self.fingerprints, obs), "knn"
+            return "knn"
         if self.models:
-            return bayes_posteriors(self.models, obs, active_proxies), "bayes"
-        return {}, "none"
+            return "bayes"
+        return "none"
+
+    def log_likelihoods(
+        self, obs: Observation, active_proxies: set[str] | None = None
+    ) -> tuple[dict[str, float], str]:
+        """Per-room log-likelihoods for the HMM + which model made them.
+
+        kNN posteriors convert as log(posterior) pseudo-likelihoods;
+        the HMM's tempering keeps their scale honest.
+        """
+        used = self.model_used()
+        if used == "bayes":
+            return bayes_log_likelihoods(self.models, obs, active_proxies), used
+        if used == "knn":
+            posteriors = knn_posteriors(self.fingerprints, obs)
+            return (
+                {r: math.log(max(p, 1e-6)) for r, p in posteriors.items()},
+                used,
+            )
+        return {}, used
 
     def update(
         self, obs: Observation, active_proxies: set[str] | None = None
     ) -> Classification:
-        instant, model_used = self._instant_posteriors(obs, active_proxies)
-        if not instant:
+        """Instant classification (no smoothing, no hysteresis)."""
+        used = self.model_used()
+        if used == "bayes":
+            posteriors = bayes_posteriors(self.models, obs, active_proxies)
+        elif used == "knn":
+            posteriors = knn_posteriors(self.fingerprints, obs)
+        else:
+            posteriors = {}
+        if not posteriors:
+            self._current_room = None
             return Classification(None, 0.0, {}, "none")
-
-        if not self._smoothed:
-            self._smoothed = dict(instant)
-        else:
-            rooms = set(self._smoothed) | set(instant)
-            self._smoothed = {
-                r: self.smoothing_alpha * instant.get(r, 0.0)
-                + (1 - self.smoothing_alpha) * self._smoothed.get(r, 0.0)
-                for r in rooms
-            }
-            total = sum(self._smoothed.values())
-            if total > 0:
-                self._smoothed = {r: v / total for r, v in self._smoothed.items()}
-
-        best = max(self._smoothed, key=lambda r: self._smoothed[r])
-
-        if self._current_room is None:
-            self._current_room = best
-        elif best != self._current_room:
-            incumbent = self._smoothed.get(self._current_room, 0.0)
-            if self._smoothed[best] >= incumbent + self.switch_margin:
-                if self._challenger == best:
-                    self._challenger_windows += 1
-                else:
-                    self._challenger, self._challenger_windows = best, 1
-                if self._challenger_windows >= self.switch_dwell_windows:
-                    self._current_room = best
-                    self._challenger, self._challenger_windows = None, 0
-            else:
-                self._challenger, self._challenger_windows = None, 0
-        else:
-            self._challenger, self._challenger_windows = None, 0
-
+        ranked = sorted(posteriors.items(), key=lambda kv: -kv[1])
+        self._current_room = ranked[0][0]
         return Classification(
-            room=self._current_room,
-            confidence=self._smoothed.get(self._current_room, 0.0),
-            posteriors=dict(self._smoothed),
-            model_used=model_used,
+            room=ranked[0][0],
+            confidence=ranked[0][1],
+            posteriors=dict(posteriors),
+            model_used=used,
+            runner_up=ranked[1][0] if len(ranked) > 1 else None,
+            runner_up_confidence=ranked[1][1] if len(ranked) > 1 else 0.0,
         )

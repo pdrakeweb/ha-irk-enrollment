@@ -29,6 +29,17 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._tab = "locations";
     this._seenOutcomeKey = null;
     this._profileTouched = false;
+    // Setup Wizard draft. Polls never touch this: unsaved edits must
+    // survive the 3 s refresh, and re-rendering would drop focus.
+    this._setup = {
+      loaded: false, loading: false, error: null, source: null,
+      step: 1, areas: [], selected: [], adjacency: [], proxies: [],
+      version: null, updatedAt: null, dirty: false, message: null,
+      selectionSource: null, effectiveSelected: [], unknownPairs: [],
+      adjacencyPlaceholder: false, hasHouseMap: false, shadow: true,
+      importMapJson: null, importResult: null,
+    };
+    this._setupRenderedStep = 0;
   }
 
   set hass(hass) {
@@ -118,6 +129,9 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._locations = locations.locations || [];
       if (calibration) this._calibration = calibration;
       this._error = null;
+      if (!this._setup.loaded && !this._setup.loading) {
+        this._loadLocatingConfig();
+      }
     } catch (err) {
       this._error = (err && err.message) || "Could not load status";
     }
@@ -338,12 +352,59 @@ class IrkEnrollmentPanel extends HTMLElement {
           border-color: var(--divider-color); }
         .tabs button:focus-visible { outline: 2px solid var(--primary-color);
           outline-offset: -2px; }
+        h3 { font-size: 14px; margin: 14px 0 6px; }
+        .badge { display: inline-block; padding: 1px 8px; border-radius: 999px;
+          border: 1px solid var(--divider-color); font-size: 11px;
+          color: var(--secondary-text-color); vertical-align: middle; }
+        .chip { display: inline-block; padding: 1px 8px; margin: 0 4px 4px 0;
+          border-radius: 999px; background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color); font-size: 12px; }
+        .bar { height: 8px; border-radius: 4px; min-width: 90px;
+          background: var(--secondary-background-color);
+          border: 1px solid var(--divider-color); overflow: hidden; }
+        .bar > div { height: 100%; background: var(--primary-color); }
+        .dot { display: inline-block; width: 9px; height: 9px;
+          border-radius: 50%; margin-right: 5px; vertical-align: middle;
+          background: var(--secondary-text-color); }
+        .dot.online { background: var(--success-color, #43a047); }
+        .dot.offline { background: var(--error-color, #db4437); }
+        .grid { display: grid; grid-template-columns: repeat(auto-fit,
+          minmax(150px, 1fr)); gap: 8px; margin: 8px 0; }
+        .tile { border: 1px solid var(--divider-color); border-radius: 8px;
+          padding: 8px; }
+        .tile .num { font-size: 20px; font-weight: 600; }
+        .tile .lbl { font-size: 12px; color: var(--secondary-text-color); }
+        details { font-size: 13px; color: var(--secondary-text-color);
+          margin: 6px 0; }
+        summary { cursor: pointer; }
+        .checklist { list-style: none; padding: 0; margin: 6px 0;
+          font-size: 13px; }
+        .checklist li { padding: 3px 0; }
+        .area-list { max-height: 320px; overflow: auto;
+          border: 1px solid var(--divider-color); border-radius: 8px;
+          padding: 6px 10px; }
+        .area-list label { display: flex; gap: 8px; align-items: center;
+          margin: 4px 0; color: var(--primary-text-color); font-size: 13px; }
+        .rowflex { display: flex; gap: 8px; flex-wrap: wrap;
+          align-items: end; }
+        .rowflex > div { flex: 1 1 130px; }
+        input[type="number"], input[type="search"] { width: 100%;
+          box-sizing: border-box; padding: 8px;
+          border: 1px solid var(--divider-color); border-radius: 8px;
+          background: var(--card-background-color);
+          color: var(--primary-text-color); }
+        .warn { color: var(--error-color, #db4437); }
+        [hidden] { display: none !important; }
       </style>
       <div class="card">
         <h1>IRK Enrollment</h1>
         <div class="tabs" role="tablist" aria-label="IRK Enrollment">
           <button role="tab" id="tab-btn-locations" data-tab="locations"
             aria-controls="tab-locations" aria-selected="true">Device Locations</button>
+          <button role="tab" id="tab-btn-calibration" data-tab="calibration"
+            aria-controls="tab-calibration" aria-selected="false" tabindex="-1">Calibration</button>
+          <button role="tab" id="tab-btn-setup" data-tab="setup"
+            aria-controls="tab-setup" aria-selected="false" tabindex="-1">Setup Wizard</button>
           <button role="tab" id="tab-btn-enrollments" data-tab="enrollments"
             aria-controls="tab-enrollments" aria-selected="false" tabindex="-1">Enrollments / History</button>
           <button role="tab" id="tab-btn-wizard" data-tab="wizard"
@@ -361,15 +422,26 @@ class IrkEnrollmentPanel extends HTMLElement {
       </div>
       <div class="card" role="tabpanel" id="tab-locations"
         aria-labelledby="tab-btn-locations">
-        <h2>Device Locations</h2>
-        <p class="hint" id="verification-help-locations"></p>
+        <h2>Device Locations <span class="badge" id="shadow-badge">Shadow mode</span></h2>
+        <div id="first-run"></div>
+        <details><summary>Classifier vs Bermuda</summary>
+          <p>Classifier room is shown beside Bermuda area for comparison
+          only. Bermuda stays authoritative; no automations use the
+          classifier.</p>
+          <p id="verification-help-locations"></p>
+        </details>
         <div id="locations"><p class="hint">Loading locations.</p></div>
-        <h2 style="margin-top:20px">Room calibration (shadow mode)</h2>
-        <p class="hint">Classifier room is shown beside Bermuda area for
-          comparison only. Bermuda stays authoritative; no automations
-          use the classifier. Calibrate 3 spots per room, 60 seconds
-          each: room center, far corner, and the spot actually occupied
-          (couch arm, desk chair, counter). Repeat the couch spot last.</p>
+      </div>
+      <div class="card" role="tabpanel" id="tab-calibration"
+        aria-labelledby="tab-btn-calibration" hidden>
+        <h2>Room calibration (shadow mode)</h2>
+        <details><summary>Capture protocol</summary>
+          <p>Calibrate 3 spots per room, 60 seconds each: room center,
+          far corner, and the spot actually occupied (couch arm, desk
+          chair, counter). Repeat the couch spot last. Wait 10 seconds
+          after arriving before starting. Bermuda stays authoritative.</p>
+        </details>
+        <div id="cal-summary"></div>
         <label for="cal-device">Device</label>
         <select id="cal-device"></select>
         <label for="cal-room">Room (ground truth)</label>
@@ -393,7 +465,25 @@ class IrkEnrollmentPanel extends HTMLElement {
           <input id="cal-import" type="file" accept="application/json" hidden>
         </div>
         <p class="hint" id="cal-status">No capture running.</p>
+        <h3>Sessions</h3>
         <div id="cal-sessions"></div>
+        <h3>Windows per room</h3>
+        <div id="cal-counts"></div>
+        <h3>Walk-test checklist</h3>
+        <div id="walk-checklist"></div>
+        <h3>Proxy health / debounce</h3>
+        <div id="proxy-diagnostics"></div>
+      </div>
+      <div class="card" role="tabpanel" id="tab-setup"
+        aria-labelledby="tab-btn-setup" hidden>
+        <h2>Setup Wizard <span class="badge" id="setup-dirty" hidden>Unsaved changes</span></h2>
+        <div class="steps" id="setup-steps">
+          <span data-setup-step="1">1 Locating areas</span>
+          <span data-setup-step="2">2 Room connections</span>
+          <span data-setup-step="3">3 Proxy locations</span>
+          <span data-setup-step="4">4 Review and save</span>
+        </div>
+        <div id="setup-body"><p class="hint">Loading locating config.</p></div>
       </div>
       <div class="card" role="tabpanel" id="tab-wizard"
         aria-labelledby="tab-btn-wizard" hidden>
@@ -475,7 +565,16 @@ class IrkEnrollmentPanel extends HTMLElement {
       </div>`;
     const tabButtons = [...root.querySelectorAll(".tabs button")];
     const selectTab = (tab, focus) => {
+      if (
+        this._tab === "setup" && tab !== "setup" && this._setup.dirty &&
+        !window.confirm("Unsaved setup changes. Leave Setup Wizard?")
+      ) {
+        return;
+      }
       this._tab = tab;
+      if (tab === "setup" && !this._setup.loaded && !this._setup.loading) {
+        this._loadLocatingConfig();
+      }
       this._update();
       if (focus) {
         const btn = root.getElementById(`tab-btn-${tab}`);
@@ -553,6 +652,19 @@ class IrkEnrollmentPanel extends HTMLElement {
         });
       }
     });
+    root.getElementById("setup-body").addEventListener("click", (event) =>
+      this._setupClick(event)
+    );
+    root.getElementById("setup-body").addEventListener("change", (event) =>
+      this._setupChange(event)
+    );
+    root.getElementById("setup-body").addEventListener("input", (event) =>
+      this._setupInput(event)
+    );
+    root.getElementById("first-run").addEventListener("click", (event) => {
+      const tab = event.target.dataset && event.target.dataset.gotoTab;
+      if (tab) selectTab(tab, false);
+    });
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
       this._tab = "locations";
@@ -562,71 +674,858 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._update();
   }
 
+  // ---- shared display helpers -------------------------------------
+  _pct(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return null;
+    const frac = n > 1 ? n / 100 : n;
+    return Math.round(Math.min(1, Math.max(0, frac)) * 1000) / 10;
+  }
+
+  _bar(pct, label) {
+    if (pct == null) return "-";
+    return `<div class="bar" role="img" aria-label="${this._esc(label)} ${pct}%">` +
+      `<div data-confidence-pct="${pct}" style="width:${pct}%"></div></div>`;
+  }
+
+  _shadowOf(loc) {
+    const shadow = (loc && loc.shadow) || {};
+    return { ...loc, ...shadow };
+  }
+
+  _proxyHealthRows(source) {
+    if (!source) return [];
+    const rows = Array.isArray(source)
+      ? source
+      : Object.entries(source).map(([name, v]) =>
+          typeof v === "object" && v ? { proxy: name, ...v } : { proxy: name, online: v }
+        );
+    return rows.map((r) => ({
+      name: r.proxy_name || r.proxy || r.name || r.proxy_id || "Proxy",
+      online:
+        r.online != null ? Boolean(r.online)
+        : r.status ? ["online", "heard", "ok"].includes(String(r.status).toLowerCase())
+        : null,
+      age: r.heartbeat_age_s != null ? r.heartbeat_age_s
+        : r.last_heard_age_s != null ? r.last_heard_age_s : r.age_s,
+      accepted: r.accepted, rejected: r.rejected,
+    }));
+  }
+
+  _healthDots(rows) {
+    if (!rows.length) return "-";
+    return rows.map((r) => {
+      const cls = r.online === true ? "online" : r.online === false ? "offline" : "";
+      const state = r.online === true ? "online" : r.online === false ? "offline" : "unknown";
+      const age = r.age == null ? "" : `, ${Math.round(r.age)}s`;
+      return `<span class="chip" title="${this._esc(state + age)}">` +
+        `<span class="dot ${cls}"></span>${this._esc(r.name)}</span>`;
+    }).join("");
+  }
+
+  _areaName(areaId) {
+    const area = this._setup.areas.find((a) => a.area_id === areaId);
+    return area ? area.name : areaId;
+  }
+
+  _firstRunHtml() {
+    const cal = this._calibration || {};
+    const windows = (cal.devices || []).reduce(
+      (sum, d) => sum + Object.values(d.calibration_counts || {})
+        .reduce((a, b) => a + (Number(b) || 0), 0), 0);
+    const hasConfig = this._setup.selected.length > 0;
+    const hasCalibration = (cal.sessions || []).length > 0 || windows > 0;
+    if (!this._setup.loaded || hasConfig || hasCalibration) return "";
+    const item = (done, label, tab, button) =>
+      `<li>${done ? "[x]" : "[ ]"} ${this._esc(label)} ` +
+      (tab ? `<button class="secondary" data-goto-tab="${tab}">${button}</button>` : "") +
+      `</li>`;
+    return `<h3>First-run checklist</h3><ul class="checklist">` +
+      item(this._locations.length > 0, "Enroll a device", "wizard", "New Enrollment") +
+      item(false, "Select locating areas", "setup", "Setup Wizard") +
+      item(false, "Confirm room connections", "setup", "Setup Wizard") +
+      item(false, "Set proxy locations", "setup", "Setup Wizard") +
+      item(false, "Calibrate 3 spots per room", "calibration", "Calibration") +
+      `</ul>`;
+  }
+
   _locationsHtml() {
     if (!this._locations.length) {
       return '<p class="hint">No IRK devices yet. Enroll a device in ' +
         "the New Enrollment tab and its room location will appear here.</p>";
     }
-    const groups = new Map();
-    for (const loc of this._locations) {
-      const key = loc.area || "Awaiting Bermuda";
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(loc);
+    return this._locations.map((raw) => {
+      const loc = this._shadowOf(raw);
+      const who = [loc.person_label, loc.device_label].filter(Boolean).join(" / ");
+      const pct = this._pct(loc.classifier_confidence);
+      const status = loc.status || loc.classifier_status ||
+        (loc.classifier_room ? (pct != null && pct >= 50 ? "known" : "between")
+          : "unknown");
+      const bermuda = loc.area || loc.bermuda_area || "Awaiting Bermuda";
+      const agrees = loc.classifier_agrees;
+      const credible = (loc.credible_set || []).map((entry) => {
+        const room = typeof entry === "string" ? entry : entry.room || entry.area;
+        const prob = typeof entry === "object" && entry
+          ? this._pct(entry.probability != null ? entry.probability : entry.prob)
+          : this._pct((loc.credible_set_probs || {})[room]);
+        return `<span class="chip">${this._esc(room)}${prob == null ? "" : ` ${prob}%`}</span>`;
+      }).join("");
+      const belief = loc.belief && typeof loc.belief === "object"
+        ? Object.entries(loc.belief)
+            .map(([room, p]) => [room, this._pct(p)])
+            .filter(([, p]) => p != null)
+            .sort((a, b) => b[1] - a[1]).slice(0, 5)
+        : [];
+      const debounced = loc.debounced_distances || [];
+      const health = this._proxyHealthRows(loc.proxy_health);
+      const updated = loc.last_updated
+        ? new Date(loc.last_updated).toLocaleTimeString() : "-";
+      return `<h3>${this._esc(who)} <span class="badge">Shadow</span>
+        <span class="badge">${this._esc(status)}</span></h3>
+      <div class="grid">
+        <div class="tile"><div class="lbl">Classifier (shadow)</div>
+          <div class="num">${this._esc(loc.classifier_room || "unknown")}</div>
+          ${this._bar(pct, "Confidence")}
+          <div class="lbl">Confidence ${pct == null ? "-" : pct + "%"}` +
+          `${loc.classifier_runner_up ? `, next ${this._esc(loc.classifier_runner_up)}` : ""}` +
+          `${loc.classifier_model ? `, ${this._esc(loc.classifier_model)}` : ""}</div></div>
+        <div class="tile"><div class="lbl">Bermuda area</div>
+          <div class="num">${this._esc(bermuda)}</div>
+          <div class="lbl">${agrees === true ? "Agrees" : agrees === false ? "Differs" : "No comparison"}` +
+          `${loc.floor ? `, ${this._esc(loc.floor)}` : ""}</div></div>
+        <div class="tile"><div class="lbl">Confirmed room</div>
+          <div class="num">${this._esc(loc.confirmed_room || "-")}</div>
+          <div class="lbl">Tracker ${this._esc(loc.tracker_state || "-")}, updated ${this._esc(updated)}</div></div>
+        <div class="tile"><div class="lbl">Calibration windows</div>
+          <div class="num">${loc.calibration_windows || 0}</div>
+          <div class="lbl">${this._esc(this._verificationLabel(loc.verification, loc.verification_evidence))}</div></div>
+      </div>
+      ${credible ? `<div><span class="hint">Credible set</span> ${credible}</div>` : ""}
+      ${belief.length ? `<table><tr><th>Belief</th><th></th><th>%</th></tr>${
+        belief.map(([room, p]) =>
+          `<tr><td>${this._esc(room)}</td><td>${this._bar(p, room)}</td><td>${p}%</td></tr>`
+        ).join("")}</table>` : ""}
+      <table><tr><th>Debounced per-proxy</th><th>Distance</th></tr>${
+        debounced.length
+          ? debounced.map((d) =>
+              `<tr><td>${this._esc(d.proxy || d.proxy_name || "-")}</td>` +
+              `<td>${d.distance_ft == null ? "-" : `${Number(d.distance_ft).toFixed(1)} ft`}</td></tr>`
+            ).join("")
+          : '<tr><td colspan="2">No proxy distances</td></tr>'
+      }</table>
+      <div style="margin-top:6px"><span class="hint">Proxy health</span> ${
+        health.length ? this._healthDots(health)
+          : this._healthDots(debounced.map((d) => ({
+              name: d.proxy || d.proxy_name, online: true, age: null })))
+      }</div>`;
+    }).join("");
+  }
+
+  // ---- calibration tab extras --------------------------------------
+  _calCountsHtml() {
+    const cal = this._calibration || {};
+    const totals = {};
+    for (const d of cal.devices || []) {
+      for (const [room, n] of Object.entries(d.calibration_counts || {})) {
+        totals[room] = (totals[room] || 0) + (Number(n) || 0);
+      }
     }
-    let html = "";
-    for (const [area, locs] of groups) {
-      const rows = locs
-        .map((loc) => {
-          const who = [loc.person_label, loc.device_label]
-            .filter(Boolean)
-            .join(" / ");
-          const dist =
-            loc.distance == null
-              ? "-"
-              : `${loc.distance} ${loc.distance_unit || ""}`.trim();
-          const updated = loc.last_updated
-            ? new Date(loc.last_updated).toLocaleTimeString()
-            : "-";
-          const classifier = loc.classifier_room
-            ? `${loc.classifier_room} ${Math.round(
-                (loc.classifier_confidence || 0) * 100
-              )}%${loc.classifier_agrees === false ? " (differs)" : ""}` +
-              (loc.classifier_runner_up
-                ? `, next ${loc.classifier_runner_up}`
-                : "")
-            : loc.calibration_windows
-              ? "no signal"
-              : "not calibrated";
-          const debounced = (loc.debounced_distances || [])
-            .map((d) => `${d.proxy} ${d.distance_ft} ft`)
-            .join(", ");
-          return `<tr><td>${this._esc(who)}</td>
-            <td>${this._esc(loc.floor || "-")}</td>
-            <td>${this._esc(dist)}</td>
-            <td>${this._esc(loc.nearest_scanner || "-")}</td>
-            <td>${this._esc(classifier)}</td>
-            <td>${this._esc(debounced || "-")}</td>
-            <td>${this._esc(loc.tracker_state || "-")}</td>
-            <td>${this._esc(this._verificationLabel(loc.verification, loc.verification_evidence))}</td>
-            <td>${this._esc(updated)}</td></tr>`;
-        })
-        .join("");
-      html += `<h3>${this._esc(area)}</h3>
-        <table><tr><th>Device</th><th>Floor</th><th>Distance</th>
-        <th>Nearest scanner</th><th>Classifier (shadow)</th>
-        <th>Debounced per-proxy</th><th>Tracker</th><th>Verification</th>
-        <th>Updated</th></tr>${rows}</table>`;
+    const sessionCounts = {};
+    for (const s of cal.sessions || []) {
+      sessionCounts[s.room] = (sessionCounts[s.room] || 0) + 1;
     }
-    return html;
+    const rooms = [...new Set([...Object.keys(totals), ...Object.keys(sessionCounts),
+      ...this._setup.selected.map((id) => this._areaName(id))])].sort();
+    if (!rooms.length) return '<p class="hint">No calibration counts yet.</p>';
+    return `<table><tr><th>Room</th><th>Windows</th><th>vs 8</th><th>Sessions</th></tr>${
+      rooms.map((room) => {
+        const n = totals[room] || 0;
+        const width = Math.min(100, Math.round((n / 8) * 1000) / 10);
+        return `<tr><td>${this._esc(room)}</td><td>${n}</td>` +
+          `<td><div class="bar"><div data-windows-pct="${width}" style="width:${width}%"></div></div></td>` +
+          `<td>${sessionCounts[room] || 0}</td></tr>`;
+      }).join("")}</table>`;
+  }
+
+  _walkChecklistHtml() {
+    const cal = this._calibration || {};
+    const confirmed = this._setup.adjacency.filter((e) => e.confirmed).length;
+    const assigned = this._setup.proxies.filter((p) => p.room_ids.length).length;
+    const item = (done, label) => `<li>${done ? "[x]" : "[ ]"} ${this._esc(label)}</li>`;
+    return `<ul class="checklist">` +
+      item(this._setup.selected.length > 0,
+        `Locating areas selected (${this._setup.selected.length})`) +
+      item(confirmed > 0, `Room connections confirmed (${confirmed})`) +
+      item(this._setup.proxies.length > 0 && assigned === this._setup.proxies.length,
+        `Proxy locations set (${assigned}/${this._setup.proxies.length})`) +
+      item((cal.sessions || []).length > 0,
+        `Calibration sessions (${(cal.sessions || []).length})`) +
+      item(false, "Walk test: labeled route, 60-90s dwell per room") +
+      item(false, "Outside dwell at each entry door (120s)") +
+      item(false, "Stationary flap test (60 min, occupied spot)") +
+      `</ul><details><summary>Walk-test protocol</summary>` +
+      `<p>Ground truth is the operator room log, never the classifier ` +
+      `or Bermuda. Pass 1 phone in pocket, doors as-found; pass 2 on a ` +
+      `different day, phone in hand, doored rooms in the opposite door ` +
+      `state, route reversed.</p></details>`;
+  }
+
+  _proxyDiagnosticsHtml() {
+    const heard = {};
+    for (const raw of this._locations) {
+      const loc = this._shadowOf(raw);
+      for (const d of loc.debounced_distances || []) {
+        const name = d.proxy || d.proxy_name || "Proxy";
+        heard[name] = heard[name] || { devices: 0, min: null };
+        heard[name].devices += 1;
+        if (d.distance_ft != null) {
+          heard[name].min = heard[name].min == null
+            ? d.distance_ft : Math.min(heard[name].min, d.distance_ft);
+        }
+      }
+    }
+    const health = [];
+    for (const raw of this._locations) {
+      health.push(...this._proxyHealthRows(this._shadowOf(raw).proxy_health));
+    }
+    const configured = this._setup.proxies;
+    const names = [...new Set([...Object.keys(heard),
+      ...health.map((h) => h.name),
+      ...configured.map((p) => p.proxy_name)])].sort();
+    if (!names.length) return '<p class="hint">No proxies heard yet.</p>';
+    return `<table><tr><th>Proxy</th><th>State</th><th>Heartbeat age</th>` +
+      `<th>Devices heard</th><th>Nearest</th><th>Accepted / rejected</th></tr>${
+      names.map((name) => {
+        const h = health.find((x) => x.name === name);
+        const cfg = configured.find((p) => p.proxy_name === name);
+        const online = h ? h.online : cfg ? cfg.online
+          : heard[name] ? true : null;
+        const age = h && h.age != null ? h.age : cfg ? cfg.heartbeat_age_s : null;
+        const cls = online === true ? "online" : online === false ? "offline" : "";
+        const state = online === true ? "online" : online === false ? "offline" : "unknown";
+        return `<tr><td><span class="dot ${cls}"></span>${this._esc(name)}</td>` +
+          `<td class="${online === false ? "warn" : ""}">${state}</td>` +
+          `<td>${age == null ? "-" : `${Math.round(age)}s`}</td>` +
+          `<td>${heard[name] ? heard[name].devices : 0}</td>` +
+          `<td>${heard[name] && heard[name].min != null ? `${Number(heard[name].min).toFixed(1)} ft` : "-"}</td>` +
+          `<td>${h && h.accepted != null ? `${h.accepted} / ${h.rejected == null ? "-" : h.rejected}` : "-"}</td></tr>`;
+      }).join("")}</table>`;
+  }
+
+  // ---- Setup Wizard -------------------------------------------------
+  // Backend contract (irk_enrollment/locating and locating_save):
+  // {config: {version, selected_area_ids, adjacency: [{a,b,type,
+  // confirmed}], proxy_locations: [{proxy_id, mode: room|intersection,
+  // room_ids, x, y, z}], updated_at}, effective_selected_area_ids,
+  // selection_source, areas: [{area_id, name, floor_id, floor_name,
+  // floor_level, selected, calibration_windows}], proxies:
+  // [{proxy_id, proxy, online, heartbeat_age_s, location|null}],
+  // unknown_pairs, adjacency_placeholder, has_house_map, shadow}.
+  // Areas/proxies are siblings of config, not inside it. Defensive
+  // fallbacks keep older/flatter shapes readable.
+  _normalizeConfig(result) {
+    const root = result || {};
+    const cfg = root.config || root;
+    const areas = (root.areas || cfg.areas || []).map((a) => ({
+      area_id: a.area_id || a.id,
+      name: a.name || a.area_id || a.id,
+      floor_id: a.floor_id || a.floor || null,
+      floor_name: a.floor_name || null,
+      floor_level: a.floor_level == null ? null : a.floor_level,
+      selected: Boolean(a.selected),
+      calibration_windows: Number(a.calibration_windows) || 0,
+    })).filter((a) => a.area_id);
+    const adjacency = (cfg.adjacency || []).map((e) => ({
+      a: e.a || e.area_a || e.from || (e.rooms || [])[0] || "",
+      b: e.b || e.area_b || e.to || (e.rooms || [])[1] || "",
+      type: e.type === "stairs" ? "stair" : e.type || "door",
+      confirmed: Boolean(e.confirmed),
+    }));
+    // Live proxies (name/online/heartbeat) joined with the saved
+    // placement (config.proxy_locations, mirrored as proxies[].location).
+    const savedById = new Map(
+      (cfg.proxy_locations || []).map((loc) => [loc.proxy_id, loc]));
+    const liveRows = root.proxies || cfg.proxies || [];
+    const seenProxyIds = new Set();
+    const toProxy = (row, saved) => {
+      const loc = saved || row.location || row;
+      return {
+        proxy_id: row.proxy_id || row.id || loc.proxy_id,
+        proxy_name: row.proxy || row.proxy_name || row.name ||
+          row.proxy_id || row.id || "Proxy",
+        mode: ["intersection", "between", "boundary", "two"].includes(loc.mode)
+          ? "intersection" : "room",
+        room_ids: [...(loc.room_ids || loc.rooms || [])],
+        x: loc.x == null ? "" : loc.x, y: loc.y == null ? "" : loc.y,
+        z: loc.z == null ? "" : loc.z,
+        online: row.online == null ? null : Boolean(row.online),
+        heartbeat_age_s: row.heartbeat_age_s == null
+          ? null : row.heartbeat_age_s,
+      };
+    };
+    const proxies = [];
+    for (const row of liveRows) {
+      const id = row.proxy_id || row.id;
+      if (!id || seenProxyIds.has(id)) continue;
+      seenProxyIds.add(id);
+      proxies.push(toProxy(row, savedById.get(id)));
+    }
+    // Saved placements for proxies not currently discovered stay
+    // editable instead of being silently dropped on the next save.
+    for (const loc of cfg.proxy_locations || []) {
+      if (loc.proxy_id && !seenProxyIds.has(loc.proxy_id)) {
+        seenProxyIds.add(loc.proxy_id);
+        proxies.push(toProxy({ proxy_id: loc.proxy_id }, loc));
+      }
+    }
+    // Draft selection starts from what is in effect: with no wizard
+    // save yet, config.selected_area_ids is empty and the backend
+    // reports defaults via effective_selected_area_ids / areas[].selected.
+    const effective = Array.isArray(root.effective_selected_area_ids)
+      ? [...root.effective_selected_area_ids]
+      : areas.some((a) => a.selected)
+        ? areas.filter((a) => a.selected).map((a) => a.area_id)
+        : [...(cfg.selected_area_ids || cfg.selected || [])];
+    return {
+      areas, adjacency, proxies,
+      selected: [...effective],
+      effectiveSelected: effective,
+      selectionSource: root.selection_source || null,
+      unknownPairs: root.unknown_pairs || [],
+      adjacencyPlaceholder: Boolean(root.adjacency_placeholder),
+      hasHouseMap: Boolean(root.has_house_map),
+      shadow: root.shadow !== false,
+      version: cfg.version == null ? null : cfg.version,
+      updatedAt: cfg.updated_at || null,
+    };
+  }
+
+  _fallbackConfig() {
+    let areas = [];
+    const hassAreas = (this._hass && this._hass.areas) || null;
+    if (hassAreas && typeof hassAreas === "object") {
+      areas = Object.entries(hassAreas).map(([id, a]) => ({
+        area_id: (a && a.area_id) || id,
+        name: (a && a.name) || id,
+        floor_id: (a && a.floor_id) || null,
+      }));
+    }
+    if (!areas.length) {
+      areas = ((this._calibration || {}).rooms || []).map((name) => ({
+        area_id: name, name, floor_id: null }));
+    }
+    const proxyNames = new Set();
+    for (const raw of this._locations) {
+      for (const d of this._shadowOf(raw).debounced_distances || []) {
+        if (d.proxy || d.proxy_name) proxyNames.add(d.proxy || d.proxy_name);
+      }
+    }
+    return {
+      areas, selected: [], adjacency: [], version: null, updatedAt: null,
+      effectiveSelected: [], selectionSource: null, unknownPairs: [],
+      adjacencyPlaceholder: false, hasHouseMap: false, shadow: true,
+      proxies: [...proxyNames].sort().map((name) => ({
+        proxy_id: name, proxy_name: name, mode: "room", room_ids: [],
+        x: "", y: "", z: "", online: null, heartbeat_age_s: null })),
+    };
+  }
+
+  async _loadLocatingConfig() {
+    const setup = this._setup;
+    setup.loading = true;
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/locating",
+      });
+      Object.assign(setup, this._normalizeConfig(result));
+      setup.source = "backend";
+      setup.error = null;
+    } catch (err) {
+      Object.assign(setup, this._fallbackConfig());
+      setup.source = "fallback";
+      setup.error = "Locating config unavailable from backend: " +
+        ((err && err.message) || "unknown error") +
+        ". Areas/proxies below are read-only discoveries; saving needs the backend command.";
+    }
+    setup.loaded = true;
+    setup.loading = false;
+    setup.dirty = false;
+    this._setupRenderedStep = 0;
+    this._update();
+  }
+
+  _setupValidate(step) {
+    const s = this._setup;
+    const errors = [];
+    // Empty selection is allowed: saving it turns the room HMM off.
+    // _saveSetup warns and asks for confirmation; it is not an error.
+    if (step >= 2) {
+      const seen = new Set();
+      for (const e of s.adjacency) {
+        if (!e.a || !e.b) errors.push("Every connection needs two rooms.");
+        else if (e.a === e.b) errors.push(`Connection ${this._areaName(e.a)} to itself is not valid.`);
+        else if (s.selected.length &&
+          (!s.selected.includes(e.a) || !s.selected.includes(e.b))) {
+          errors.push(`Connection ${this._areaName(e.a)} - ${this._areaName(e.b)} uses an unselected area.`);
+        }
+        const key = [e.a, e.b].sort().join("|");
+        if (seen.has(key)) errors.push(`Duplicate connection ${this._areaName(e.a)} - ${this._areaName(e.b)}.`);
+        seen.add(key);
+        if (!["door", "open", "stair", "exterior"].includes(e.type)) {
+          errors.push(`Connection type "${e.type}" is not door, open, or stair.`);
+        }
+      }
+    }
+    if (step >= 3) {
+      for (const p of s.proxies) {
+        const need = p.mode === "intersection" ? 2 : 1;
+        const rooms = p.room_ids.filter(Boolean);
+        // No selected areas: placement is paused (HMM off), so an
+        // unplaced proxy does not block saving the empty selection.
+        if (s.selected.length && rooms.length !== need) {
+          errors.push(`${p.proxy_name}: pick ${need === 2 ? "two rooms (intersection)" : "one room"}.`);
+        }
+        if (new Set(rooms).size !== rooms.length) {
+          errors.push(`${p.proxy_name}: intersection rooms must differ.`);
+        }
+        for (const room of rooms) {
+          if (s.selected.length && !s.selected.includes(room)) {
+            errors.push(`${p.proxy_name}: ${this._areaName(room)} is not a selected area.`);
+          }
+        }
+        for (const axis of ["x", "y", "z"]) {
+          if (p[axis] !== "" && p[axis] != null && !Number.isFinite(Number(p[axis]))) {
+            errors.push(`${p.proxy_name}: ${axis} must be a number or empty.`);
+          }
+        }
+      }
+    }
+    return [...new Set(errors)];
+  }
+
+  _roomOptions(selectedId, includeBlank) {
+    const blank = includeBlank
+      ? `<option value=""${selectedId ? "" : " selected"}>Select room</option>` : "";
+    return blank + this._setup.selected.map((id) =>
+      `<option value="${this._esc(id)}"${id === selectedId ? " selected" : ""}>${this._esc(this._areaName(id))}</option>`
+    ).join("");
+  }
+
+  _setupHtml() {
+    const s = this._setup;
+    if (!s.loaded) return '<p class="hint">Loading locating config.</p>';
+    const errors = s.errors && s.errors.length
+      ? `<div class="error">${s.errors.map((e) => this._esc(e)).join("<br>")}</div>` : "";
+    const banner =
+      (s.error ? `<p class="hint">${this._esc(s.error)}</p>` : "") +
+      (s.message ? `<p class="hint">${this._esc(s.message)}</p>` : "") + errors;
+    const nav = (back, nextLabel) =>
+      `<div>${back ? '<button class="secondary" data-action="setup-back">Back</button>' : ""}` +
+      (nextLabel ? `<button class="primary" data-action="setup-next">${nextLabel}</button>` : "") +
+      `<button class="secondary" data-action="setup-discard">Discard changes</button></div>`;
+    if (s.step === 1) {
+      const rows = s.areas.map((a) =>
+        `<label data-search="${this._esc(a.name.toLowerCase())}">` +
+        `<input type="checkbox" data-area="${this._esc(a.area_id)}"` +
+        `${s.selected.includes(a.area_id) ? " checked" : ""}> ` +
+        `${this._esc(a.name)}${a.floor_name || a.floor_id ? ` <span class="hint">${this._esc(a.floor_name || a.floor_id)}</span>` : ""}` +
+        `${a.calibration_windows ? ` <span class="badge">${a.calibration_windows} cal windows</span>` : ""}</label>`
+      ).join("");
+      return banner +
+        `<h3>Step 1: Locating areas</h3>` +
+        `<details><summary>About this step</summary><p>All Home Assistant ` +
+        `areas are listed. Select the subset used for room locating; ` +
+        `unselected areas are never classified into.</p></details>` +
+        `<label for="setup-search">Search areas</label>` +
+        `<input id="setup-search" type="search" autocomplete="off" ` +
+        `value="${this._esc(s.search || "")}" placeholder="Search areas">` +
+        `<p class="hint"><span id="setup-selected-count">${s.selected.length}</span> of ${s.areas.length} selected` +
+        `${s.selectionSource === "default" ? " (backend defaults until first save)" : ""}</p>` +
+        (s.selected.length ? "" :
+          `<p class="warn">No locating areas selected. Saving this ` +
+          `turns the room HMM off; no room classification runs.</p>`) +
+        `<div class="area-list">${rows || '<p class="hint">No Home Assistant areas found.</p>'}</div>` +
+        nav(false, "Next: Room connections");
+    }
+    if (s.step === 2) {
+      const typeOptions = (current) =>
+        ["door", "open", "stair", ...( ["door", "open", "stair"].includes(current) ? [] : [current])]
+          .map((t) => `<option value="${this._esc(t)}"${t === current ? " selected" : ""}>${this._esc(t)}</option>`).join("");
+      const rows = s.adjacency.map((e, i) =>
+        `<tr><td><select data-edge="${i}" data-field="a">${this._roomOptions(e.a, true)}</select></td>` +
+        `<td><select data-edge="${i}" data-field="b">${this._roomOptions(e.b, true)}</select></td>` +
+        `<td><select data-edge="${i}" data-field="type">${typeOptions(e.type)}</select></td>` +
+        `<td><input type="checkbox" data-edge="${i}" data-field="confirmed"${e.confirmed ? " checked" : ""} aria-label="Confirmed"></td>` +
+        `<td><button class="secondary" data-action="edge-remove" data-index="${i}">Remove</button></td></tr>`
+      ).join("");
+      return banner +
+        `<h3>Step 2: Room connections</h3>` +
+        `<details><summary>About this step</summary><p>Add each walkable ` +
+        `connection once. A pair with no row stays unknown; unknown is ` +
+        `never treated as connected or as a wall. Only confirmed rows ` +
+        `are stored as fact.</p></details>` +
+        (s.unknownPairs && s.unknownPairs.length
+          ? `<p class="hint">${s.unknownPairs.length} selected pair(s) ` +
+            `still unknown (no confirmed connection).</p>` : "") +
+        `<table><tr><th>Room A</th><th>Room B</th><th>Type</th><th>Confirmed</th><th></th></tr>${
+          rows || '<tr><td colspan="5">No connections yet. All pairs unknown.</td></tr>'
+        }</table>` +
+        `<div><button class="secondary" data-action="edge-add">Add connection</button></div>` +
+        nav(true, "Next: Proxy locations");
+    }
+    if (s.step === 3) {
+      const rows = s.proxies.map((p, i) => {
+        const cls = p.online === true ? "online" : p.online === false ? "offline" : "";
+        return `<h3><span class="dot ${cls}"></span>${this._esc(p.proxy_name)}` +
+          `${p.heartbeat_age_s == null ? "" : ` <span class="hint">${Math.round(p.heartbeat_age_s)}s</span>`}</h3>` +
+          `<div class="rowflex">` +
+          `<div><label>Placement</label><select data-proxy="${i}" data-field="mode">` +
+          `<option value="room"${p.mode === "room" ? " selected" : ""}>In one room</option>` +
+          `<option value="intersection"${p.mode === "intersection" ? " selected" : ""}>Intersection of two rooms</option>` +
+          `</select></div>` +
+          `<div><label>${p.mode === "intersection" ? "Room 1" : "Room"}</label>` +
+          `<select data-proxy="${i}" data-field="room0">${this._roomOptions(p.room_ids[0] || "", true)}</select></div>` +
+          (p.mode === "intersection"
+            ? `<div><label>Room 2</label><select data-proxy="${i}" data-field="room1">${this._roomOptions(p.room_ids[1] || "", true)}</select></div>`
+            : "") +
+          ["x", "y", "z"].map((axis) =>
+            `<div><label>${axis} (optional)</label>` +
+            `<input type="number" step="any" data-proxy="${i}" data-field="${axis}" value="${this._esc(p[axis])}"></div>`
+          ).join("") + `</div>`;
+      }).join("");
+      return banner +
+        `<h3>Step 3: Proxy locations</h3>` +
+        `<details><summary>About this step</summary><p>Each proxy sits in ` +
+        `one room or at the intersection of two rooms. Coordinates are ` +
+        `optional and only for a measured position; leave empty when ` +
+        `unmeasured.</p></details>` +
+        (rows || '<p class="hint">No proxies discovered yet.</p>') +
+        nav(true, "Next: Review and save");
+    }
+    const confirmed = s.adjacency.filter((e) => e.confirmed).length;
+    const importResult = s.importResult;
+    const report = (importResult && importResult.report) || null;
+    const reportRows = report
+      ? Object.entries(report)
+          .filter(([, v]) => v == null || typeof v !== "object" ||
+            (Array.isArray(v) && v.length))
+          .map(([k, v]) => [k, Array.isArray(v) ? v.join(", ") : String(v)])
+      : [];
+    const diffRows = importResult && importResult.diff
+      ? (Array.isArray(importResult.diff)
+          ? importResult.diff.map((d) => [typeof d === "string" ? d : JSON.stringify(d), ""])
+          : Object.entries(importResult.diff).map(([k, v]) =>
+              [k, Array.isArray(v) ? `${v.length}` : String(v)]))
+      : [];
+    return banner +
+      `<h3>Step 4: Review and save</h3>` +
+      `<div class="grid">` +
+      `<div class="tile"><div class="num">${s.selected.length}</div><div class="lbl">Locating areas</div></div>` +
+      `<div class="tile"><div class="num">${confirmed}/${s.adjacency.length}</div><div class="lbl">Connections confirmed</div></div>` +
+      `<div class="tile"><div class="num">${s.proxies.length}</div><div class="lbl">Proxies</div></div>` +
+      `<div class="tile"><div class="num">${s.version == null ? "-" : this._esc(s.version)}</div><div class="lbl">Config version</div></div>` +
+      `</div>` +
+      (s.selected.length ? "" :
+        `<p class="warn">No locating areas selected: saving turns ` +
+        `the room HMM off.</p>`) +
+      (s.hasHouseMap
+        ? `<p class="hint">A stored house map exists; saving merges ` +
+          `these edits into it.</p>` : "") +
+      `<table><tr><th>Proxy</th><th>Placement</th><th>Rooms</th><th>x / y / z</th></tr>${
+        s.proxies.map((p) => `<tr><td>${this._esc(p.proxy_name)}</td>` +
+          `<td>${p.mode === "intersection" ? "Intersection of two rooms" : "In one room"}</td>` +
+          `<td>${p.room_ids.filter(Boolean).map((id) => this._esc(this._areaName(id))).join(", ") || "-"}</td>` +
+          `<td>${[p.x, p.y, p.z].map((v) => v === "" || v == null ? "-" : this._esc(v)).join(" / ")}</td></tr>`).join("")
+      }</table>` +
+      `<div><button class="secondary" data-action="setup-back">Back</button>` +
+      `<button class="primary" data-action="setup-save">Save locating config</button>` +
+      `<button class="secondary" data-action="map-export">Export map</button>` +
+      `<button class="secondary" data-action="map-import-btn">Import map (dry run)</button>` +
+      `<input id="setup-import-file" type="file" accept="application/json" hidden></div>` +
+      (importResult
+        ? `<h3>${importResult.applied ? "Import applied" : "Import dry run"}</h3>` +
+          (diffRows.length
+            ? `<table><tr><th>Diff</th><th>Count / value</th></tr>${diffRows.map(([k, v]) =>
+                `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table>`
+            : '<p class="hint">No differences reported.</p>') +
+          (reportRows.length
+            ? `<table><tr><th>Report</th><th></th></tr>${reportRows.map(([k, v]) =>
+                `<tr><td>${this._esc(k)}</td><td>${this._esc(v)}</td></tr>`).join("")}</table>` : "") +
+          ((importResult.warnings || []).length
+            ? `<p class="hint">Warnings: ${importResult.warnings.map((w) => this._esc(w)).join("; ")}</p>` : "") +
+          (importResult.config &&
+            !(importResult.config.selected_area_ids || []).length
+            ? `<p class="warn">Imported map matches no locating areas; ` +
+              `applying it would leave the room HMM off.</p>` : "") +
+          ((importResult.errors || []).length
+            ? `<p class="error">Errors: ${importResult.errors.map((w) => this._esc(w)).join("; ")}</p>`
+            : importResult.applied ? ""
+            : `<div><button class="primary" data-action="map-import-apply">Apply import</button></div>`)
+        : "");
+  }
+
+  _renderSetup() {
+    const body = this.shadowRoot.getElementById("setup-body");
+    if (!body) return;
+    body.innerHTML = this._setupHtml();
+    this._setupRenderedStep = this._setup.step;
+  }
+
+  _setupDirty() {
+    this._setup.dirty = true;
+    this._setup.message = null;
+    const badge = this.shadowRoot.getElementById("setup-dirty");
+    if (badge) badge.hidden = false;
+  }
+
+  _setupClick(event) {
+    const btn = event.target.closest ? event.target.closest("[data-action]") : null;
+    if (!btn) return;
+    const s = this._setup;
+    const action = btn.dataset.action;
+    if (action === "setup-next") {
+      s.errors = this._setupValidate(s.step);
+      if (!s.errors.length && s.step < 4) s.step += 1;
+      this._renderSetup();
+      this._update();
+    } else if (action === "setup-back") {
+      s.errors = [];
+      if (s.step > 1) s.step -= 1;
+      this._renderSetup();
+      this._update();
+    } else if (action === "edge-add") {
+      s.adjacency.push({ a: "", b: "", type: "door", confirmed: false });
+      this._setupDirty();
+      this._renderSetup();
+    } else if (action === "edge-remove") {
+      s.adjacency.splice(Number(btn.dataset.index), 1);
+      this._setupDirty();
+      this._renderSetup();
+    } else if (action === "setup-discard") {
+      if (!s.dirty || window.confirm("Discard unsaved setup changes?")) {
+        s.loaded = false;
+        this._loadLocatingConfig();
+      }
+    } else if (action === "setup-save") {
+      this._saveSetup();
+    } else if (action === "map-export") {
+      this._exportMap();
+    } else if (action === "map-import-btn") {
+      this.shadowRoot.getElementById("setup-import-file").click();
+    } else if (action === "map-import-apply") {
+      this._importMap(false);
+    }
+  }
+
+  _setupChange(event) {
+    const el = event.target;
+    const s = this._setup;
+    if (el.id === "setup-import-file") {
+      this._readImportFile(el.files && el.files[0]);
+      return;
+    }
+    if (el.dataset.area) {
+      const id = el.dataset.area;
+      s.selected = el.checked
+        ? [...new Set([...s.selected, id])]
+        : s.selected.filter((x) => x !== id);
+      this._setupDirty();
+      const count = this.shadowRoot.getElementById("setup-selected-count");
+      if (count) count.textContent = String(s.selected.length);
+      return;
+    }
+    if (el.dataset.edge != null) {
+      const edge = s.adjacency[Number(el.dataset.edge)];
+      if (!edge) return;
+      edge[el.dataset.field] = el.dataset.field === "confirmed"
+        ? el.checked : el.value;
+      this._setupDirty();
+      return;
+    }
+    if (el.dataset.proxy != null) {
+      const proxy = s.proxies[Number(el.dataset.proxy)];
+      if (!proxy) return;
+      const field = el.dataset.field;
+      if (field === "mode") {
+        proxy.mode = el.value;
+        proxy.room_ids = proxy.room_ids.slice(0, el.value === "intersection" ? 2 : 1);
+        this._setupDirty();
+        this._renderSetup();
+      } else if (field === "room0" || field === "room1") {
+        proxy.room_ids[field === "room0" ? 0 : 1] = el.value;
+        this._setupDirty();
+      }
+    }
+  }
+
+  _setupInput(event) {
+    const el = event.target;
+    const s = this._setup;
+    if (el.id === "setup-search") {
+      s.search = el.value;
+      const query = el.value.trim().toLowerCase();
+      this.shadowRoot.querySelectorAll("[data-search]").forEach((row) => {
+        row.style.display = !query || row.dataset.search.includes(query) ? "" : "none";
+      });
+      return;
+    }
+    if (el.dataset.proxy != null && ["x", "y", "z"].includes(el.dataset.field)) {
+      const proxy = s.proxies[Number(el.dataset.proxy)];
+      if (proxy) {
+        proxy[el.dataset.field] = el.value;
+        this._setupDirty();
+      }
+    }
+  }
+
+  _setupConfigPayload() {
+    const s = this._setup;
+    const num = (v) => (v === "" || v == null ? null : Number(v));
+    return {
+      selected_area_ids: [...s.selected],
+      adjacency: s.adjacency.map((e) => ({
+        a: e.a, b: e.b, type: e.type, confirmed: Boolean(e.confirmed) })),
+      // Backend mode is room|intersection; unknown fields are dropped
+      // server-side, so send exactly the stored shape. Unplaced
+      // proxies (empty selection / HMM off) are omitted, not sent
+      // with an invalid room count.
+      proxy_locations: s.proxies
+        .filter((p) => p.room_ids.filter(Boolean).length ===
+          (p.mode === "intersection" ? 2 : 1))
+        .map((p) => ({
+          proxy_id: p.proxy_id, mode: p.mode,
+          room_ids: p.room_ids.filter(Boolean),
+          x: num(p.x), y: num(p.y), z: num(p.z) })),
+      version: s.version == null ? 1 : s.version,
+      updated_at: s.updatedAt || null,
+    };
+  }
+
+  async _saveSetup() {
+    const s = this._setup;
+    s.errors = this._setupValidate(3);
+    if (s.errors.length) {
+      this._renderSetup();
+      return;
+    }
+    if (!s.selected.length && !window.confirm(
+      "No locating areas selected. Saving turns the room HMM off " +
+      "and no room classification will run. Save anyway?")) {
+      return;
+    }
+    this._busy = true;
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/locating_save",
+        config: this._setupConfigPayload(),
+      });
+      if (result && (result.config || result.selected_area_ids || result.areas)) {
+        Object.assign(s, this._normalizeConfig(result));
+      } else if (result && result.version != null) {
+        s.version = result.version;
+      }
+      s.dirty = false;
+      s.error = null;
+      s.source = "backend";
+      s.message = s.selected.length
+        ? "Locating config saved."
+        : "Locating config saved. Room HMM is off (no areas selected).";
+    } catch (err) {
+      s.errors = ["Save failed: " + ((err && err.message) || "unknown error")];
+    }
+    this._busy = false;
+    this._renderSetup();
+    this._update();
+  }
+
+  _downloadJson(filename, value) {
+    const blob = new Blob(
+      [typeof value === "string" ? value : JSON.stringify(value, null, 2)],
+      { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async _exportMap() {
+    const s = this._setup;
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/map_export",
+      });
+      this._downloadJson("irk-house-map.json",
+        (result && result.map_json) || (result && result.map) || result);
+      s.message = "Map exported" +
+        (result && result.source ? ` (source: ${result.source}).` : ".");
+      s.errors = [];
+    } catch (err) {
+      s.errors = ["Export failed: " + ((err && err.message) || "unknown error")];
+    }
+    this._renderSetup();
+  }
+
+  async _readImportFile(file) {
+    if (!file) return;
+    const s = this._setup;
+    try {
+      s.importMapJson = await file.text();
+      JSON.parse(s.importMapJson);
+    } catch (err) {
+      s.importMapJson = null;
+      s.errors = ["Import file is not valid JSON."];
+      s.importResult = null;
+      this._renderSetup();
+      return;
+    }
+    await this._importMap(true);
+  }
+
+  async _importMap(dryRun) {
+    const s = this._setup;
+    if (!s.importMapJson) return;
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/map_import",
+        map_json: s.importMapJson,
+        dry_run: dryRun,
+      });
+      s.importResult = {
+        dry_run: result ? result.dry_run : dryRun,
+        applied: Boolean(result && result.applied),
+        diff: (result && result.diff) || null,
+        report: (result && result.report) || null,
+        config: (result && result.config) || null,
+        warnings: (result && result.warnings) || [],
+        errors: (result && result.errors) || [],
+      };
+      s.errors = [];
+      if (!dryRun && s.importResult.applied) {
+        s.message = "Map imported.";
+        s.dirty = false;
+        s.loaded = false;
+        await this._loadLocatingConfig();
+        s.message = "Map imported.";
+        s.step = 4;
+      }
+    } catch (err) {
+      s.importResult = {
+        diff: null, warnings: [],
+        errors: [(err && err.message) || "Import failed"],
+      };
+    }
+    this._renderSetup();
+    this._update();
   }
 
   _updateCalibration(root) {
-    const cal = this._calibration;
+    const cal = this._calibration || {};
     const statusEl = root.getElementById("cal-status");
     if (!statusEl) return;
-    if (!cal) {
+    if (!this._calibration) {
       statusEl.textContent = "Calibration unavailable.";
-      return;
     }
     // Device/room options: refresh only on change and never while the
     // operator is interacting with those controls (focus rule).
@@ -678,6 +1577,26 @@ class IrkEnrollmentPanel extends HTMLElement {
           .join("")}</table>`
       : '<p class="hint">No calibration sessions yet.</p>';
     if (sessionsEl.innerHTML !== html) sessionsEl.innerHTML = html;
+    for (const [id, content] of [
+      ["cal-counts", this._calCountsHtml()],
+      ["walk-checklist", this._walkChecklistHtml()],
+      ["proxy-diagnostics", this._proxyDiagnosticsHtml()],
+    ]) {
+      const el = root.getElementById(id);
+      if (el && el.innerHTML !== content) el.innerHTML = content;
+    }
+    const summaryEl = root.getElementById("cal-summary");
+    if (summaryEl) {
+      const windows = (cal.devices || []).reduce(
+        (sum, d) => sum + Object.values(d.calibration_counts || {})
+          .reduce((a, b) => a + (Number(b) || 0), 0), 0);
+      const summary = `<div class="grid">` +
+        `<div class="tile"><div class="num">${sessions.length}</div><div class="lbl">Sessions</div></div>` +
+        `<div class="tile"><div class="num">${windows}</div><div class="lbl">Windows</div></div>` +
+        `<div class="tile"><div class="num">${(cal.rooms || []).length}</div><div class="lbl">HA areas</div></div>` +
+        `<div class="tile"><div class="num">${cal.shadow_mode ? "Shadow" : "-"}</div><div class="lbl">Mode</div></div></div>`;
+      if (summaryEl.innerHTML !== summary) summaryEl.innerHTML = summary;
+    }
   }
 
   // Poll updates touch only status/locations/enrollment/button/page
@@ -733,7 +1652,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (this._error) errorEl.textContent = this._error;
     }
     // Tabs: toggle visibility only; selected tab survives polls.
-    for (const tab of ["locations", "enrollments", "wizard"]) {
+    for (const tab of ["locations", "calibration", "setup", "enrollments", "wizard"]) {
       const panel = root.getElementById(`tab-${tab}`);
       if (panel) panel.hidden = tab !== this._tab;
       const btn = root.getElementById(`tab-btn-${tab}`);
@@ -883,6 +1802,26 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (locationsEl) {
       const html = this._locationsHtml();
       if (locationsEl.innerHTML !== html) locationsEl.innerHTML = html;
+    }
+    const firstRunEl = root.getElementById("first-run");
+    if (firstRunEl) {
+      const html = this._firstRunHtml();
+      if (firstRunEl.innerHTML !== html) firstRunEl.innerHTML = html;
+    }
+    setText("shadow-badge",
+      !this._calibration || this._calibration.shadow_mode !== false
+        ? "Shadow mode" : "Published");
+    // Setup Wizard: pills + dirty badge only. The step body renders
+    // on load/navigation/structural edits, never on a poll, so
+    // unsaved edits and input focus survive refresh.
+    root.querySelectorAll("#setup-steps span").forEach((span) => {
+      span.classList.toggle(
+        "current", Number(span.dataset.setupStep) === this._setup.step);
+    });
+    const dirtyEl = root.getElementById("setup-dirty");
+    if (dirtyEl) dirtyEl.hidden = !this._setup.dirty;
+    if (this._setup.loaded && this._setupRenderedStep === 0) {
+      this._renderSetup();
     }
     this._updateCalibration(root);
     const rows = this._enrollments

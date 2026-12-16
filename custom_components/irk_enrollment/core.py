@@ -463,6 +463,80 @@ def verification_label(verification: str | None) -> str:
     }.get(verification or "", "Verification result not recorded.")
 
 
+def _clean_str(value: object) -> str | None:
+    return value[:MAX_LABEL_LENGTH] if isinstance(value, str) and value else None
+
+
+def _clean_float(value: object, digits: int = 3) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return round(float(value), digits)
+
+
+def _clean_prob_map(value: object) -> dict[str, float]:
+    """Belief map {area_id or room name: probability}, sanitized."""
+    if not isinstance(value, dict):
+        return {}
+    out = {}
+    for key, prob in list(value.items())[:64]:
+        cleaned = _clean_float(prob, 4)
+        if isinstance(key, str) and key and cleaned is not None:
+            out[key[:MAX_LABEL_LENGTH]] = min(max(cleaned, 0.0), 1.0)
+    return out
+
+
+def _clean_str_list(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [
+        item[:MAX_LABEL_LENGTH]
+        for item in value[:64]
+        if isinstance(item, str) and item
+    ]
+
+
+def _clean_proxy_health(value: object) -> list[dict]:
+    """Per-proxy health rows: names/refs and numbers only, no MACs."""
+    if not isinstance(value, list):
+        return []
+    rows = []
+    for item in value[:32]:
+        if not isinstance(item, dict):
+            continue
+        name = _clean_str(item.get("proxy"))
+        if not name:
+            continue
+        rows.append(
+            {
+                "proxy": name,
+                "proxy_id": _clean_str(item.get("proxy_id")),
+                "online": bool(item.get("online")),
+                "heartbeat_age_s": _clean_float(
+                    item.get("heartbeat_age_s"), 1
+                ),
+                "raw_ft": _clean_float(item.get("raw_ft"), 1),
+                "debounced_ft": _clean_float(item.get("debounced_ft"), 1),
+                "confidence": _clean_float(item.get("confidence"), 3),
+                "state": item.get("state")
+                if item.get("state") in ("heard", "absent", "offline")
+                else None,
+                "accepted": item.get("accepted")
+                if isinstance(item.get("accepted"), int)
+                else 0,
+                "rejected": item.get("rejected")
+                if isinstance(item.get("rejected"), int)
+                else 0,
+                "censored_far": item.get("censored_far")
+                if isinstance(item.get("censored_far"), int)
+                else 0,
+                "location": item.get("location")
+                if isinstance(item.get("location"), dict)
+                else None,
+            }
+        )
+    return rows
+
+
 def location_rows(devices: object) -> list[dict]:
     """Shape IRK device locations for the panel, grouped by area.
 
@@ -559,7 +633,7 @@ def location_rows(devices: object) -> list[dict]:
                 "classifier_model": (
                     device.get("classifier_model")
                     if device.get("classifier_model")
-                    in ("bayes", "knn", "none")
+                    in ("bayes", "knn", "none", "hmm_bayes", "hmm_knn")
                     else None
                 ),
                 "classifier_agrees": (
@@ -574,6 +648,73 @@ def location_rows(devices: object) -> list[dict]:
                 ),
                 "debounced_distances": _debounced_rows(
                     device.get("debounced_distances")
+                ),
+                # HMM shadow payload (0.6.0). Belief/status/credible
+                # set are experimental; Bermuda stays authoritative.
+                "shadow": True,
+                "experimental": True,
+                "belief": _clean_prob_map(device.get("belief")),
+                "belief_by_room": _clean_prob_map(
+                    device.get("belief_by_room")
+                ),
+                "status": device.get("status")
+                if device.get("status")
+                in ("known", "between", "unknown", "outside")
+                else None,
+                "credible_set": _clean_str_list(device.get("credible_set")),
+                "credible_rooms": _clean_str_list(
+                    device.get("credible_rooms")
+                ),
+                "best_area_id": _clean_str(device.get("best_area_id")),
+                "confirmed_room": _clean_str(device.get("confirmed_room")),
+                "confirmed_area_id": _clean_str(
+                    device.get("confirmed_area_id")
+                ),
+                "runner_up_area_id": _clean_str(
+                    device.get("runner_up_area_id")
+                ),
+                "margin": _clean_float(device.get("margin"), 3),
+                "entropy": _clean_float(device.get("entropy"), 3),
+                "effective_rooms": _clean_float(
+                    device.get("effective_rooms"), 2
+                ),
+                "proxies_heard": device.get("proxies_heard")
+                if isinstance(device.get("proxies_heard"), int)
+                else 0,
+                "proxies_online": device.get("proxies_online")
+                if isinstance(device.get("proxies_online"), int)
+                else 0,
+                "nearest_proxy": _clean_str(device.get("nearest_proxy")),
+                "nearest_proxy_distance_ft": _clean_float(
+                    device.get("nearest_proxy_distance_ft"), 1
+                ),
+                "last_seen": _clean_str(device.get("last_seen")),
+                "data_age_seconds": _clean_float(
+                    device.get("data_age_seconds"), 1
+                ),
+                "floor_id": _clean_str(device.get("floor_id")),
+                "classifier_floor": _clean_str(device.get("floor")),
+                "calibration_status": device.get("calibration_status")
+                if device.get("calibration_status")
+                in ("not_calibrated", "collecting", "ready", "stale")
+                else None,
+                "calibration_counts": {
+                    str(k)[:MAX_LABEL_LENGTH]: int(v)
+                    for k, v in list(
+                        (device.get("calibration_counts") or {}).items()
+                    )[:64]
+                    if isinstance(v, int)
+                }
+                if isinstance(device.get("calibration_counts"), dict)
+                else {},
+                "adjacency_placeholder": bool(
+                    device.get("adjacency_placeholder", True)
+                ),
+                "selected_area_ids": _clean_str_list(
+                    device.get("selected_area_ids")
+                ),
+                "proxy_health": _clean_proxy_health(
+                    device.get("proxy_health")
                 ),
             }
         )

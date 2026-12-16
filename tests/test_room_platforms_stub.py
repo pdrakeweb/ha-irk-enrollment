@@ -1,0 +1,782 @@
+"""HA-facing wiring tests with stubbed homeassistant modules.
+
+No HA install exists in this environment, so these tests stub the
+exact HA surface the integration imports and exercise: tracker tick
+(heartbeat-gated absent, empty-tick diffusion, shadow payload),
+rediscover disabled_by handling, wizard locating save, map
+import/export, observation export redaction, sensor/event entity
+behaviour, admin service registration + handlers, websocket command
+registration, and entry setup platform forwarding.
+"""
+
+import asyncio
+import enum
+import importlib
+import json
+import sys
+import types
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+_BASE = Path(__file__).resolve().parents[1] / "custom_components/irk_enrollment"
+
+
+def _module(name, **attrs):
+    module = types.ModuleType(name)
+    for key, value in attrs.items():
+        setattr(module, key, value)
+    sys.modules[name] = module
+    return module
+
+
+def _install_stubs():
+    if "homeassistant" in sys.modules and getattr(
+        sys.modules["homeassistant"], "_irk_stub", False
+    ):
+        return sys.modules["homeassistant"]
+
+    # voluptuous stub
+    class _Marker:
+        def __init__(self, key, default=None):
+            self.key = key
+            self.default = default
+
+        def __hash__(self):
+            return hash(self.key)
+
+        def __eq__(self, other):
+            return isinstance(other, _Marker) and other.key == self.key
+
+    _module(
+        "voluptuous",
+        Schema=lambda schema: schema,
+        Required=lambda key, default=None: _Marker(key, default),
+        Optional=lambda key, default=None: _Marker(key, default),
+        In=lambda options: options,
+        All=lambda *args: args,
+        Coerce=lambda fn: fn,
+        Range=lambda **kwargs: kwargs,
+    )
+
+    class EntityCategory(enum.Enum):
+        CONFIG = "config"
+        DIAGNOSTIC = "diagnostic"
+
+    class UnitOfLength(enum.Enum):
+        FEET = "ft"
+
+    class UnitOfTime(enum.Enum):
+        SECONDS = "s"
+
+    class SupportsResponse(enum.Enum):
+        NONE = "none"
+        OPTIONAL = "optional"
+        ONLY = "only"
+
+    class DeviceEntryType(enum.Enum):
+        SERVICE = "service"
+
+    class RegistryEntryDisabler(enum.Enum):
+        CONFIG_ENTRY = "config_entry"
+        DEVICE = "device"
+        INTEGRATION = "integration"
+        USER = "user"
+
+    class SensorDeviceClass(enum.Enum):
+        DISTANCE = "distance"
+        DURATION = "duration"
+        ENUM = "enum"
+        TIMESTAMP = "timestamp"
+
+    class DeviceInfo(dict):
+        def __init__(self, **kwargs):
+            super().__init__(**kwargs)
+
+    class Entity:
+        hass = None
+
+        def async_write_ha_state(self):
+            self.__dict__["_writes"] = self.__dict__.get("_writes", 0) + 1
+
+    class SensorEntity(Entity):
+        pass
+
+    class EventEntity(Entity):
+        def _trigger_event(self, event_type, data=None):
+            self.__dict__.setdefault("_triggered", []).append(
+                (event_type, data)
+            )
+            self._attr_event_type = event_type
+
+    class Store:
+        def __init__(self, hass, version, key):
+            self.hass = hass
+            self.key = key
+
+        async def async_load(self):
+            return self.hass._store_data.get(self.key)
+
+        async def async_save(self, data):
+            self.hass._store_data[self.key] = data
+
+    class ServiceValidationError(Exception):
+        pass
+
+    ha = _module("homeassistant")
+    ha._irk_stub = True
+    ha.__path__ = []
+    _module(
+        "homeassistant.const",
+        STATE_OFF="off", STATE_ON="on",
+        STATE_UNAVAILABLE="unavailable", STATE_UNKNOWN="unknown",
+        EntityCategory=EntityCategory, PERCENTAGE="%",
+        UnitOfLength=UnitOfLength, UnitOfTime=UnitOfTime,
+    )
+    _module(
+        "homeassistant.core",
+        Event=object, HomeAssistant=object, ServiceCall=object,
+        SupportsResponse=SupportsResponse,
+        callback=lambda fn: fn,
+    )
+    _module(
+        "homeassistant.config_entries",
+        ConfigEntry=object, ConfigFlow=object, OptionsFlow=object,
+    )
+    _module(
+        "homeassistant.exceptions",
+        ServiceValidationError=ServiceValidationError,
+    )
+    helpers = _module("homeassistant.helpers")
+    helpers.__path__ = []
+    _module(
+        "homeassistant.helpers.config_validation",
+        config_entry_only_config_schema=lambda domain: {},
+        string=str, boolean=bool,
+    )
+    _module(
+        "homeassistant.helpers.device_registry",
+        DeviceEntryType=DeviceEntryType, DeviceInfo=DeviceInfo,
+        async_get=lambda hass: hass._device_registry,
+    )
+    _module(
+        "homeassistant.helpers.entity_registry",
+        RegistryEntryDisabler=RegistryEntryDisabler,
+        async_get=lambda hass: hass._entity_registry,
+    )
+    _module(
+        "homeassistant.helpers.area_registry",
+        async_get=lambda hass: hass._area_registry,
+    )
+    _module(
+        "homeassistant.helpers.floor_registry",
+        async_get=lambda hass: hass._floor_registry,
+    )
+    _module(
+        "homeassistant.helpers.event",
+        async_track_state_change_event=lambda hass, ids, cb: (lambda: None),
+        async_track_time_interval=lambda hass, cb, delta: (lambda: None),
+        async_call_later=lambda hass, delay, cb: (lambda: None),
+    )
+    _module("homeassistant.helpers.storage", Store=Store)
+    _module("homeassistant.helpers.entity", Entity=Entity)
+    admin_services = {}
+
+    def async_register_admin_service(hass, domain, name, handler, **kwargs):
+        admin_services[name] = (handler, kwargs)
+        hass._admin_services = admin_services
+
+    _module(
+        "homeassistant.helpers.service",
+        async_register_admin_service=async_register_admin_service,
+    )
+    _module("homeassistant.helpers.selector", selector=object)
+    components = _module("homeassistant.components")
+    components.__path__ = []
+    _module(
+        "homeassistant.components.sensor",
+        SensorDeviceClass=SensorDeviceClass, SensorEntity=SensorEntity,
+    )
+    _module("homeassistant.components.event", EventEntity=EventEntity)
+
+    registered_ws = []
+
+    def websocket_command(schema):
+        def decorator(fn):
+            fn._ws_schema = schema
+            return fn
+
+        return decorator
+
+    _module(
+        "homeassistant.components.websocket_api",
+        require_admin=lambda fn: fn,
+        websocket_command=websocket_command,
+        async_response=lambda fn: fn,
+        async_register_command=lambda hass, fn: registered_ws.append(fn),
+        ActiveConnection=object,
+        _registered=registered_ws,
+    )
+    _module(
+        "homeassistant.components.frontend",
+        async_remove_panel=lambda hass, path: None,
+    )
+    _module(
+        "homeassistant.components.panel_custom",
+        async_register_panel=lambda *a, **k: asyncio.sleep(0),
+        async_remove_panel=lambda hass, path: None,
+    )
+    _module(
+        "homeassistant.components.http",
+        StaticPathConfig=lambda *a, **k: SimpleNamespace(args=a, kwargs=k),
+    )
+    # Fake package so relative imports resolve without running the
+    # real __init__ until a test explicitly imports it.
+    package = types.ModuleType("irk_enrollment")
+    package.__path__ = [str(_BASE)]
+    sys.modules["irk_enrollment"] = package
+    return ha
+
+
+_install_stubs()
+rt = importlib.import_module("irk_enrollment.room_tracking")
+sensor_mod = importlib.import_module("irk_enrollment.sensor")
+event_mod = importlib.import_module("irk_enrollment.event")
+services_mod = importlib.import_module("irk_enrollment.services")
+websocket_mod = importlib.import_module("irk_enrollment.websocket")
+locating = importlib.import_module("irk_enrollment.locating_config")
+calibration = importlib.import_module("irk_enrollment.calibration")
+
+
+class FakeServices:
+    def __init__(self):
+        self.registered = {}
+
+    def has_service(self, domain, name):
+        return name in self.registered
+
+    def async_register(self, domain, name, handler, schema=None):
+        self.registered[name] = handler
+
+    def async_remove(self, domain, name):
+        self.registered.pop(name, None)
+
+    async def async_call(self, *args, **kwargs):
+        return None
+
+
+class FakeHass:
+    def __init__(self):
+        self.data = {}
+        self._store_data = {}
+        self._states = {}
+        self.states = SimpleNamespace(get=lambda eid: self._states.get(eid))
+        self.bus_events = []
+        self.bus = SimpleNamespace(
+            async_fire=lambda name, payload: self.bus_events.append(
+                (name, payload)
+            ),
+            async_listen=lambda name, cb: (lambda: None),
+        )
+        self.services = FakeServices()
+        self.forwarded = []
+        self.config_entries = SimpleNamespace(
+            async_entries=lambda domain: [],
+            async_forward_entry_setups=self._forward,
+            async_unload_platforms=self._unload_platforms,
+            async_reload=lambda entry_id: asyncio.sleep(0),
+        )
+        self.http = SimpleNamespace(
+            async_register_static_paths=lambda paths: asyncio.sleep(0)
+        )
+        self._area_registry = SimpleNamespace(
+            areas={
+                "living_room": SimpleNamespace(
+                    id="living_room", name="Living Room",
+                    floor_id="main_floor",
+                ),
+                "kitchen": SimpleNamespace(
+                    id="kitchen", name="Kitchen", floor_id="main_floor"
+                ),
+                "basement": SimpleNamespace(
+                    id="basement", name="Basement",
+                    floor_id="basement_floor",
+                ),
+            }
+        )
+        self._floor_registry = SimpleNamespace(
+            floors={
+                "main_floor": SimpleNamespace(
+                    id="main_floor", name="Main", level=0
+                ),
+                "basement_floor": SimpleNamespace(
+                    id="basement_floor", name="Basement", level=-1
+                ),
+            }
+        )
+        self._entity_registry = FakeEntityRegistry()
+        self._device_registry = SimpleNamespace(
+            devices={}, async_get=lambda device_id: None
+        )
+
+    async def _forward(self, entry, platforms):
+        self.forwarded.append(list(platforms))
+        return True
+
+    async def _unload_platforms(self, entry, platforms):
+        return True
+
+    def async_create_task(self, coro):
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return None
+        return asyncio.ensure_future(coro)
+
+
+class FakeEntityRegistry:
+    def __init__(self):
+        self.entries = {}
+        self.updates = []
+
+    def async_get(self, entity_id):
+        return self.entries.get(entity_id)
+
+    def async_update_entity(self, entity_id, disabled_by=None):
+        self.updates.append((entity_id, disabled_by))
+        if entity_id in self.entries:
+            self.entries[entity_id].disabled_by = disabled_by
+
+
+TABLET = "aa:bb:cc:dd:ee:01"
+KITCHEN_PROXY = "aa:bb:cc:dd:ee:02"
+
+
+def make_tracker():
+    hass = FakeHass()
+    devices = [
+        {
+            "_entry_id": "entry-1",
+            "person_label": "Pete",
+            "device_label": "Phone",
+            "area": "Living Room",
+            "_distance_entities": [
+                {
+                    "entity_id": "sensor.phone_distance_to_tablet",
+                    "proxy_id": TABLET,
+                    "proxy_name": "Tablet",
+                },
+                {
+                    "entity_id": "sensor.phone_distance_to_kitchen",
+                    "proxy_id": KITCHEN_PROXY,
+                    "proxy_name": "Kitchen S10",
+                },
+            ],
+        }
+    ]
+    manager = SimpleNamespace(_private_ble_devices=lambda: devices)
+    tracker = rt.RoomTracker(hass, manager)
+    manager.room_tracker = tracker
+    # Calibration: 12 windows each room.
+    for room, distances in (
+        ("Living Room", {TABLET: 12, KITCHEN_PROXY: 20}),
+        ("Kitchen", {TABLET: 14, KITCHEN_PROXY: 8}),
+    ):
+        tracker.calibration["sessions"].append(
+            calibration.new_session(
+                "entry-1", room, "spot",
+                [{"ts": float(i * 5), "distances": dict(distances)}
+                 for i in range(12)],
+                "2026-12-15T22:00:00+00:00",
+            )
+        )
+    tracker._proxy_names = {TABLET: "Tablet", KITCHEN_PROXY: "Kitchen S10"}
+    tracker._device_proxies = {"entry-1": {TABLET, KITCHEN_PROXY}}
+    tracker._refit("entry-1")
+    return hass, manager, tracker
+
+
+class TrackerTickTest(unittest.TestCase):
+    def setUp(self):
+        self.hass, self.manager, self.tracker = make_tracker()
+        self.clock = [1000.0]
+        self.epoch = [1_800_000_000.0]
+        self._real_time = rt.time
+        rt.time = SimpleNamespace(
+            monotonic=lambda: self.clock[0],
+            time=lambda: self.epoch[0],
+        )
+
+    def tearDown(self):
+        rt.time = self._real_time
+
+    def _tick(self, distances, seconds=5.0):
+        self.clock[0] += seconds
+        self.epoch[0] += seconds
+        bank = self.tracker._banks.setdefault(
+            "entry-1", rt.DebounceBank()
+        )
+        for proxy, feet in distances.items():
+            bank.add(proxy, self.clock[0], feet)
+            self.tracker._proxy_heartbeat[proxy] = self.clock[0]
+            self.tracker._raw.setdefault("entry-1", {})[proxy] = (
+                self.epoch[0], feet,
+            )
+            self.tracker._last_seen_epoch["entry-1"] = self.epoch[0]
+        asyncio.run(self.tracker._async_tick(None))
+        return self.tracker.shadow_for("entry-1")
+
+    def test_tick_shadow_payload_and_confirmed_event(self):
+        shadow = None
+        for _ in range(16):
+            shadow = self._tick({TABLET: 12, KITCHEN_PROXY: 20})
+        self.assertTrue(shadow["shadow"])
+        self.assertIn("living_room", shadow["belief"])
+        self.assertEqual(shadow["classifier_room"], "Living Room")
+        self.assertIn(shadow["status"], ("known", "between"))
+        self.assertEqual(shadow["confirmed_room"], "Living Room")
+        self.assertEqual(shadow["proxies_heard"], 2)
+        self.assertEqual(shadow["nearest_proxy"], "Tablet")
+        # Initial entered event mirrored on the bus, shadow-flagged.
+        kinds = [p["event_kind"] for _, p in self.hass.bus_events]
+        self.assertIn("entered", kinds)
+        payload = self.hass.bus_events[0][1]
+        self.assertTrue(payload["shadow"])
+        self.assertEqual(payload["to_area_id"], "living_room")
+        self.assertNotIn(TABLET, json.dumps(payload))
+        self.assertNotIn("entry-1", json.dumps(payload))
+
+        # Walk to the kitchen: sustained contrary evidence confirms
+        # a transition event (min dwell 45 s of fake clock).
+        for _ in range(24):
+            shadow = self._tick({TABLET: 14, KITCHEN_PROXY: 8})
+        self.assertEqual(shadow["confirmed_room"], "Kitchen")
+        kinds = [p["event_kind"] for _, p in self.hass.bus_events]
+        self.assertIn("transition", kinds)
+
+    def test_empty_tick_absent_gated_by_heartbeat(self):
+        for _ in range(16):
+            self._tick({TABLET: 12, KITCHEN_PROXY: 20})
+        # Proxies online, device silent: absent evidence accrues,
+        # belief leaves Living Room toward outside/unknown.
+        for _ in range(30):
+            self.clock[0] += 5
+            self.epoch[0] += 5
+            for proxy in (TABLET, KITCHEN_PROXY):
+                self.tracker._proxy_heartbeat[proxy] = self.clock[0]
+            asyncio.run(self.tracker._async_tick(None))
+        shadow = self.tracker.shadow_for("entry-1")
+        self.assertGreater(
+            shadow["belief"].get("outside_or_unseen", 0), 0.3
+        )
+        self.assertNotEqual(shadow["status"], "known")
+
+    def test_empty_tick_offline_diffuses_not_absent(self):
+        for _ in range(16):
+            shadow = self._tick({TABLET: 12, KITCHEN_PROXY: 20})
+        living_before = shadow["belief"]["living_room"]
+        # Heartbeat stale + no distances: diffusion only, outside
+        # must not be declared from silence alone.
+        self.tracker._banks["entry-1"] = rt.DebounceBank()
+        self.tracker._proxy_heartbeat = {}
+        for _ in range(24):
+            self.clock[0] += 5
+            self.epoch[0] += 5
+            asyncio.run(self.tracker._async_tick(None))
+        shadow = self.tracker.shadow_for("entry-1")
+        self.assertLess(shadow["belief"]["living_room"], living_before)
+        self.assertLess(shadow["belief"]["outside_or_unseen"], 0.7)
+
+    def test_observation_export_redacted(self):
+        for _ in range(4):
+            self._tick({TABLET: 12, KITCHEN_PROXY: 20})
+        export = self.tracker.export_observations()
+        self.assertTrue(export["redacted"])
+        self.assertGreater(export["summary"]["records"], 0)
+        self.assertNotIn(TABLET, export["observations"])
+        self.assertNotIn("entry-1", export["observations"])
+
+
+class RediscoverTest(unittest.TestCase):
+    def test_disabled_by_user_respected_rollback_recorded(self):
+        hass, manager, tracker = make_tracker()
+        hass._entity_registry.entries = {
+            "sensor.phone_distance_to_tablet": SimpleNamespace(
+                disabled_by="user"
+            ),
+            "sensor.phone_distance_to_kitchen": SimpleNamespace(
+                disabled_by="integration"
+            ),
+        }
+        tracker._rediscover()
+        updates = dict(hass._entity_registry.updates)
+        self.assertNotIn("sensor.phone_distance_to_tablet", updates)
+        self.assertIn("sensor.phone_distance_to_kitchen", updates)
+        self.assertEqual(
+            tracker.enabled_entities,
+            ["sensor.phone_distance_to_kitchen"],
+        )
+        self.assertEqual(len(tracker._user_disabled_entities), 1)
+
+
+class WizardBackendTest(unittest.TestCase):
+    def test_locating_save_validate_and_payload(self):
+        hass, manager, tracker = make_tracker()
+        payload = tracker.locating_payload()
+        self.assertEqual(payload["selection_source"], "default")
+        self.assertIn(
+            "living_room", payload["effective_selected_area_ids"]
+        )
+        area_ids = {a["area_id"] for a in payload["areas"]}
+        self.assertEqual(area_ids, {"living_room", "kitchen", "basement"})
+        proxy_ids = {p["proxy_id"] for p in payload["proxies"]}
+        self.assertEqual(
+            proxy_ids, {locating.proxy_ref(TABLET),
+                        locating.proxy_ref(KITCHEN_PROXY)}
+        )
+        self.assertNotIn(TABLET, json.dumps(payload))
+
+        config = {
+            "version": 1,
+            "selected_area_ids": ["living_room", "kitchen", "basement"],
+            "adjacency": [
+                {"a": "living_room", "b": "kitchen", "type": "open",
+                 "confirmed": True}
+            ],
+            "proxy_locations": [
+                {"proxy_id": locating.proxy_ref(TABLET),
+                 "mode": "intersection",
+                 "room_ids": ["living_room", "kitchen"],
+                 "x": 1.0, "y": 2.0, "z": 1.2}
+            ],
+        }
+        saved = asyncio.run(tracker.async_save_locating_config(config))
+        self.assertEqual(saved["selection_source"], "wizard")
+        self.assertIsNotNone(saved["config"]["updated_at"])
+        with self.assertRaises(ValueError):
+            asyncio.run(
+                tracker.async_save_locating_config(
+                    {"selected_area_ids": ["nope"]}
+                )
+            )
+        adjacency = tracker.get_adjacency()
+        self.assertTrue(adjacency["edges"][0]["adjacent"])
+        self.assertTrue(adjacency["unknown_pairs"])
+
+    def test_map_export_import_dry_run_and_apply(self):
+        hass, manager, tracker = make_tracker()
+        asyncio.run(
+            tracker.async_save_locating_config(
+                {
+                    "selected_area_ids": [
+                        "living_room", "kitchen", "basement"
+                    ],
+                    "adjacency": [
+                        {"a": "living_room", "b": "kitchen",
+                         "type": "open", "confirmed": True}
+                    ],
+                    "proxy_locations": [],
+                }
+            )
+        )
+        exported = tracker.export_map()
+        self.assertEqual(exported["source"], "wizard")
+        dry = asyncio.run(
+            tracker.async_import_map(exported["map_json"], dry_run=True)
+        )
+        self.assertFalse(dry["applied"])
+        self.assertIn("rooms_added", dry["diff"])
+        applied = asyncio.run(
+            tracker.async_import_map(exported["map_json"], dry_run=False)
+        )
+        self.assertTrue(applied["applied"])
+        self.assertIsNotNone(tracker.house_map)
+        self.assertEqual(tracker.export_map()["source"], "stored")
+        with self.assertRaises(ValueError):
+            asyncio.run(tracker.async_import_map("not json"))
+
+
+class EntityTest(unittest.TestCase):
+    def _shadow(self, **overrides):
+        shadow = {
+            "classifier_room": "Living Room",
+            "classifier_confidence": 0.80,
+            "classifier_runner_up": "Kitchen",
+            "classifier_model": "hmm_bayes",
+            "classifier_agrees": True,
+            "confirmed_room": "Living Room",
+            "confirmed_area_id": "living_room",
+            "best_area_id": "living_room",
+            "runner_up_area_id": "kitchen",
+            "floor": "Main",
+            "floor_id": "main_floor",
+            "status": "known",
+            "credible_rooms": ["Living Room"],
+            "credible_set": ["living_room"],
+            "effective_rooms": 1.2,
+            "entropy": 0.2,
+            "nearest_proxy": "Tablet",
+            "nearest_proxy_distance_ft": 12.0,
+            "proxies_heard": 2,
+            "proxies_online": 2,
+            "last_seen": "2026-12-15T22:00:00+00:00",
+            "calibration_status": "collecting",
+            "calibration_windows": 24,
+            "data_age_seconds": 4.0,
+            "bermuda_area": "Living Room",
+        }
+        shadow.update(overrides)
+        return shadow
+
+    def test_sensors_values_unique_ids_quantization(self):
+        hass, manager, tracker = make_tracker()
+        device = tracker.tracked_devices()[0]
+        entities = {
+            spec[0]: sensor_mod.RoomSensor(tracker, device, spec)
+            for spec in sensor_mod._SENSORS
+        }
+        self.assertEqual(
+            set(entities),
+            {"room", "confirmed_room", "room_confidence", "floor",
+             "room_status", "nearest_proxy", "nearest_proxy_distance",
+             "proxies_heard", "last_seen", "runner_up_room",
+             "calibration_status", "data_age"},
+        )
+        for entity in entities.values():
+            self.assertTrue(entity._attr_unique_id.startswith("irk_room_"))
+            self.assertNotIn("entry-1", entity._attr_unique_id)
+            entity.hass = hass
+            entity._apply(self._shadow(), None, force=True)
+        self.assertEqual(entities["room"]._attr_native_value, "Living Room")
+        self.assertEqual(entities["room_confidence"]._attr_native_value, 80)
+        self.assertEqual(entities["floor"]._attr_native_value, "Main")
+        self.assertEqual(entities["room_status"]._attr_native_value, "known")
+        self.assertTrue(
+            entities["room"]._attr_extra_state_attributes["shadow"]
+        )
+        # Confidence quantization: +1 point does not rewrite, +5 does.
+        confidence = entities["room_confidence"]
+        writes = confidence.__dict__["_writes"]
+        confidence._apply(
+            self._shadow(classifier_confidence=0.81), None
+        )
+        self.assertEqual(confidence.__dict__["_writes"], writes)
+        confidence._apply(
+            self._shadow(classifier_confidence=0.85), None
+        )
+        self.assertEqual(confidence.__dict__["_writes"], writes + 1)
+        self.assertEqual(confidence._attr_native_value, 85)
+
+    def test_event_entity_trigger(self):
+        hass, manager, tracker = make_tracker()
+        device = tracker.tracked_devices()[0]
+        entity = event_mod.RoomTransitionEvent(tracker, device)
+        entity.hass = hass
+        entity._apply(self._shadow(), None)
+        self.assertNotIn("_triggered", entity.__dict__)
+        entity._apply(
+            self._shadow(),
+            {"event_kind": "transition", "to_room": "Kitchen",
+             "shadow": True},
+        )
+        self.assertEqual(
+            entity.__dict__["_triggered"][0][0], "transition"
+        )
+
+
+class ServicesWebsocketSetupTest(unittest.TestCase):
+    def test_services_admin_and_handlers(self):
+        hass, manager, tracker = make_tracker()
+        hass.data["irk_enrollment"] = {"entry-x": manager}
+        asyncio.run(services_mod.async_setup_services(hass))
+        expected = {
+            "start_calibration", "stop_calibration",
+            "delete_calibration_session", "refit_classifier",
+            "import_map", "export_map", "set_adjacency",
+            "get_adjacency", "get_room_state", "export_observations",
+        }
+        self.assertTrue(expected <= set(hass._admin_services))
+        handler, kwargs = hass._admin_services["get_room_state"]
+        result = asyncio.run(handler(SimpleNamespace(data={})))
+        self.assertTrue(result["shadow"])
+        self.assertEqual(len(result["devices"]), 1)
+        handler, _ = hass._admin_services["set_adjacency"]
+        result = asyncio.run(
+            handler(
+                SimpleNamespace(
+                    data={
+                        "area_a": "living_room", "area_b": "kitchen",
+                        "adjacent": True, "edge_type": "open",
+                    }
+                )
+            )
+        )
+        self.assertTrue(result["edges"][0]["adjacent"])
+        handler, _ = hass._admin_services["export_observations"]
+        result = asyncio.run(
+            handler(SimpleNamespace(data={"format": "jsonl"}))
+        )
+        self.assertTrue(result["redacted"])
+
+    def test_websocket_commands_registered(self):
+        hass, manager, tracker = make_tracker()
+        hass.data["irk_enrollment"] = {"entry-x": manager}
+        websocket_mod.async_register_websocket(hass)
+        types_registered = set()
+        for fn in sys.modules[
+            "homeassistant.components.websocket_api"
+        ]._registered:
+            schema = getattr(fn, "_ws_schema", {})
+            for marker, value in schema.items():
+                if getattr(marker, "key", None) == "type":
+                    types_registered.add(value)
+        for command in (
+            "irk_enrollment/locating",
+            "irk_enrollment/locating_save",
+            "irk_enrollment/map_export",
+            "irk_enrollment/map_import",
+            "irk_enrollment/room_state",
+            "irk_enrollment/proxy_health",
+            "irk_enrollment/locations",
+            "irk_enrollment/calibration",
+        ):
+            self.assertIn(command, types_registered)
+        # Locating handler returns the wizard payload.
+        connection = SimpleNamespace(
+            results=[],
+            send_result=lambda msg_id, payload: connection.results.append(
+                payload
+            ),
+            send_error=lambda *a: None,
+        )
+        asyncio.run(
+            websocket_mod.ws_locating(
+                hass, connection, {"id": 1, "type": "irk_enrollment/locating"}
+            )
+        )
+        self.assertIn("areas", connection.results[0])
+        self.assertIn("proxies", connection.results[0])
+
+    def test_entry_setup_forwards_platforms(self):
+        integration = importlib.import_module("irk_enrollment.__init__")
+        hass = FakeHass()
+        entry = SimpleNamespace(
+            entry_id="entry-x",
+            options={},
+            data={},
+            async_on_unload=lambda cb: None,
+            add_update_listener=lambda cb: (lambda: None),
+        )
+        self.assertTrue(
+            asyncio.run(integration.async_setup_entry(hass, entry))
+        )
+        self.assertEqual(hass.forwarded, [["sensor", "event"]])
+        self.assertIn("start_ceremony", hass.services.registered)
+        self.assertTrue(
+            asyncio.run(integration.async_unload_entry(hass, entry))
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

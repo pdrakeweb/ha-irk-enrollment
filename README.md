@@ -186,28 +186,64 @@ the evidence type and timestamp recorded. Verified and mismatch
 results never change. To re-verify manually, forget the pairing on
 the device and run the ceremony again.
 
-## Room classifier (shadow mode, 0.5.0)
+## Room triangulation (shadow mode, 0.6.0)
 
 Bermuda reports the area of the nearest proxy. That misreads boundary
 seats (a couch between living room and kitchen) and rooms with several
-proxies. This integration complements Bermuda with a room classifier
-over Bermuda's per-proxy distances:
+proxies. This integration complements Bermuda with a room-triangulation
+stack over Bermuda's per-proxy distances. **Shadow mode:** Bermuda
+stays authoritative, every sensor/event carries `shadow: true`, and no
+physical-state automation is created or driven by this output.
+Promotion needs wizard adjacency, calibration, a walk test, and an
+explicit decision. Design and brainstorm:
+`docs/sensor-automation-brainstorm.md`, `docs/automation-examples.md`.
 
-- For IRK-tracked devices only, it enables Bermuda's per-proxy
-  `distance_to_*` entities if they are disabled. Untracked devices are
+- For IRK-tracked (consented) devices only, it enables Bermuda's
+  per-proxy `distance_to_*` entities if they are disabled — except
+  entities disabled by the user, which are never re-enabled. Entities
+  it enables are recorded in a rollback list. Untracked devices are
   untouched.
-- Each per-proxy distance is debounced (sanity cap, outlier/step
-  confirmation, rolling median, EMA, walking-speed jump limit, stale
-  proxy treated as absent) because raw Bermuda distances can swing
-  tens of feet in seconds indoors.
-- A Bayesian classifier over debounced log-distance (weighted kNN
-  fallback while calibration is sparse) produces a room plus
-  confidence, shown on **Device Locations** beside Bermuda area.
-  Bermuda stays authoritative; no automations use the classifier.
+- Each per-proxy distance is debounced in the log domain: censoring
+  above 90 ft, q35 warm-up seed, ratio gate with level-agreeing step
+  confirmation, q35 window + EMA, log-rate cap, stale/absent after
+  60 s. The observed 15 -> 67 -> 131 ft noise trace stays in a sane
+  band.
+- A spot-mixture Bayesian observation model (per calibration spot,
+  Beta-smoothed detection rates, absent evidence only from proxies
+  known online by heartbeat, common-mode offset) feeds a graph HMM
+  over the wizard-selected subset of HA areas plus
+  `outside_or_unseen`. Output is a belief distribution, a 90%
+  credible set, and a status (`known` / `between` / `unknown` /
+  `outside`) that degrades honestly as proxies drop out — silence
+  diffuses belief to unknown instead of freezing a stale room. A
+  confirmed-room event layer (entry >= 0.75 held 15 s, minimum dwell
+  45 s) is the only transition signal; there is no separate
+  smoothing/hysteresis stack.
+- Wizard backend (panel): select the locating subset of all HA
+  areas, build room connections (adjacency edges with type +
+  confirmed flag; unconfirmed/absent pairs are unknown, never
+  guessed walls), and place each proxy in one room or at the
+  intersection of two rooms with optional precise x/y/z. Config is
+  versioned in HA storage and exportable/importable as an
+  irk-house-map document (dry-run diff before apply; wizard geometry
+  is placeholder-labelled).
+- Sensors per tracked device: room, confirmed room, room confidence
+  %, floor, room status, nearest proxy + debounced distance, proxies
+  heard, last seen, plus diagnostic runner-up room, calibration
+  status, and data age (disabled by default). One
+  `room_transition` event entity (`entered` / `exited` /
+  `transition`) with a mirrored `irk_enrollment_event` bus event.
+  No device tracker: home/away stays with Private BLE + Bermuda.
+- Admin services: `start_calibration`, `stop_calibration`,
+  `delete_calibration_session`, `refit_classifier`, `import_map`
+  (dry-run default), `export_map`, `set_adjacency`, `get_adjacency`,
+  `get_room_state`, `export_observations` (redacted raw observation
+  log for replay; no MAC/IRK/entry id).
 
 Calibration: in the panel's Room calibration section, pick the device,
 label the room and spot (ground truth), and start a 60-second capture
-while standing/sitting at that spot. Three spots per room (center, far
-corner, occupied spot) is the recommended session. Sessions are stored
-versioned in Home Assistant storage, exportable/importable as JSON,
-and the classifier refits from the raw windows.
+while standing/sitting at that spot. Three spots per room (center,
+far corner, occupied spot) is the recommended session. Sessions are
+stored versioned in Home Assistant storage, exportable/importable as
+JSON, and the classifier refits from the raw windows — including
+all-absent windows, which are detection-rate evidence, not failures.

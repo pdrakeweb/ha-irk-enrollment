@@ -44,6 +44,14 @@ correct small probability instead of zero.
   hazard is distributed uniformly over all other rooms (generic
   transition), and events report ``adjacency=None``. Pass
   ``adjacency_placeholder=False`` only for a confirmed graph.
+- Partially confirmed graph (wizard store): pass confirmed edges as
+  ``adjacency`` with ``adjacency_placeholder=False`` and every
+  not-yet-decided pair as ``unknown_pairs``. Confirmed neighbours
+  share the exit hazard at weight 1, unknown pairs at
+  ``unknown_edge_weight`` (default 0.35), and pairs in neither set
+  are explicit non-neighbours reachable only at the epsilon teleport
+  rate. ``adjacency_between`` then returns True / None / False
+  respectively -- unknown is never silently treated as a wall.
   Note the stationary room mass under silence is proportional to
   degree x mean dwell, so per-room dwell classes matter: a
   high-degree hall needs its short transit dwell or silence will
@@ -219,6 +227,8 @@ class RoomHMM:
         adjacency: dict[str, list[str]] | list[tuple[str, str]] | None = None,
         *,
         adjacency_placeholder: bool = True,
+        unknown_pairs: list[tuple[str, str]] | None = None,
+        unknown_edge_weight: float = 0.35,
         mean_dwell_minutes: float | dict[str, float] = 15.0,
         outside_mean_dwell_minutes: float = 60.0,
         epsilon_teleport_per_minute: float = 5e-4,
@@ -230,6 +240,7 @@ class RoomHMM:
         emit_initial_event: bool = True,
         shadow: bool = True,
         initial_belief: dict[str, float] | None = None,
+        initial_confirmed_room: str | None = None,
         outside_prior: float = 0.05,
         known_threshold: float = 0.70,
         outside_status_threshold: float = 0.70,
@@ -254,6 +265,13 @@ class RoomHMM:
             raise ValueError("outside_prior must be in [0, 1)")
         if not 0.0 < credible_mass <= 1.0:
             raise ValueError("credible_mass must be in (0, 1]")
+        if unknown_edge_weight < 0:
+            raise ValueError("unknown_edge_weight must be >= 0")
+        if initial_confirmed_room is not None and (
+            initial_confirmed_room not in rooms
+            and initial_confirmed_room != OUTSIDE
+        ):
+            raise ValueError("initial_confirmed_room is not a room")
 
         self.rooms = list(rooms)
         self.states = [*self.rooms, OUTSIDE]
@@ -272,6 +290,14 @@ class RoomHMM:
 
         self._neighbours = self._normalize_adjacency(adjacency)
         self._adjacency_supplied = any(self._neighbours.values())
+        self.unknown_edge_weight = unknown_edge_weight
+        self._unknown_neighbours: dict[str, set[str]] | None = None
+        if unknown_pairs is not None:
+            unknown = self._normalize_adjacency(list(unknown_pairs))
+            # A confirmed edge wins over an unknown listing.
+            for room in self.rooms:
+                unknown[room] -= self._neighbours[room]
+            self._unknown_neighbours = unknown
         self._generator = self._build_generator(
             mean_dwell_minutes,
             outside_mean_dwell_minutes,
@@ -282,7 +308,11 @@ class RoomHMM:
         self._belief = self._initial_belief(initial_belief)
         self._elapsed = 0.0
         self._last_timestamp: float | None = None
-        self._confirmed_room: str | None = None
+        # Seeded on rebuild (config/calibration change) so a restart
+        # or wizard save does not re-emit an initial entered event.
+        # _confirmed_since stays None: dwell/min-dwell are unknown
+        # for a seeded room and must not block the next transition.
+        self._confirmed_room: str | None = initial_confirmed_room
         self._confirmed_since: float | None = None
         self._candidate: str | None = None
         self._candidate_since: float | None = None
@@ -336,7 +366,35 @@ class RoomHMM:
             i = index[room]
             hazard = 1.0 / dwell(room)
             neighbours = self._neighbours[room]
-            if self.adjacency_placeholder or not self._adjacency_supplied:
+            if (
+                not self.adjacency_placeholder
+                and self._unknown_neighbours is not None
+            ):
+                # Partially confirmed graph: confirmed weight 1,
+                # unknown weight w, explicit non-neighbour epsilon.
+                unknown = self._unknown_neighbours[room]
+                weights = {
+                    other: (
+                        1.0
+                        if other in neighbours
+                        else self.unknown_edge_weight
+                    )
+                    for other in self.rooms
+                    if other != room
+                    and (other in neighbours or other in unknown)
+                }
+                total_weight = sum(weights.values())
+                if total_weight > 0:
+                    for other, weight in weights.items():
+                        q[i][index[other]] += hazard * weight / total_weight
+                for other in self.rooms:
+                    if (
+                        other != room
+                        and other not in neighbours
+                        and other not in unknown
+                    ):
+                        q[i][index[other]] += epsilon_teleport_per_minute
+            elif self.adjacency_placeholder or not self._adjacency_supplied:
                 # Generic transition: no trusted graph, spread the exit
                 # hazard uniformly over all other rooms.
                 others = [r for r in self.rooms if r != room]
@@ -403,7 +461,7 @@ class RoomHMM:
         or either side is ``outside_or_unseen`` (entry adjacency is
         not modelled generically).
         """
-        if self.adjacency_placeholder or not self._adjacency_supplied:
+        if self.adjacency_placeholder:
             return None
         if a is None or b is None:
             return None
@@ -411,7 +469,15 @@ class RoomHMM:
             return None
         if a not in self._neighbours or b not in self._neighbours:
             return None
-        return b in self._neighbours[a]
+        if b in self._neighbours[a]:
+            return True
+        if self._unknown_neighbours is not None:
+            if b in self._unknown_neighbours[a]:
+                return None  # not yet decided in the wizard
+            return False  # explicit non-neighbour
+        if not self._adjacency_supplied:
+            return None
+        return False
 
     def generator(self) -> list[list[float]]:
         """Continuous-time generator Q (rates per minute), states order."""

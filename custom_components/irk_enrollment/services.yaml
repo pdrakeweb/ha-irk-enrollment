@@ -1,24 +1,14 @@
 start_ceremony:
-  name: Start ceremony
-  description: >-
-    Record consent, set the capture profile, and turn BLE advertising on.
-    The device owner then pairs from Bluetooth settings.
   fields:
     person_label:
-      name: Person
-      description: Who owns the device.
       required: true
       selector:
         text:
     device_label:
-      name: Device
-      description: Which device is being enrolled.
       required: true
       selector:
         text:
     profile:
-      name: Profile
-      description: Heart Sensor for Apple devices and watches, Keyboard for Android phones.
       required: true
       selector:
         select:
@@ -26,18 +16,120 @@ start_ceremony:
             - Heart Sensor
             - Keyboard
     consent_confirmed:
-      name: Owner consent (required)
-      description: >-
-        The device owner agreed to this enrollment. Home Assistant
-        stores the device's IRK (Identity Resolving Key) in Private
-        BLE Device so Bermuda can detect which room the device is in,
-        in this home only. Home Assistant admins and backups can
-        recover the IRK. Deleting the Private BLE Device entry stops
-        tracking but does not rotate the device's IRK.
       required: true
       selector:
         boolean:
 
 stop_ceremony:
-  name: Stop ceremony
-  description: Turn BLE advertising off and close the pending record.
+
+start_calibration:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: irk_enrollment
+    room:
+      required: true
+      selector:
+        area:
+    spot:
+      required: true
+      selector:
+        text:
+    duration_seconds:
+      default: 60
+      selector:
+        number:
+          min: 10
+          max: 180
+          unit_of_measurement: s
+
+stop_calibration:
+  fields:
+    finish:
+      default: false
+      selector:
+        boolean:
+
+delete_calibration_session:
+  fields:
+    session_id:
+      required: true
+      selector:
+        text:
+
+refit_classifier:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: irk_enrollment
+    all_devices:
+      default: false
+      selector:
+        boolean:
+
+import_map:
+  fields:
+    map_json:
+      required: true
+      selector:
+        text:
+          multiline: true
+    dry_run:
+      default: true
+      selector:
+        boolean:
+
+export_map:
+
+set_adjacency:
+  fields:
+    area_a:
+      required: true
+      selector:
+        area:
+    area_b:
+      required: true
+      selector:
+        area:
+    adjacent:
+      required: true
+      selector:
+        boolean:
+    edge_type:
+      default: unknown
+      selector:
+        select:
+          options:
+            - door
+            - open
+            - stair
+            - hatch
+            - elevator
+            - exterior
+            - virtual
+            - unknown
+
+get_adjacency:
+
+get_room_state:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: irk_enrollment
+
+export_observations:
+  fields:
+    device_id:
+      selector:
+        device:
+          integration: irk_enrollment
+    format:
+      default: json
+      selector:
+        select:
+          options:
+            - json
+            - jsonl
