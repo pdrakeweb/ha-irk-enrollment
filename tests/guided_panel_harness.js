@@ -264,6 +264,39 @@ assert(html.includes('data-confidence-pct="80"'));
 assert(html.includes("Export JSON"));
 
 
+
+// Calibration UX: occupied explained, 30s default with options,
+// completion banner with windows saved per room/spot.
+panel._guided.view = "calibration";
+panel._guided.form.rooms = null;
+html = panel._guidedSetupHtml();
+assert(html.includes("where you normally sit or stand"));
+assert(html.includes('value="30" selected'));
+assert(html.includes("30 seconds (about 6 windows)"));
+assert(html.includes("15 seconds (about 3 windows)"));
+panel._guided.payload.recent_runs.unshift({
+  id: "office-run", type: "calibration", status: "completed",
+  created_at: "2026-12-16T19:39:02+00:00",
+  progress: {done: 2, skipped: 1, total: 3},
+  devices: [{person_label: "Peter", device_label: "Pixel 10 Pro"}],
+  items: [
+    {room: "Office", spot: "center", status: "done", windows: 12},
+    {room: "Office", spot: "far corner", status: "done", windows: 12},
+    {room: "Office", spot: "occupied", status: "skipped", windows: 0},
+  ],
+});
+html = panel._guidedSetupHtml();
+assert(html.includes("Calibration saved — Office"));
+assert(html.includes("<b>24 windows saved</b>"));
+assert(html.includes("center: 12 windows saved"));
+assert(html.includes("occupied: skipped"));
+assert(html.includes("1 skipped (progress kept)"));
+assert(html.includes('data-guided-dismiss-result="office-run"'));
+panel._guided.dismissedRunId = "office-run";
+assert(!panel._guidedSetupHtml().includes("Calibration saved"));
+panel._guided.dismissedRunId = null;
+panel._guided.payload.recent_runs.shift();
+
 // Compact at Pete scale: 10 rooms, 45 unknown pairs render as one
 // table + counts, never 45 chips or 10 cards.
 {

@@ -2694,6 +2694,11 @@ class RoomTracker:
                     self.cancel_capture()
             item["status"] = "skipped"
             item["finished_at"] = _now_iso()
+            run["last_result"] = {
+                "ok": True, "skipped": True,
+                "room": item.get("room"), "spot": item.get("spot"),
+                "windows": 0,
+            }
             self._guided_event(run, "item_skipped")
             self._guided_advance(run)
         elif action == "redo":

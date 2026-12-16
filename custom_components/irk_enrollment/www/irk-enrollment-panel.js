@@ -87,11 +87,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     this._guided = {
       payload: null, loaded: false, loading: false, error: null,
       message: null, view: "calibration", signature: "",
+      dismissedRunId: null,
       pendingRender: false,
       form: {
         deviceIndex: 0, deviceIndexes: null, rooms: null,
         spots: ["center", "far corner", "occupied"], customSpot: "",
-        duration: 60, settle: 10, carry: "pocket", door: "as_found",
+        duration: 30, settle: 10, carry: "pocket", door: "as_found",
         passLabel: "Pass A", startArea: "", dwell: 30,
         repeatReverse: false, readinessDevice: 0,
       },
@@ -502,7 +503,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       room: root.getElementById("cal-room").value.trim(),
       spot: root.getElementById("cal-spot").value.trim(),
       duration_seconds: Number(
-        root.getElementById("cal-duration").value || 60
+        root.getElementById("cal-duration").value || 30
       ),
     });
   }
@@ -975,6 +976,15 @@ class IrkEnrollmentPanel extends HTMLElement {
         .cal-selected-detail b { color: var(--primary-text-color); }
         .cal-connections { margin-top: 6px; }
         .cal-connections summary { min-height: 32px; }
+        .cal-result-banner { border: 1px solid var(--divider-color);
+          border-left: 4px solid var(--primary-color); border-radius: 8px;
+          padding: 10px 12px; margin: 10px 0;
+          background: var(--secondary-background-color); }
+        .cal-result-banner.ok { border-left-color:
+          var(--success-color, #43a047); }
+        .cal-result-banner.warn-banner { border-left-color:
+          var(--warning-color, #f59e0b); }
+        .cal-result-banner h3 { margin-top: 0; font-size: 17px; }
         @media (max-width: 620px) {
           .cal-room-table { min-width: 0; font-size: 12px; }
           .cal-room-table .col-floor { display: none; }
@@ -1206,9 +1216,9 @@ class IrkEnrollmentPanel extends HTMLElement {
         aria-labelledby="tab-btn-calibration" hidden>
         <h2>Room calibration (shadow mode)</h2>
         <details><summary>Capture protocol</summary>
-          <p>Calibrate 3 spots per room, 60 seconds each: room center,
-          far corner, and the spot actually occupied (couch arm, desk
-          chair, counter). Repeat the couch spot last. Wait 10 seconds
+          <p>Calibrate 3 spots per room, 30 seconds each: room center,
+          far corner, and occupied — where you normally sit or stand
+          (desk chair, couch, bedside, counter). Wait 10 seconds
           after arriving before starting. Bermuda stays authoritative.</p>
         </details>
         <div id="cal-summary"></div>
@@ -1223,8 +1233,11 @@ class IrkEnrollmentPanel extends HTMLElement {
           placeholder="e.g. couch arm, counter, desk chair">
         <label for="cal-duration">Dwell</label>
         <select id="cal-duration">
-          <option value="60" selected>60 seconds</option>
-          <option value="30">30 seconds</option>
+          <option value="15">15 seconds</option>
+          <option value="20">20 seconds</option>
+          <option value="30" selected>30 seconds</option>
+          <option value="45">45 seconds</option>
+          <option value="60">60 seconds</option>
           <option value="120">120 seconds</option>
         </select>
         <div>
@@ -1620,6 +1633,14 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? event.target.closest("[data-cal-room]") : null;
       if (calRoom) {
         this._calRoomClick(calRoom.dataset.calRoom);
+        return;
+      }
+      const dismissBtn = event.target.closest
+        ? event.target.closest("[data-guided-dismiss-result]") : null;
+      if (dismissBtn) {
+        this._guided.dismissedRunId =
+          dismissBtn.dataset.guidedDismissResult;
+        this._updateGuided(true);
         return;
       }
       const actionBtn = event.target.closest
@@ -3709,7 +3730,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       Object.assign(common, {
         area_ids: form.rooms || payload.selected_area_ids || [],
         spots,
-        duration_seconds: Number(form.duration) || 60,
+        duration_seconds: Number(form.duration) || 30,
         settle_seconds: Number(form.settle) || 0,
       });
     } else {
@@ -3926,6 +3947,54 @@ class IrkEnrollmentPanel extends HTMLElement {
         '<span class="hint">No enrolled devices.</span>'}</div>`;
   }
 
+  _guidedLastRunBannerHtml() {
+    const payload = this._guided.payload || {};
+    const run = (payload.recent_runs || [])
+      .find((r) => r.type === "calibration" &&
+        ["completed", "abandoned"].includes(r.status));
+    if (!run || run.id === this._guided.dismissedRunId) return "";
+    const items = run.items || [];
+    const done = items.filter((i) => i.status === "done");
+    const skipped = items.filter((i) => i.status === "skipped");
+    const failed = items.filter((i) => i.status === "error");
+    const windows = done.reduce((sum, i) => sum + (i.windows || 0), 0);
+    const rooms = [...new Set(items.map((i) => i.room).filter(Boolean))];
+    const devices = (run.devices || []).map((d) =>
+      [d.person_label, d.device_label].filter(Boolean).join(" / "))
+      .filter(Boolean);
+    const perRoom = rooms.map((room) => {
+      const roomDone = done.filter((i) => i.room === room);
+      const roomWindows = roomDone.reduce(
+        (sum, i) => sum + (i.windows || 0), 0);
+      const spots = items.filter((i) => i.room === room).map((i) =>
+        `${i.spot}: ${i.status === "done"
+          ? `${i.windows || 0} windows saved` : i.status}`).join(" · ");
+      return `<tr><td>${this._esc(room)}</td>` +
+        `<td class="num">${roomWindows}</td><td>${this._esc(spots)}</td></tr>`;
+    }).join("");
+    const ok = run.status === "completed" && done.length > 0;
+    return `<div class="cal-result-banner${ok ? " ok" : " warn-banner"}" ` +
+      `role="status" data-guided-last-result="${this._esc(run.id)}">` +
+      `<h3>${ok ? "Calibration saved" : "Calibration ended"}` +
+      `${rooms.length ? ` — ${rooms.map((r) => this._esc(r)).join(", ")}` : ""}</h3>` +
+      `<p>${done.length} spot${done.length === 1 ? "" : "s"} recorded, ` +
+      `<b>${windows} windows saved</b>` +
+      `${devices.length ? ` for ${devices.map((d) => this._esc(d)).join(", ")}` : ""}` +
+      `${skipped.length ? ` · ${skipped.length} skipped (progress kept)` : ""}` +
+      `${failed.length ? ` · ${failed.length} failed` : ""}` +
+      `${run.status === "abandoned" ? " · run abandoned, recorded spots above are kept" : ""}.</p>` +
+      (perRoom
+        ? `<div class="compact-scroll" tabindex="0" role="region" ` +
+          `aria-label="Calibration result by room">` +
+          `<table class="compact-table"><thead><tr><th scope="col">Room</th>` +
+          `<th scope="col" class="num">Windows saved</th>` +
+          `<th scope="col">Spots</th></tr></thead><tbody>${perRoom}` +
+          `</tbody></table></div>` : "") +
+      `<div class="guided-actions"><button class="secondary" ` +
+      `data-guided-dismiss-result="${this._esc(run.id)}">Dismiss</button></div>` +
+      `</div>`;
+  }
+
   _guidedSetupHtml() {
     const payload = this._guided.payload || {};
     const form = this._guided.form;
@@ -3951,10 +4020,21 @@ class IrkEnrollmentPanel extends HTMLElement {
       `</div>`;
     if (view === "calibration") {
       const selectedRooms = new Set(form.rooms || payload.selected_area_ids || []);
-      const spots = ["center", "far corner", "occupied", "boundary"].map((spot) =>
-        `<label><input type="checkbox" data-guided-spot="${spot}"` +
-        `${form.spots.includes(spot) ? " checked" : ""}> ${spot}</label>`
-      ).join("");
+      const spotHelp = {
+        "center": ["Center", "middle of the room"],
+        "far corner": ["Far corner", "corner farthest from the door"],
+        "occupied": ["Occupied",
+          "where you normally sit or stand — desk chair, couch, bedside"],
+        "boundary": ["Boundary", "just inside the doorway"],
+      };
+      const spots = ["center", "far corner", "occupied", "boundary"]
+        .map((spot) => {
+          const [label, help] = spotHelp[spot];
+          return `<label title="${this._esc(help)}">` +
+            `<input type="checkbox" data-guided-spot="${spot}"` +
+            `${form.spots.includes(spot) ? " checked" : ""}> ` +
+            `${label} <span class="sub">${this._esc(help)}</span></label>`;
+        }).join("");
       const deviceCount = this._guidedSelectedDeviceIndexes().length;
       const roomNames = (payload.areas || [])
         .filter((a) => selectedRooms.has(a.area_id)).map((a) => a.name);
@@ -3963,14 +4043,19 @@ class IrkEnrollmentPanel extends HTMLElement {
       const startLabel = `Start guided calibration (${roomPart} · ` +
         `${deviceCount} device${deviceCount === 1 ? "" : "s"})`;
       const canStart = this._guidedCanStartCalibration();
-      return this._guidedPrechecksHtml() +
+      return this._guidedLastRunBannerHtml() +
+        this._guidedPrechecksHtml() +
         this._calDiagramHtml(selectedRooms) + common +
         `<h3>Spots per room</h3><div class="guided-checks guided-spots">${spots}</div>` +
         `<div class="rowflex">` +
         `<div><label for="guided-custom-spot">Custom spot</label>` +
         `<input id="guided-custom-spot" type="text" maxlength="80" value="${this._esc(form.customSpot)}" placeholder="e.g. couch arm"></div>` +
-        `<div><label for="guided-duration">Capture seconds</label>` +
-        `<input id="guided-duration" type="number" min="15" max="300" value="${form.duration}"></div>` +
+        `<div><label for="guided-duration">Record per spot</label>` +
+        `<select id="guided-duration">` +
+        [15, 20, 30, 45, 60].map((sec) =>
+          `<option value="${sec}"${Number(form.duration) === sec ? " selected" : ""}>` +
+          `${sec} seconds (about ${Math.round(sec / 5)} windows)</option>`
+        ).join("") + `</select></div>` +
         `<div><label for="guided-settle">Settle seconds</label>` +
         `<input id="guided-settle" type="number" min="0" max="60" value="${form.settle}"></div>` +
         `</div>` +
@@ -4117,6 +4202,11 @@ class IrkEnrollmentPanel extends HTMLElement {
     ]) +
       `<div class="bar" role="img" aria-label="Guided progress ${pct}%">` +
       `<div data-guided-progress-pct="${pct}" style="width:${pct}%"></div></div>` +
+      (result && result.skipped
+        ? `<p class="cal-result-banner" role="status">Skipped ` +
+          `${this._esc(result.room || "")} / ${this._esc(result.spot || "")}. ` +
+          `Progress kept: ${progress.done || 0} done, ` +
+          `${progress.skipped || 0} skipped.</p>` : "") +
       warnings.map((warning) => `<p class="warn">${this._esc(warning)}</p>`).join("") +
       (run.error && run.phase !== "result" ? `<p class="warn">${this._esc(run.error)}</p>` : "") +
       devicesHtml +

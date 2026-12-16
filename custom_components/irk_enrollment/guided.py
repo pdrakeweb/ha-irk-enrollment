@@ -306,7 +306,7 @@ def validate_calibration_request(data: Mapping, selected_area_ids: Iterable[str]
     return {
         "area_ids": area_ids,
         "spots": spots,
-        "duration_seconds": _int(data.get("duration_seconds", 60), "duration", 15, 300),
+        "duration_seconds": _int(data.get("duration_seconds", 30), "duration", 15, 300),
         "settle_seconds": _int(data.get("settle_seconds", 10), "settle", 0, 60),
         "carry": carry,
         "door": door,
