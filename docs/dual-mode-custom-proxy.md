@@ -7,10 +7,10 @@ proxy. No OTA swap to switch, no manual mode toggle, no server involved.
 
 | State | LED | Image | Advertising | Exit |
 |---|---|---|---|---|
-| Proxy (normal) | Green | `atom-lite-dual-proxy.yaml` | None | Button press |
-| Capture window | Red | `atom-lite-dual-capture.yaml` | On, 5 min max | Button press, capture success + 15 s, or expiry |
+| Proxy (normal) | Solid green when ready; blinking green while booting/returning | `atom-lite-dual-proxy.yaml` | None | Button press |
+| Capture window | Solid red when ready; blinking red while booting/switching to capture | `atom-lite-dual-capture.yaml` | On, 5 min max | Button press, capture success + 15 s, or expiry |
 
-- Button press in proxy: set boot partition to capture image, reboot,
+- Button/HA toggle: blink target color for 1.2 s, set boot partition, reboot; boot blinks current-mode color until Wi-Fi connects and ready delay passes, then solid. Button press in proxy:
   advertising starts when NimBLE syncs. Proxy pauses for the window.
 - Button press in capture: set boot partition to proxy image, reboot.
 - Capture success: `esphome.irk_captured` event, 15 s grace for HA to
@@ -102,9 +102,9 @@ or any single image; partition switching simply stops being used.
 
 ## Hardware test checklist (Pete)
 
-1. Install script completes; green LED; Firmware Mode proxy.
+1. Install script completes; blinking green during boot, solid green when ready; Firmware Mode proxy.
 2. Bermuda sees office scanner; phone/watch distances populate.
-3. Button: red LED, Firmware Mode capture, remaining counts down,
+3. Button: blinking red, then solid red when ready; Firmware Mode capture, remaining counts down,
    scanner absent from Bermuda during window.
 4. Ceremony pair succeeds; station returns to proxy by itself;
    scanner back in Bermuda.

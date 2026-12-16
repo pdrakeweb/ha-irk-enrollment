@@ -13,7 +13,9 @@ esphome:
   on_boot:
     - priority: 200
       then:
-        - light.turn_on: mode_led
+        - light.turn_on:
+            id: mode_led
+            effect: "Blink Green"
 
 esp32:
   variant: esp32
@@ -43,6 +45,15 @@ wifi:
   password: !secret wifi_password
   power_save_mode: NONE
   fast_connect: true
+  on_connect:
+    - delay: 3s
+    - light.turn_on:
+        id: mode_led
+        effect: none
+        red: 0%
+        green: 100%
+        blue: 0%
+        brightness: 40%
   ap:
     ssid: "IRK Capture Fallback"
     password: !secret irk_capture_ap_password
@@ -76,7 +87,7 @@ binary_sensor:
       - delayed_on: 50ms
     on_press:
       then:
-        - lambda: 'id(dual)->toggle_mode_and_reboot();'
+        - script.execute: switch_mode
   - platform: template
     name: "Capture Window Active"
     id: capture_window_active
@@ -92,13 +103,29 @@ light:
     chipset: SK6812
     restore_mode: ALWAYS_OFF
     internal: true
-    on_turn_on:
-      - light.turn_on:
-          id: mode_led
-          red: 0%
-          green: 100%
-          blue: 0%
-          brightness: 40%
+    effects:
+      - strobe:
+          name: "Blink Red"
+          colors:
+            - state: true
+              brightness: 40%
+              red: 100%
+              green: 0%
+              blue: 0%
+              duration: 250ms
+            - state: false
+              duration: 250ms
+      - strobe:
+          name: "Blink Green"
+          colors:
+            - state: true
+              brightness: 40%
+              red: 0%
+              green: 100%
+              blue: 0%
+              duration: 250ms
+            - state: false
+              duration: 250ms
 
 text_sensor:
   - platform: template
@@ -160,6 +187,16 @@ button:
     id: toggle_capture_window
     icon: mdi:bluetooth-connect
     on_press:
-      - lambda: 'id(dual)->toggle_mode_and_reboot();'
+      - script.execute: switch_mode
   - platform: restart
     name: "Restart Device"
+
+script:
+  - id: switch_mode
+    mode: single
+    then:
+      - light.turn_on:
+          id: mode_led
+          effect: "Blink Red"
+      - delay: 1200ms
+      - lambda: 'id(dual)->toggle_mode_and_reboot();'
