@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.11.1 — 2026-12-16
+
+- Validation retry without recapture: a captured key that fails
+  Private BLE validation is held in memory only for 15 minutes;
+  the result page offers Retry validation. No persistence, no
+  logging of key material.
+- Stale-bond recovery guidance in the Wear OS checklist and on
+  the failure page: memorized Gear Tracker II device that errors
+  on tap means remove it there, forget in watch Bluetooth
+  settings, toggle Bluetooth, restart the app, scan fresh.
+  Renaming the station does not clear a stale bond.
+
 ## 0.11.0 — 2026-12-16
 
 - Enrollment wizard asks device kind first (Android phone,

@@ -39,6 +39,7 @@ from .const import (
     WS_ROOM_STATE,
     WS_START,
     WS_STATUS,
+    WS_RETRY_VALIDATION,
     WS_STOP,
 )
 from .core import validate_calibration_start, validate_start_request
@@ -63,6 +64,7 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_status)
     websocket_api.async_register_command(hass, ws_start_ceremony)
     websocket_api.async_register_command(hass, ws_stop_ceremony)
+    websocket_api.async_register_command(hass, ws_retry_validation)
     websocket_api.async_register_command(hass, ws_enrollments)
     websocket_api.async_register_command(hass, ws_locations)
     websocket_api.async_register_command(hass, ws_calibration)
@@ -146,6 +148,26 @@ async def ws_stop_ceremony(
         connection.send_error(msg["id"], "not_set_up", "IRK Enrollment is not set up")
         return
     await manager.async_stop_ceremony()
+    connection.send_result(msg["id"], manager.status_payload())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_RETRY_VALIDATION})
+@websocket_api.async_response
+async def ws_retry_validation(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    manager = _manager(hass)
+    if manager is None:
+        connection.send_error(msg["id"], "not_set_up", "IRK Enrollment is not set up")
+        return
+    try:
+        await manager.async_retry_validation()
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
     connection.send_result(msg["id"], manager.status_payload())
 
 

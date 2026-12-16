@@ -67,3 +67,27 @@ error code (for example `private_ble_validation_failed:irk=...`)
 so format failures and not-visible failures are distinguishable.
 An all-zero key is rejected before the flow: it means no identity
 key was distributed.
+
+## Stale bond after a failed validation (observed 2026-12-16)
+
+Galaxy Watch Ultra, Gear Tracker II: first capture landed and
+Private BLE validation failed with `irk=irk_not_found` after the
+full retry window (both byte orders tried). Subsequent ceremonies
+showed a memorized `IRK Capture` in Gear Tracker II; tapping it
+errored and no capture event fired while the station advertised.
+Renaming the station to `IRK HR 7F3A` and reverting did not fix
+it. This is a stale Android bond / memorized profile mismatch
+after the station identity refreshes between ceremonies.
+
+Recovery: remove the device in Gear Tracker II, forget
+`IRK Capture` in watch Bluetooth settings if listed, toggle
+Bluetooth, restart Gear Tracker II, scan fresh. If the memorized
+entry survives removal, clear the app storage or reinstall Gear
+Tracker II, and restart the watch.
+
+A unique advertised name per ceremony would avoid the memorized
+profile collision, but the station firmware advertises a fixed
+name per profile and the integration cannot rename it; that needs
+ESPHome component support. Until then, validation retry without
+recapture (15-minute in-memory hold) avoids needing a second
+pairing after a not-visible failure.

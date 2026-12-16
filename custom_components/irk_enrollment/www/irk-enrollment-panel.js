@@ -294,6 +294,12 @@ class IrkEnrollmentPanel extends HTMLElement {
         "IRK Capture after Start. Confirm pairing if asked.",
       "After capture, remove the IRK Capture sensor in Gear Tracker II " +
         "so the watch advertises freely again.",
+      "If Gear Tracker II shows a memorized IRK Capture that errors " +
+        "on tap and no capture lands, the bond is stale: remove the " +
+        "device in Gear Tracker II, forget IRK Capture in watch " +
+        "Bluetooth settings if listed, toggle Bluetooth, restart " +
+        "Gear Tracker II, and scan fresh. Renaming the station does " +
+        "not clear a stale bond.",
       nearProxy,
     ];
     if (kind === "apple-watch") return [
@@ -391,6 +397,22 @@ class IrkEnrollmentPanel extends HTMLElement {
       });
     } catch (err) {
       this._error = (err && err.message) || "Stop failed";
+    }
+    this._busy = false;
+    this._update();
+    this._refresh();
+  }
+
+  async _retryValidation() {
+    this._busy = true;
+    this._error = null;
+    this._update();
+    try {
+      this._status = await this._hass.callWS({
+        type: "irk_enrollment/retry_validation",
+      });
+    } catch (err) {
+      this._error = (err && err.message) || "Validation retry failed";
     }
     this._busy = false;
     this._update();
@@ -961,6 +983,7 @@ class IrkEnrollmentPanel extends HTMLElement {
           </table>
           <p class="hint" id="verify-guidance"></p>
           <p class="hint" id="verification-help"></p>
+          <button class="secondary" id="retry-validation" hidden>Retry validation (no recapture)</button>
           <button class="secondary" id="retry">Capture again</button>
           <button class="primary" id="done">Done</button>
         </div>
@@ -1080,6 +1103,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     });
     root.getElementById("start").addEventListener("click", () => this._start());
     root.getElementById("stop").addEventListener("click", () => this._stop());
+    root.getElementById("retry-validation").addEventListener("click", () =>
+      this._retryValidation());
     root.getElementById("retry").addEventListener("click", () => {
       this._step = 1;
       root.getElementById("consent").checked = false;
@@ -4027,6 +4052,10 @@ class IrkEnrollmentPanel extends HTMLElement {
         : "No ceremony result yet."
     );
     setText("verify-outcome", outcome || "-");
+    const retryValidationBtn = root.getElementById("retry-validation");
+    if (retryValidationBtn) {
+      retryValidationBtn.hidden = !s.validation_retry_available;
+    }
     setText(
       "verify-verification",
       {
@@ -4065,10 +4094,13 @@ class IrkEnrollmentPanel extends HTMLElement {
     setText(
       "verify-guidance",
       outcome.startsWith("private_ble_validation_failed")
-        ? "Private BLE could not validate the capture. Wake the " +
-            "device, remove the sensor from Gear Tracker II if used, " +
-            "keep it near a Bluetooth proxy, forget any partial " +
-            "pairing, then capture again."
+        ? "Private BLE could not validate the capture (irk_not_found " +
+            "means no proxy saw a resolvable address for this key). " +
+            "Wake the device, remove the sensor from Gear Tracker II, " +
+            "keep it near a Bluetooth proxy, then Retry validation: " +
+            "no recapture needed for 15 minutes. If Gear Tracker II " +
+            "shows a memorized IRK Capture that errors on tap, clear " +
+            "the stale bond before capturing again."
         : failed
         ? "Check station power and Wi-Fi, forget any partial pairing " +
             "on the device, then capture again."

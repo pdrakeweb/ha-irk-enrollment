@@ -635,7 +635,7 @@ class MapViewPanelTest(unittest.TestCase):
         # Every irk_enrollment/* name the panel mentions must be a
         # real backend command (const.py WS_* values).
         backend = {
-            "status", "start_ceremony", "stop_ceremony", "enrollments",
+            "status", "start_ceremony", "stop_ceremony", "retry_validation", "enrollments",
             "locations", "calibration", "calibration_start",
             "calibration_cancel", "calibration_delete",
             "calibration_export", "calibration_import", "locating",

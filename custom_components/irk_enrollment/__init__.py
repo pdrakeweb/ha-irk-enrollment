@@ -104,6 +104,11 @@ class EnrollmentManager:
         self.store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self.records: list[dict] = []
         self.pending: ConsentRecord | None = None
+        # Captured key held in memory only, bounded, so validation
+        # can retry without recapture when a stale bond blocks
+        # re-pairing. Never persisted or logged.
+        self._validation_retry_irk: str | None = None
+        self._validation_retry_until = 0.0
         timeout = float(
             _option(
                 entry, CONF_ADVERTISING_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES
@@ -264,7 +269,7 @@ class EnrollmentManager:
             and switch.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
         )
         loaded, tracker_home, bermuda_present = self._verify_checks()
-        return status_payload(
+        payload = status_payload(
             ceremony_state=derive_ceremony_state(
                 pending=self.pending is not None,
                 waiting_for_station=self.waiting_for_station,
@@ -310,6 +315,11 @@ class EnrollmentManager:
                 else None
             ),
         )
+        payload["validation_retry_available"] = bool(
+            self._validation_retry_irk
+            and time.monotonic() < self._validation_retry_until
+        )
+        return payload
 
     def enrollment_rows(self) -> list[dict]:
         return enrollment_rows(self.records)
@@ -590,6 +600,11 @@ class EnrollmentManager:
             )
         elif _option(self.entry, CONF_AUTO_CREATE_PRIVATE_BLE, True):
             outcome = await self._async_create_private_ble(capture.irk)
+            if outcome.startswith("private_ble_validation_failed"):
+                self._validation_retry_irk = capture.irk
+                self._validation_retry_until = time.monotonic() + 900
+            else:
+                self._validation_retry_irk = None
 
         self._cancel_station_wait()
         if _option(self.entry, CONF_PURGE_AFTER_CAPTURE, True):
@@ -607,6 +622,35 @@ class EnrollmentManager:
             self.pending = None
             await self._async_save()
         self.last_outcome = outcome
+
+    async def async_retry_validation(self) -> str:
+        """Retry Private BLE validation from the in-memory capture.
+
+        No recapture needed: use after waking the device, removing
+        a stale sensor/bond, or moving near a proxy. Bounded to
+        15 minutes after capture; key never leaves memory.
+        """
+        if (
+            not self._validation_retry_irk
+            or time.monotonic() >= self._validation_retry_until
+        ):
+            self._validation_retry_irk = None
+            raise ValueError(
+                "no captured key is held for validation retry; "
+                "capture again"
+            )
+        outcome = await self._async_create_private_ble(
+            self._validation_retry_irk
+        )
+        if not outcome.startswith("private_ble_validation_failed"):
+            self._validation_retry_irk = None
+        self.last_outcome = outcome
+        if self.records and str(
+            self.records[-1].get("outcome", "")
+        ).startswith("private_ble_validation_failed"):
+            self.records[-1]["outcome"] = outcome
+            await self._async_save()
+        return outcome
 
     async def _async_create_private_ble(self, irk: str) -> str:
         """Drive the Private BLE Device config flow with the IRK in memory.
