@@ -281,7 +281,11 @@ explicit decision. Design and brainstorm:
   per-proxy `distance_to_*` entities if they are disabled — except
   entities disabled by the user, which are never re-enabled. Entities
   it enables are recorded in a rollback list. Untracked devices are
-  untouched.
+  untouched. Proxy Health separately reports scanner connection,
+  last BLE advertisement from any device (stationary Airthings /
+  tank sensors count), last tracked-device sighting, and distinct
+  devices heard in 5 minutes; untracked addresses are hashed in
+  memory only for the count and never persisted or shown.
 - Each per-proxy distance is debounced in the log domain: censoring
   above 90 ft, q35 warm-up seed, ratio gate with level-agreeing step
   confirmation, q35 window + EMA, log-rate cap, stale/absent after

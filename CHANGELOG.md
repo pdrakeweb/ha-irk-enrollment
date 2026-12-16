@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.0 — 2026-12-16
+
+- Proxy Health separates Connected, Last BLE advertisement (any
+  device; stationary Airthings/Mopeka count), Last tracked device,
+  devices heard in 5 minutes, and tracked devices. No tracked
+  sighting no longer reads stale when scanner is connected/hearing
+  BLE advertisements.
+- Locations grouped by location and Find Devices share identical
+  expandable device detail.
+
 ## 0.11.9 — 2026-12-16
 
 - Alias expansion includes ESP32 consecutive interface MACs

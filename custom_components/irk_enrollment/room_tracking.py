@@ -26,6 +26,7 @@ unknown. It never freezes at a stale confident room.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import math
@@ -176,7 +177,10 @@ class RoomTracker:
         self._entity_map: dict[str, tuple[str, str]] = {}
         self._device_proxies: dict[str, set[str]] = {}
         self._proxy_names: dict[str, str] = {}
-        self._proxy_heartbeat: dict[str, float] = {}  # proxy -> mono
+        self._proxy_heartbeat: dict[str, float] = {}  # tracked -> mono
+        self._ble_last_advertisement: dict[str, float] = {}
+        self._ble_devices: dict[str, dict[str, float]] = {}
+        self._ble_callback_unsub = None
         self._raw: dict[str, dict[str, tuple[float, float]]] = {}
         self._last_seen_epoch: dict[str, float] = {}
         self._last_tick_mono: dict[str, float] = {}
@@ -254,11 +258,82 @@ class RoomTracker:
 
     async def async_start(self) -> None:
         self._rediscover()
+        self._start_ble_advertisement_tracking()
         self._tick_unsub = async_track_time_interval(
             self.hass, self._async_tick, timedelta(seconds=ROOM_TICK_SECONDS)
         )
 
+    def _start_ble_advertisement_tracking(self) -> None:
+        """Track last advertisement per scanner, all BLE devices.
+
+        Stationary devices (Airthings, Mopeka tank sensor) prove a
+        proxy is scanning even when no tracked person-device is in
+        range. Passive matcher only; no active-scan requests.
+        """
+        if self._ble_callback_unsub is not None:
+            return
+        try:
+            from homeassistant.components import bluetooth
+        except Exception:  # bluetooth component unavailable
+            _LOGGER.debug("Bluetooth component unavailable", exc_info=True)
+            return
+        try:
+            self._ble_callback_unsub = bluetooth.async_register_callback(
+                self.hass,
+                self._async_ble_advertisement,
+                {"connectable": False},
+                bluetooth.BluetoothScanningMode.PASSIVE,
+            )
+        except Exception:
+            _LOGGER.exception("BLE advertisement tracking failed to start")
+            self._ble_callback_unsub = None
+
+    @callback
+    def _async_ble_advertisement(self, service_info, change) -> None:
+        source = str(getattr(service_info, "source", "") or "").lower()
+        address = str(getattr(service_info, "address", "") or "").lower()
+        if not source or not address:
+            return
+        now_mono = time.monotonic()
+        stamp = getattr(service_info, "time", None)
+        try:
+            stamp = float(stamp) if stamp is not None else now_mono
+        except (TypeError, ValueError):
+            stamp = now_mono
+        # Replay can carry old monotonic stamps; never future-date.
+        stamp = min(stamp, now_mono)
+        if stamp > self._ble_last_advertisement.get(source, 0.0):
+            self._ble_last_advertisement[source] = stamp
+        devices = self._ble_devices.setdefault(source, {})
+        # Distinct count only: hashed address, memory only.
+        address_ref = hashlib.sha256(address.encode()).hexdigest()[:16]
+        if stamp > devices.get(address_ref, 0.0):
+            devices[address_ref] = stamp
+        # Bound memory: drop sightings older than one hour.
+        cutoff = now_mono - 3600
+        for addr, seen in list(devices.items()):
+            if seen < cutoff:
+                del devices[addr]
+
+    def _current_scanner_sources(self) -> set[str] | None:
+        """Connected scanner sources, or None if API unavailable."""
+        try:
+            from homeassistant.components import bluetooth
+
+            scanners = bluetooth.async_current_scanners(self.hass)
+        except Exception:
+            _LOGGER.debug("Current scanners unavailable", exc_info=True)
+            return None
+        return {
+            str(getattr(scanner, "source", "") or "").lower()
+            for scanner in scanners
+            if getattr(scanner, "source", None)
+        }
+
     def async_stop(self) -> None:
+        if self._ble_callback_unsub is not None:
+            self._ble_callback_unsub()
+            self._ble_callback_unsub = None
         if self._tick_unsub is not None:
             self._tick_unsub()
             self._tick_unsub = None
@@ -1340,75 +1415,110 @@ class RoomTracker:
         }
 
     def proxy_health_payload(self) -> dict:
+        """Proxy connection and advertisement health, all BLE devices.
+
+        Separate signals, plainly labeled:
+        - connected: scanner currently registered with HA Bluetooth
+        - last BLE advertisement: any device, stationary included
+        - last tracked device: consented person-device only
+        A proxy hearing Airthings/Mopeka but no tracked device is
+        connected and scanning, never "stale".
+        """
         now_mono = time.monotonic()
         config, _ = self._effective_config()
-        online = self._online_proxies(now_mono)
+        scanner_sources = self._current_scanner_sources()
+        window_s = 300
+        groups: dict[str, list[str]] = {}
+        for proxy_id, name in self._proxy_names.items():
+            groups.setdefault(" ".join(str(name).split()).casefold(), []).append(proxy_id)
         proxies = []
-        for proxy_id, name in sorted(
-            self._proxy_names.items(), key=lambda kv: kv[1]
-        ):
-            heartbeat = self._proxy_heartbeat.get(proxy_id)
-            accepted = rejected = censored = heard_by = 0
+        for proxy_ids in groups.values():
+            name = self._proxy_names[proxy_ids[0]]
+            # Counts/location from freshest tracked alias; connection
+            # and BLE sightings aggregate across alias scanner ids.
+            canonical = max(
+                proxy_ids,
+                key=lambda pid: self._proxy_heartbeat.get(pid, 0.0),
+            )
+            accepted = rejected = censored = tracked_heard = 0
             for bank in self._banks.values():
-                debouncer = bank.get(proxy_id)
+                debouncer = bank.get(canonical)
                 if debouncer is None:
                     continue
                 accepted += debouncer.accepted
                 rejected += debouncer.rejected
                 censored += debouncer.censored_far
                 if debouncer.value(now_mono) is not None:
-                    heard_by += 1
+                    tracked_heard += 1
+            tracked_stamp = max(
+                (self._proxy_heartbeat.get(pid, 0.0) for pid in proxy_ids),
+                default=0.0,
+            ) or None
+            ble_stamp = max(
+                (self._ble_last_advertisement.get(pid.lower(), 0.0)
+                 for pid in proxy_ids),
+                default=0.0,
+            ) or None
+            ble_devices: set[str] = set()
+            for pid in proxy_ids:
+                for address, seen in self._ble_devices.get(pid.lower(), {}).items():
+                    if now_mono - seen <= window_s:
+                        ble_devices.add(address)
+            if scanner_sources is None:
+                connected = None
+            else:
+                connected = any(
+                    pid.lower() in scanner_sources for pid in proxy_ids
+                )
+            ble_age = (
+                round(now_mono - ble_stamp, 1) if ble_stamp else None
+            )
+            tracked_age = (
+                round(now_mono - tracked_stamp, 1) if tracked_stamp else None
+            )
+            online = bool(connected) or (
+                connected is None and ble_age is not None and ble_age <= window_s
+            )
+            location = next(
+                (
+                    loc for pid in proxy_ids
+                    if (loc := proxy_location_for(config, proxy_ref(pid)))
+                ),
+                None,
+            )
             proxies.append(
                 {
-                    "proxy_id": proxy_ref(proxy_id),
+                    "proxy_id": proxy_ref(canonical),
                     "proxy": name,
-                    "online": proxy_id in online,
-                    "heartbeat_age_s": (
-                        round(now_mono - heartbeat, 1)
-                        if heartbeat is not None
-                        else None
+                    "connected": connected,
+                    "online": online,
+                    "online_basis": "scanner_connection_and_ble_advertisements",
+                    "heartbeat_state": (
+                        "connected" if connected
+                        else "not_connected" if connected is False
+                        else "unknown"
                     ),
-                    "heard_by_devices": heard_by,
-                    "devices_heard": heard_by,
-                    "scanner_registered": True,
+                    "last_ble_advertisement_age_s": ble_age,
+                    "last_tracked_device_age_s": tracked_age,
+                    # Compatibility alias: tracked-device age only.
+                    "heartbeat_age_s": tracked_age,
+                    "ble_devices_heard": len(ble_devices),
+                    "ble_devices_window_s": window_s,
+                    "tracked_devices_heard": tracked_heard,
+                    "heard_by_devices": tracked_heard,
+                    "devices_heard": len(ble_devices),
+                    "scanner_registered": connected,
                     "accepted": accepted,
                     "rejected": rejected,
                     "censored_far": censored,
-                    "location": proxy_location_for(
-                        config, proxy_ref(proxy_id)
+                    "location": location,
+                    "sighting_state": (
+                        "hearing_ble_devices" if ble_devices
+                        else "no_recent_ble_advertisement"
                     ),
                 }
             )
-        # Bermuda keeps distance entities for stale scanner
-        # addresses, so one physical proxy can appear twice.
-        # Collapse by name, keeping the freshest heartbeat. Online
-        # here means "heard a tracked device recently"; a proxy
-        # with no heartbeat may still be scanning (Bermuda scanner
-        # count is the authority for that), so report it unknown,
-        # not offline.
-        by_name: dict[str, dict] = {}
-        for row in proxies:
-            current = by_name.get(row["proxy"])
-            if current is None or (
-                row["heartbeat_age_s"] is not None
-                and (
-                    current["heartbeat_age_s"] is None
-                    or row["heartbeat_age_s"] < current["heartbeat_age_s"]
-                )
-            ):
-                by_name[row["proxy"]] = row
-        deduped = sorted(by_name.values(), key=lambda r: r["proxy"])
-        for row in deduped:
-            row["online_basis"] = "tracked_device_heartbeat"
-            row["heartbeat_state"] = (
-                "online" if row["online"]
-                else "stale" if row["heartbeat_age_s"] is not None
-                else "unknown"
-            )
-            row["sighting_state"] = (
-                "hearing_tracked_devices" if row["heard_by_devices"]
-                else "no_recent_tracked_device_sighting"
-            )
+        deduped = sorted(proxies, key=lambda r: r["proxy"])
         def _bermuda_count(entity_id: str) -> int | None:
             state = self.hass.states.get(entity_id)
             try:

@@ -419,8 +419,7 @@ class CalibrationPanelTest(unittest.TestCase):
               / "custom_components/irk_enrollment/www/irk-enrollment-panel.js"
               ).read_text()
         for marker in ("Room calibration (shadow mode)",
-                       "Classifier (shadow)", "Debounced per-proxy",
-                       "irk_enrollment/calibration_start",
+                       "Classifier (shadow)",                        "irk_enrollment/calibration_start",
                        "irk_enrollment/calibration_export",
                        "irk_enrollment/calibration_import",
                        "Bermuda stays authoritative",
@@ -605,7 +604,9 @@ class ShadowLocationsPanelTest(unittest.TestCase):
             "Credible set", "credible_set", "credible_set_probs",
             "confirmed_room", "device_detection", "Device detection by proxy",
             "Proxy Health", "tab-proxy-health", "Bermuda active proxies",
-            "Debounced per-proxy", "Calibration windows",
+            "Connected proxies", "Last BLE advertisement",
+            "Last tracked device", "Devices heard (5m)",
+            "Calibration windows",
             '"known"', '"between"', '"unknown"',
             "First-run checklist", "Select locating areas",
             "Calibrate 3 spots per room",
@@ -780,7 +781,7 @@ class FindDevicesPanelTest(unittest.TestCase):
             "classifier_confidence", "nearest_proxy",
             "nearest_proxy_distance_ft", "toFixed(1)} ft",
             "None heard", "distance unknown",
-            "last_seen", "data_age_seconds", "last seen unknown",
+            "last_seen", "data_age_seconds",
             "proxies_heard", "Proxies heard",
             "tracker_state", "verification", "guidance",
             "stale: seconds > 900", 'badge">stale</span>',
@@ -794,7 +795,7 @@ class FindDevicesPanelTest(unittest.TestCase):
             self.assertIn(marker, js)
         # Confidence bar width is the exact percentage (shared _bar).
         self.assertIn("this._bar(pct, \"Confidence\")", js)
-        self.assertIn('`<span class="sub">${pct}%</span>`', js)
+        self.assertIn('Confidence ${pct == null ? "-" : pct + "%"}', js)
 
     def test_ring_button_only_when_supported(self):
         js = _panel_js()
@@ -803,6 +804,24 @@ class FindDevicesPanelTest(unittest.TestCase):
         # No ring websocket command is invented.
         self.assertNotIn("irk_enrollment/ring", js)
         self.assertIn("no ring command is", js)
+
+    def test_locations_and_find_share_identical_detail(self):
+        js = _panel_js()
+        # One shared row + detail renderer for both tabs.
+        self.assertEqual(js.count("_deviceDetailHtml(raw) {"), 1)
+        self.assertGreaterEqual(js.count("_deviceRowHtml(device, index"), 3)
+        self.assertIn('"data-loc-toggle"', js)
+        self.assertIn('"data-find-toggle"', js)
+        # Locations groups devices under rooms with counts.
+        locations = js.split("_locationsHtml() {", 1)[1].split(
+            "// ---- map view", 1)[0]
+        self.assertIn("groups", locations)
+        self.assertIn("device${items.length === 1", locations)
+        # Detection table: heard rows with data, quiet proxies
+        # collapsed, no empty-row table.
+        self.assertIn("Not heard by ${quiet.length}", js)
+        self.assertIn("Not heard by any proxy recently.", js)
+        self.assertIn("Last detected", js)
 
     def test_poll_only_when_active_and_focus_safe(self):
         js = _panel_js()

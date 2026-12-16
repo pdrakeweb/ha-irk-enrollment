@@ -971,5 +971,45 @@ class GuidedTrackerTest(unittest.TestCase):
         self.assertEqual(payload["prechecks"]["unknown_pairs"], 1)
 
 
+class ProxyHealthAllBleTest(unittest.TestCase):
+    def test_stationary_devices_count_not_stale(self):
+        hass, manager, tracker = make_tracker()
+        basement = "00:e0:4c:43:c0:d4"
+        barn = "3c:8a:1f:86:84:20"
+        tracker._proxy_names = {
+            basement: "Basement Bluetooth Adapter",
+            barn: "Barn Bluetooth Gateway",
+        }
+        tracker._proxy_heartbeat = {}
+        tracker._current_scanner_sources = lambda: {basement, barn}
+        real_time = rt.time
+        rt.time = SimpleNamespace(monotonic=lambda: 1000.0, time=lambda: 0.0)
+        try:
+            tracker._async_ble_advertisement(
+                SimpleNamespace(source=basement, address="cc:b5:4c:42:4d:72", time=995.0),
+                None,
+            )
+            tracker._async_ble_advertisement(
+                SimpleNamespace(source=barn, address="aa:bb:cc:dd:ee:99", time=990.0),
+                None,
+            )
+            rows = {r["proxy"]: r for r in tracker.proxy_health_payload()["proxies"]}
+        finally:
+            rt.time = real_time
+        for name, age in (
+            ("Basement Bluetooth Adapter", 5.0),
+            ("Barn Bluetooth Gateway", 10.0),
+        ):
+            row = rows[name]
+            self.assertTrue(row["connected"])
+            self.assertTrue(row["online"])
+            self.assertEqual(row["heartbeat_state"], "connected")
+            self.assertEqual(row["last_ble_advertisement_age_s"], age)
+            self.assertIsNone(row["last_tracked_device_age_s"])
+            self.assertEqual(row["ble_devices_heard"], 1)
+            self.assertEqual(row["tracked_devices_heard"], 0)
+            self.assertNotIn("stale", json.dumps(row))
+
+
 if __name__ == "__main__":
     unittest.main()

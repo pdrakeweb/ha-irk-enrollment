@@ -4,6 +4,7 @@
   ],
   "config_flow": true,
   "dependencies": [
+    "bluetooth_adapters",
     "frontend",
     "panel_custom",
     "websocket_api"
@@ -15,5 +16,5 @@
   "issue_tracker": "https://github.com/pdrakeweb/ha-irk-enrollment/issues",
   "name": "IRK Enrollment",
   "requirements": [],
-  "version": "0.11.9"
+  "version": "0.12.0"
 }

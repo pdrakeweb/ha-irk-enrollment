@@ -516,6 +516,31 @@ class EnrollmentManager:
                     "verification": row.get("verification"),
                     "guidance": guidance,
                     "ring_supported": False,
+                    # Full detail fields, identical to the Locations
+                    # payload, so both tabs render one shared device
+                    # detail card from the same data.
+                    "area": bermuda,
+                    "classifier_runner_up": row.get(
+                        "classifier_runner_up"
+                    ),
+                    "classifier_model": row.get("classifier_model"),
+                    "classifier_agrees": row.get("classifier_agrees"),
+                    "credible_rooms": row.get("credible_rooms") or [],
+                    "credible_set": row.get("credible_set") or [],
+                    "belief": row.get("belief") or {},
+                    "belief_by_room": row.get("belief_by_room") or {},
+                    "debounced_distances": row.get(
+                        "debounced_distances"
+                    )
+                    or [],
+                    "calibration_windows": row.get(
+                        "calibration_windows"
+                    ),
+                    "verification_evidence": row.get(
+                        "verification_evidence"
+                    ),
+                    "last_updated": row.get("last_updated"),
+                    "proxies_online": row.get("proxies_online"),
                 }
             )
         return {"devices": rows, "shadow": True, "experimental": True}

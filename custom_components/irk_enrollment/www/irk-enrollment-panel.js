@@ -54,6 +54,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     // is fetched lazily on first open and cached; polls only redraw
     // device dots from the locations payload already loaded.
     this._locView = "list";
+    this._locExpanded = {};
     this._map = {
       loaded: false, loading: false, error: null,
       doc: null, source: null, floorId: null,
@@ -1233,6 +1234,17 @@ class IrkEnrollmentPanel extends HTMLElement {
       this._find.message = null;
       this._updateFindDevices(true);
     });
+    root.getElementById("locations").addEventListener("click", (event) => {
+      const toggle = event.target.closest
+        ? event.target.closest("[data-loc-toggle]") : null;
+      if (!toggle) return;
+      const key = toggle.dataset.locToggle;
+      this._locExpanded[key] = !this._locExpanded[key];
+      this._update();
+      const again = root.querySelector(
+        `[data-loc-toggle="${CSS.escape(key)}"]`);
+      if (again) again.focus();
+    });
     root.getElementById("find-results").addEventListener("click", (event) => {
       const toggle = event.target.closest
         ? event.target.closest("[data-find-toggle]") : null;
@@ -1341,6 +1353,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         (r.debounced_ft != null ? "heard" : "no_recent_sighting"),
       distance: r.debounced_ft != null ? r.debounced_ft : r.distance_ft,
       raw: r.raw_ft,
+      rssi: r.rssi != null ? r.rssi : r.rssi_dbm,
       age: r.last_detected_age_s,
     }));
     const rank = (r) => r.detection === "heard" ? 3
@@ -1354,22 +1367,48 @@ class IrkEnrollmentPanel extends HTMLElement {
   }
 
   _detectionTable(source) {
+    // Useful rows only: proxies that heard this device, nearest
+    // first, with distance and last-detected age. Proxies with no
+    // sighting collapse into one quiet line instead of a table of
+    // empty rows. Proxy connection/health lives in Proxy Health.
     const rows = this._detectionRows(source);
     if (!rows.length) return '<p class="hint">No proxy detection data.</p>';
-    const label = (r) => r.detection === "heard" ? "heard"
-      : r.detection === "not_heard" ? "not heard" : "no recent sighting";
     const age = (v) => v == null ? "-"
       : v < 60 ? `${Math.round(v)}s ago`
       : v < 3600 ? `${Math.floor(v / 60)}m ago`
       : `${Math.floor(v / 3600)}h ago`;
+    const heard = rows.filter((r) => r.detection === "heard")
+      .sort((a, b) => (a.distance == null ? Infinity : a.distance) -
+        (b.distance == null ? Infinity : b.distance));
+    const quiet = rows.filter((r) => r.detection !== "heard");
+    const quietHtml = quiet.length
+      ? `<details><summary class="hint">Not heard by ${quiet.length} ` +
+        `prox${quiet.length === 1 ? "y" : "ies"}</summary>` +
+        `<p class="hint">${quiet.map((r) =>
+          `${this._esc(r.name)} (${r.detection === "not_heard"
+            ? "not heard" : "no recent sighting"}` +
+          `${r.age == null ? "" : `, last ${age(r.age)}`})`
+        ).join(", ")}</p></details>`
+      : "";
+    if (!heard.length) {
+      return '<p class="hint">Not heard by any proxy recently.</p>' +
+        quietHtml;
+    }
+    const hasRssi = heard.some((r) => r.rssi != null);
     return `<div class="table-wrap"><table aria-label="Device detection by proxy">` +
-      `<thead><tr><th scope="col">Proxy</th><th scope="col">Detection</th>` +
-      `<th scope="col">Distance</th><th scope="col">Last detected</th></tr></thead><tbody>` +
-      rows.map((r) => `<tr><td>${this._esc(r.name)}</td>` +
-        `<td><span class="dot ${r.detection === "heard" ? "online" : ""}"></span>${label(r)}</td>` +
+      `<thead><tr><th scope="col">Proxy</th>` +
+      `<th scope="col">Distance</th>` +
+      (hasRssi ? `<th scope="col">RSSI</th>` : "") +
+      `<th scope="col">Raw</th><th scope="col">Last detected</th></tr></thead><tbody>` +
+      heard.map((r) => `<tr><td><span class="dot online"></span>` +
+        `${this._esc(r.name)}</td>` +
         `<td>${r.distance == null ? "-" : `${Number(r.distance).toFixed(1)} ft`}</td>` +
+        (hasRssi
+          ? `<td>${r.rssi == null ? "-" : `${Math.round(r.rssi)} dBm`}</td>`
+          : "") +
+        `<td>${r.raw == null ? "-" : `${Number(r.raw).toFixed(1)} ft`}</td>` +
         `<td>${age(r.age)}</td></tr>`).join("") +
-      `</tbody></table></div>`;
+      `</tbody></table></div>` + quietHtml;
   }
 
   async _loadProxyHealth() {
@@ -1398,7 +1437,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const payload = ph.payload || {};
     const proxies = Array.isArray(payload.proxies) ? payload.proxies : [];
     const bermuda = payload.bermuda || {};
-    const onlineCount = proxies.filter((r) => r.online).length;
+    const onlineCount = proxies.filter((r) => r.connected || r.online).length;
     const tile = (num, lbl) =>
       `<div class="tile"><div class="num">${num == null ? "-" : num}</div>` +
       `<div class="lbl">${lbl}</div></div>`;
@@ -1407,7 +1446,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       tile(bermuda.total_proxies, "Bermuda total proxies") +
       tile(bermuda.visible_devices, "Bermuda visible devices") +
       tile(bermuda.total_devices, "Bermuda total devices") +
-      tile(`${onlineCount}/${proxies.length}`, "Heartbeat online") +
+      tile(`${onlineCount}/${proxies.length}`, "Connected proxies") +
       `</div>`;
     if (!proxies.length) return tiles + '<p class="hint">No proxies registered.</p>';
     const location = (loc) => {
@@ -1415,23 +1454,30 @@ class IrkEnrollmentPanel extends HTMLElement {
       const rooms = loc.room_ids || loc.rooms || [];
       return rooms.length ? rooms.join(", ") : loc.mode || "-";
     };
+    const age = (v) => v == null ? "-"
+      : v < 60 ? `${Math.round(v)}s ago`
+      : v < 3600 ? `${Math.floor(v / 60)}m ago`
+      : `${Math.floor(v / 3600)}h ago`;
     const rows = proxies.map((r) => {
-      const state = r.heartbeat_state || (r.online ? "online" : "unknown");
-      const cls = state === "online" ? "online"
-        : state === "stale" ? "offline" : "";
+      const connected = r.connected === true ? "Connected"
+        : r.connected === false ? "Not connected" : "Unknown";
+      const cls = r.connected ? "online" : r.connected === false ? "offline" : "";
       return `<tr><td><span class="dot ${cls}"></span>${this._esc(r.proxy || "-")}</td>` +
-        `<td>${this._esc(state)}</td>` +
-        `<td>${r.heartbeat_age_s == null ? "-" : `${Math.round(r.heartbeat_age_s)}s`}</td>` +
-        `<td>${r.scanner_registered ? "registered" : "-"}</td>` +
-        `<td>${r.devices_heard != null ? r.devices_heard : r.heard_by_devices != null ? r.heard_by_devices : "-"}</td>` +
+        `<td>${connected}</td>` +
+        `<td>${age(r.last_ble_advertisement_age_s)}</td>` +
+        `<td>${age(r.last_tracked_device_age_s)}</td>` +
+        `<td>${r.ble_devices_heard != null ? r.ble_devices_heard : r.devices_heard != null ? r.devices_heard : "-"}</td>` +
+        `<td>${r.tracked_devices_heard != null ? r.tracked_devices_heard : "-"}</td>` +
         `<td>${r.accepted == null ? "-" : r.accepted} / ${r.rejected == null ? "-" : r.rejected} / ${r.censored_far == null ? "-" : r.censored_far}</td>` +
         `<td>${this._esc(location(r.location))}</td></tr>`;
     }).join("");
     return tiles +
       `<div class="table-wrap"><table aria-label="Proxy health">` +
-      `<thead><tr><th scope="col">Proxy</th><th scope="col">State</th>` +
-      `<th scope="col">Heartbeat age</th><th scope="col">Scanner</th>` +
-      `<th scope="col">Devices heard</th>` +
+      `<thead><tr><th scope="col">Proxy</th><th scope="col">Connected</th>` +
+      `<th scope="col">Last BLE advertisement</th>` +
+      `<th scope="col">Last tracked device</th>` +
+      `<th scope="col">Devices heard (5m)</th>` +
+      `<th scope="col">Tracked devices</th>` +
       `<th scope="col">Accepted / rejected / censored</th>` +
       `<th scope="col">Location</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   }
@@ -1482,49 +1528,67 @@ class IrkEnrollmentPanel extends HTMLElement {
       `</ul>`;
   }
 
-  _locationsHtml() {
-    if (!this._locations.length) {
-      return '<p class="hint">No IRK devices yet. Enroll a device in ' +
-        "the New Enrollment tab and its room location will appear here.</p>";
+  // ---- shared device row + detail ---------------------------------
+  // Locations and Find Devices render the identical collapsed row
+  // (name / signal / location) and the identical expanded detail
+  // card from the same fields; only grouping/search differ.
+  _deviceKey(device, index) {
+    return `${device.person_label || ""}|${device.device_label || index}`;
+  }
+
+  _deviceRoom(device) {
+    if (device.confirmed_room) {
+      return { room: device.confirmed_room, source: "confirmed" };
     }
-    return this._locations.map((raw) => {
-      const loc = this._shadowOf(raw);
-      const who = [loc.person_label, loc.device_label].filter(Boolean).join(" / ");
-      const pct = this._pct(loc.classifier_confidence);
-      const status = loc.status || loc.classifier_status ||
-        (loc.classifier_room ? (pct != null && pct >= 50 ? "known" : "between")
-          : "unknown");
-      const bermuda = loc.area || loc.bermuda_area || "Awaiting Bermuda";
-      const agrees = loc.classifier_agrees;
-      // Backend: credible_set holds area ids, credible_rooms the
-      // matching names; belief is keyed by area id, belief_by_room
-      // by name. Display names, probabilities from belief_by_room.
-      const credibleNames = (loc.credible_rooms && loc.credible_rooms.length)
-        ? loc.credible_rooms
-        : (loc.credible_set || []).map((entry) =>
-            typeof entry === "string" ? this._areaName(entry)
-              : entry.room || entry.area);
-      const credible = credibleNames.map((room) => {
-        const prob = this._pct((loc.belief_by_room || {})[room] != null
-          ? loc.belief_by_room[room]
-          : (loc.credible_set_probs || {})[room]);
-        return `<span class="chip">${this._esc(room)}${prob == null ? "" : ` ${prob}%`}</span>`;
-      }).join("");
-      const beliefSource = loc.belief_by_room &&
-          Object.keys(loc.belief_by_room).length
-        ? loc.belief_by_room : loc.belief;
-      const belief = beliefSource && typeof beliefSource === "object"
-        ? Object.entries(beliefSource)
-            .map(([room, p]) => [room, this._pct(p)])
-            .filter(([, p]) => p != null)
-            .sort((a, b) => b[1] - a[1]).slice(0, 5)
-        : [];
-      const debounced = loc.debounced_distances || [];
-      const detection = loc.device_detection || [];
-      const updated = loc.last_updated
-        ? new Date(loc.last_updated).toLocaleTimeString() : "-";
-      return `<h3>${this._esc(who)} <span class="badge">Shadow</span>
-        <span class="badge">${this._esc(status)}</span></h3>
+    if (device.classifier_room) {
+      return { room: device.classifier_room, source: "classifier, unconfirmed" };
+    }
+    const bermuda = device.bermuda_area || device.area;
+    if (bermuda) return { room: bermuda, source: "Bermuda" };
+    return { room: "Unknown", source: "no room reported" };
+  }
+
+  _deviceDetailHtml(raw) {
+    const loc = this._shadowOf(raw);
+    // missing data must read Unknown, never 0%: guard before _pct.
+    const pct = loc.classifier_confidence == null ||
+        loc.classifier_confidence === ""
+      ? null : this._pct(loc.classifier_confidence);
+    const status = loc.status || loc.classifier_status ||
+      (loc.classifier_room ? (pct != null && pct >= 50 ? "known" : "between")
+        : "unknown");
+    const bermuda = loc.bermuda_area || loc.area || "Awaiting Bermuda";
+    const agrees = loc.classifier_agrees;
+    const credibleNames = (loc.credible_rooms && loc.credible_rooms.length)
+      ? loc.credible_rooms
+      : (loc.credible_set || []).map((entry) =>
+          typeof entry === "string" ? this._areaName(entry)
+            : entry.room || entry.area);
+    const credible = credibleNames.map((room) => {
+      const prob = this._pct((loc.belief_by_room || {})[room] != null
+        ? loc.belief_by_room[room]
+        : (loc.credible_set_probs || {})[room]);
+      return `<span class="chip">${this._esc(room)}${prob == null ? "" : ` ${prob}%`}</span>`;
+    }).join("");
+    const beliefSource = loc.belief_by_room &&
+        Object.keys(loc.belief_by_room).length
+      ? loc.belief_by_room : loc.belief;
+    const belief = beliefSource && typeof beliefSource === "object"
+      ? Object.entries(beliefSource)
+          .map(([room, p]) => [room, this._pct(p)])
+          .filter(([, p]) => p != null)
+          .sort((a, b) => b[1] - a[1]).slice(0, 5)
+      : [];
+    const seen = this._relativeAge(loc);
+    const distance = loc.nearest_proxy_distance_ft == null ||
+        loc.nearest_proxy_distance_ft === ""
+      ? NaN : Number(loc.nearest_proxy_distance_ft);
+    const heard = Array.isArray(loc.proxies_heard)
+      ? loc.proxies_heard.length
+      : loc.proxies_heard == null ? null : Number(loc.proxies_heard);
+    const updated = loc.last_updated
+      ? new Date(loc.last_updated).toLocaleTimeString() : "-";
+    return `<div class="device-detail">
       <div class="grid">
         <div class="tile"><div class="lbl">Classifier (shadow)</div>
           <div class="num">${this._esc(loc.classifier_room || "unknown")}</div>
@@ -1548,15 +1612,77 @@ class IrkEnrollmentPanel extends HTMLElement {
         belief.map(([room, p]) =>
           `<tr><td>${this._esc(room)}</td><td>${this._bar(p, room)}</td><td>${p}%</td></tr>`
         ).join("")}</table>` : ""}
-      <table><tr><th>Debounced per-proxy</th><th>Distance</th></tr>${
-        debounced.length
-          ? debounced.map((d) =>
-              `<tr><td>${this._esc(d.proxy || d.proxy_name || "-")}</td>` +
-              `<td>${d.distance_ft == null ? "-" : `${Number(d.distance_ft).toFixed(1)} ft`}</td></tr>`
-            ).join("")
-          : '<tr><td colspan="2">No proxy distances</td></tr>'
-      }</table>
-      <h4>Device detection by proxy</h4>${this._detectionTable(detection)}`;
+      <table aria-label="Device detail"><tbody>
+        <tr><th scope="row">Status</th><td>${this._esc(status)}` +
+          `${seen.stale ? ' <span class="badge">stale</span>' : ""}</td></tr>
+        <tr><th scope="row">Nearest proxy</th><td>${this._esc(loc.nearest_proxy || loc.nearest_scanner || "None heard")}` +
+          `${loc.nearest_proxy || loc.nearest_scanner ? `<span class="sub">${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "distance unknown"}</span>` : ""}</td></tr>
+        <tr><th scope="row">Last seen</th><td>${this._esc(seen.text)}</td></tr>
+        <tr><th scope="row">Proxies heard</th><td>${heard == null || !Number.isFinite(heard) ? "-" : heard}</td></tr>
+        ${loc.guidance ? `<tr><th scope="row">Guidance</th><td>${this._esc(loc.guidance)}</td></tr>` : ""}
+      </tbody></table>
+      <h4>Device detection by proxy</h4>${this._detectionTable(loc.device_detection)}
+    </div>`;
+  }
+
+  _deviceRowHtml(device, index, expanded, toggleAttr) {
+    const { room, source } = this._deviceRoom(device);
+    const key = this._deviceKey(device, index);
+    const name = [device.person_label, device.device_label]
+      .filter(Boolean).join(" / ") || "-";
+    const distance = device.nearest_proxy_distance_ft == null ||
+        device.nearest_proxy_distance_ft === ""
+      ? NaN : Number(device.nearest_proxy_distance_ft);
+    const nearest = device.nearest_proxy || device.nearest_scanner;
+    const signal = nearest
+      ? `${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "heard"}` +
+        `<span class="sub">${this._esc(nearest)}</span>`
+      : "Not heard";
+    const summary = `<tr>` +
+      `<td><button class="secondary" ${toggleAttr}="${this._esc(key)}" ` +
+      `aria-expanded="${expanded}" ` +
+      `aria-label="${expanded ? "Collapse" : "Expand"} ${this._esc(name)}">` +
+      `${expanded ? "▾" : "▸"}</button> ${this._esc(name)}</td>` +
+      `<td>${signal}</td>` +
+      `<td>${this._esc(room)}<span class="sub">${this._esc(source)}</span></td></tr>`;
+    if (!expanded) return summary;
+    return summary +
+      `<tr class="find-detail"><td colspan="3">` +
+      `${this._deviceDetailHtml(device)}</td></tr>`;
+  }
+
+  _deviceTableHtml(rowsHtml, label) {
+    return `<div class="table-wrap"><table class="find-table" aria-label="${label}">` +
+      `<thead><tr><th scope="col">Device</th>` +
+      `<th scope="col">Signal</th><th scope="col">Location</th>` +
+      `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
+  }
+
+  _locationsHtml() {
+    if (!this._locations.length) {
+      return '<p class="hint">No IRK devices yet. Enroll a device in ' +
+        "the New Enrollment tab and its room location will appear here.</p>";
+    }
+    // Locations = rooms that have devices, devices grouped under
+    // each room with a count; Unknown last.
+    const groups = new Map();
+    this._locations.forEach((raw, index) => {
+      const device = this._shadowOf(raw);
+      const { room } = this._deviceRoom(device);
+      if (!groups.has(room)) groups.set(room, []);
+      groups.get(room).push({ device, index });
+    });
+    const rooms = [...groups.keys()].sort((a, b) =>
+      a === "Unknown" ? 1 : b === "Unknown" ? -1 : a.localeCompare(b));
+    return rooms.map((room) => {
+      const items = groups.get(room);
+      const rows = items.map(({ device, index }) =>
+        this._deviceRowHtml(device, index,
+          Boolean(this._locExpanded[this._deviceKey(device, index)]),
+          "data-loc-toggle")).join("");
+      return `<h3>${this._esc(room)} ` +
+        `<span class="badge">${items.length} device${items.length === 1 ? "" : "s"}</span></h3>` +
+        this._deviceTableHtml(rows, `Devices in ${room}`);
     }).join("");
   }
 
@@ -1922,22 +2048,6 @@ class IrkEnrollmentPanel extends HTMLElement {
     };
   }
 
-  _findRoom(device) {
-    if (device.confirmed_room) {
-      return { room: device.confirmed_room, source: "confirmed" };
-    }
-    if (device.classifier_room) {
-      return {
-        room: device.classifier_room,
-        source: "classifier, unconfirmed",
-      };
-    }
-    if (device.bermuda_area) {
-      return { room: device.bermuda_area, source: "Bermuda" };
-    }
-    return { room: "Unknown", source: "no room reported" };
-  }
-
   _findMatches(device, query) {
     const terms = String(query || "").trim().toLowerCase()
       .split(/\s+/).filter(Boolean);
@@ -1967,80 +2077,18 @@ class IrkEnrollmentPanel extends HTMLElement {
         `"${this._esc(find.query.trim())}".</p>`;
     }
     const rows = shown.map(({ device, index }) => {
-      const { room, source } = this._findRoom(device);
-      const otherRooms = [];
-      if (device.classifier_room && device.classifier_room !== room) {
-        otherRooms.push(`Classifier: ${device.classifier_room}`);
-      }
-      if (device.bermuda_area && device.bermuda_area !== room) {
-        otherRooms.push(`Bermuda: ${device.bermuda_area}`);
-      }
-      // _pct(null) is 0, so unknown confidence is guarded first:
-      // missing data must read Unknown, never 0%.
-      const pct = device.classifier_confidence == null ||
-          device.classifier_confidence === ""
-        ? null : this._pct(device.classifier_confidence);
-      const seen = this._relativeAge(device);
-      const status = device.status || "unknown";
-      const tracker = device.tracker_state
-        ? `Tracker ${device.tracker_state}` : null;
-      const verification = device.verification
-        ? this._verificationLabel(device.verification) : null;
-      const distance = device.nearest_proxy_distance_ft == null ||
-          device.nearest_proxy_distance_ft === ""
-        ? NaN : Number(device.nearest_proxy_distance_ft);
-      const heard = Array.isArray(device.proxies_heard)
-        ? device.proxies_heard.length
-        : device.proxies_heard == null ? null
-        : Number(device.proxies_heard);
-      const heardTitle = Array.isArray(device.proxies_heard)
-        ? device.proxies_heard.join(", ") : "";
-      const ring = device.ring_supported === true
-        ? `<div><button class="secondary" data-find-ring="${index}">` +
-          "Ring</button></div>"
-        : "";
-      const key = `${device.person_label || ""}|${device.device_label || index}`;
+      const key = this._deviceKey(device, index);
       const expanded = Boolean(find.expanded[key]);
-      const name = [device.person_label, device.device_label]
-        .filter(Boolean).join(" / ") || "-";
-      const signal = device.nearest_proxy
-        ? `${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "heard"}` +
-          `<span class="sub">${this._esc(device.nearest_proxy)}</span>`
-        : "Not heard";
-      const summary = `<tr>` +
-        `<td><button class="secondary" data-find-toggle="${this._esc(key)}" ` +
-        `aria-expanded="${expanded}" ` +
-        `aria-label="${expanded ? "Collapse" : "Expand"} ${this._esc(name)}">` +
-        `${expanded ? "▾" : "▸"}</button> ${this._esc(name)}</td>` +
-        `<td>${signal}</td>` +
-        `<td>${this._esc(room)}</td></tr>`;
-      if (!expanded) return summary;
-      const detail = `<tr class="find-detail"><td colspan="3">` +
-        `<table aria-label="Device detail"><tbody>` +
-        `<tr><th scope="row">Person</th><td>${this._esc(device.person_label || "-")}</td></tr>` +
-        `<tr><th scope="row">Device</th><td>${this._esc(device.device_label || "-")}</td></tr>` +
-        `<tr><th scope="row">Room</th><td>${this._esc(room)}` +
-        `<span class="sub">${this._esc(source)}` +
-        `${otherRooms.length ? ` / ${this._esc(otherRooms.join(" / "))}` : ""}</span></td></tr>` +
-        `<tr><th scope="row">Floor</th><td>${this._esc(device.floor || "-")}</td></tr>` +
-        `<tr><th scope="row">Confidence</th><td>${pct == null ? "Unknown" : `${this._bar(pct, "Confidence")}` + `<span class="sub">${pct}%</span>`}</td></tr>` +
-        `<tr><th scope="row">Status</th><td>${this._esc(status)}` +
-        `${seen.stale ? ' <span class="badge">stale</span>' : ""}` +
-        `${tracker || verification ? `<span class="sub">${this._esc([tracker, verification].filter(Boolean).join(" / "))}</span>` : ""}</td></tr>` +
-        `<tr><th scope="row">Nearest proxy</th><td>${this._esc(device.nearest_proxy || "None heard")}` +
-        `${device.nearest_proxy ? `<span class="sub">${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "distance unknown"}</span>` : ""}</td></tr>` +
-        `<tr><th scope="row">Last seen</th><td${seen.seenMs ? ` title="${this._esc(new Date(seen.seenMs).toLocaleString())}"` : ""}>${this._esc(seen.text)}` +
-        `${seen.age == null ? '<span class="sub">last seen unknown</span>' : ""}</td></tr>` +
-        `<tr><th scope="row">Proxies heard</th><td${heardTitle ? ` title="${this._esc(heardTitle)}"` : ""}>${heard == null || !Number.isFinite(heard) ? "-" : heard}</td></tr>` +
-        `<tr><th scope="row">Guidance</th><td>${this._esc(device.guidance || "-")}${ring}</td></tr>` +
-        `<tr><th scope="row">Device detection by proxy</th><td>${this._detectionTable(device.device_detection)}</td></tr>` +
-        `</tbody></table></td></tr>`;
-      return summary + detail;
+      let html = this._deviceRowHtml(device, index, expanded,
+        "data-find-toggle");
+      if (expanded && device.ring_supported === true) {
+        html = html.replace("</div></td></tr>",
+          `<div><button class="secondary" data-find-ring="${index}">` +
+          "Ring</button></div></div></td></tr>");
+      }
+      return html;
     }).join("");
-    return `<div class="table-wrap"><table class="find-table" aria-label="Find devices">` +
-      `<thead><tr><th scope="col">Device</th>` +
-      `<th scope="col">Signal</th><th scope="col">Location</th>` +
-      `</tr></thead><tbody>${rows}</tbody></table></div>`;
+    return this._deviceTableHtml(rows, "Find devices");
   }
 
   // Targeted update: status text plus the results container only.
@@ -4313,7 +4361,18 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (locationsEl) {
       locationsEl.hidden = this._locView !== "list";
       const html = this._locationsHtml();
-      if (locationsEl.innerHTML !== html) locationsEl.innerHTML = html;
+      if (locationsEl.innerHTML !== html) {
+        const focused = root.activeElement;
+        const restore = focused && locationsEl.contains(focused) &&
+            focused.dataset && focused.dataset.locToggle
+          ? focused.dataset.locToggle : null;
+        locationsEl.innerHTML = html;
+        if (restore) {
+          const el = locationsEl.querySelector(
+            `[data-loc-toggle="${CSS.escape(restore)}"]`);
+          if (el) el.focus();
+        }
+      }
     }
     for (const view of ["list", "map"]) {
       const btn = root.getElementById(`loc-view-${view}`);
