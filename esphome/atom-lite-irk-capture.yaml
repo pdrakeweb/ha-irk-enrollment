@@ -1,9 +1,19 @@
 # IRK capture station - M5Stack ATOM Lite (ESP32-PICO-D4, 4 MB flash)
-# Dedicated capture spare. This firmware can NOT act as a Bluetooth proxy.
+# Dedicated capture firmware. This firmware can NOT act as a Bluetooth
+# proxy at the same time (see atom-lite-bluetooth-proxy.yaml for the
+# OTA-swap dual-mode option and docs/firmware-size-and-proxy.md).
 # Package pinned: DerekSeaman/irk-capture v1.7.12 (ESPHome 2026.9.0+).
 # Secrets live in secrets.yaml next to this file - see secrets.example.yaml.
 # Advertising starts OFF. The IRK Enrollment integration turns it on
 # only during an enrollment ceremony.
+#
+# Stripped variant: no captive portal, INFO logging, encrypted OTA,
+# silent assertions, and the package entries that carry an id and are
+# not needed for capture (SNTP time, Wi-Fi disconnect counter) removed.
+# The remaining package diagnostics (wifi_info, uptime, internal
+# temperature, Wi-Fi signal) have no id in the upstream base package,
+# so ESPHome package merging cannot remove them from here; they are
+# small and stay. Measured sizes: docs/firmware-size-and-proxy.md.
 
 substitutions:
   irk_component_ref: v1.7.12
@@ -11,14 +21,28 @@ substitutions:
 esphome:
   name: irk-capture
   friendly_name: IRK Capture
+  on_boot:
+    - priority: 200
+      then:
+        - light.turn_on: mode_led
 
 esp32:
   variant: esp32
   flash_size: 4MB
   framework:
     type: esp-idf
+    advanced:
+      # SIZE is already the ESPHome default; stated so a future
+      # default change cannot silently grow this firmware.
+      compiler_optimization: SIZE
+      # Drop assertion message strings; assertions still abort.
+      assertion_level: SILENT
+      enable_lwip_assert: false
 
 logger:
+  # Overrides the base package's DEBUG. INFO keeps the capture
+  # ceremony log lines and drops DEBUG strings from the image.
+  level: INFO
 
 api:
   encryption:
@@ -26,7 +50,10 @@ api:
 
 ota:
   - platform: esphome
-    password: !secret irk_capture_ota_password
+    # Encrypted with the API key above; no OTA password. A device
+    # still running a password config on ESPHome 2026.9.0+ with an
+    # API key accepts this in one OTA install.
+    encryption:
 
 wifi:
   ssid: !secret wifi_ssid
@@ -35,7 +62,9 @@ wifi:
     ssid: "IRK Capture Fallback"
     password: !secret irk_capture_ap_password
 
-captive_portal:
+# No captive_portal: the fallback AP still comes up if Wi-Fi fails,
+# but there is no web config/update page on it. Recover a device that
+# cannot join Wi-Fi by USB flash, or OTA to its fallback AP address.
 
 # Profile is selected in HA via the "BLE Profile" select:
 #   Heart Sensor = Apple devices and Android watches (advertises "IRK Capture")
@@ -45,9 +74,51 @@ irk_capture:
   id: irk
   start_on_boot: false
 
+# Package entries with an id that capture does not need.
+sensor:
+  - id: !remove wifi_disconnects_since_boot_sensor
+time:
+  - id: !remove sntp_time
+
 packages:
   device:
     url: https://github.com/DerekSeaman/irk-capture
     ref: v1.7.12
     file: ESPHome Devices/irk-capture-base.yaml
     refresh: never
+
+# Mode indication: red LED = capture firmware. The button is exposed
+# to HA; it cannot switch firmware (see docs/dual-mode-button-led.md).
+light:
+  - platform: esp32_rmt_led_strip
+    id: mode_led
+    name: "Mode LED"
+    pin: GPIO27
+    num_leds: 1
+    rgb_order: GRB
+    chipset: SK6812
+    restore_mode: ALWAYS_OFF
+    internal: true
+    on_turn_on:
+      - light.turn_on:
+          id: mode_led
+          red: 100%
+          green: 0%
+          blue: 0%
+          brightness: 40%
+
+binary_sensor:
+  - platform: gpio
+    id: mode_button
+    name: "Mode Button"
+    pin:
+      number: GPIO39
+      inverted: true
+    filters:
+      - delayed_on: 20ms
+
+text_sensor:
+  - platform: template
+    name: "Firmware Mode"
+    lambda: 'return {"capture"};'
+    update_interval: never

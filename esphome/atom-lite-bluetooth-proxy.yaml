@@ -1,0 +1,111 @@
+# Bluetooth proxy - M5Stack ATOM Lite (ESP32-PICO-D4, 4 MB flash)
+# Dual-mode partner to atom-lite-irk-capture.yaml: same device name,
+# same API key, same Wi-Fi secrets, so Home Assistant keeps one ESPHome
+# device entry and one Bluetooth scanner identity across OTA swaps.
+# Capture and proxy cannot run in one firmware (the irk_capture
+# component declares a conflict with bluetooth_proxy and owns NimBLE
+# as a peripheral; a proxy needs central/observer roles). Swap by OTA:
+#   esphome run atom-lite-bluetooth-proxy.yaml --device irk-capture.local
+#   esphome run atom-lite-irk-capture.yaml --device irk-capture.local
+# Each swap is one compile (cached after the first) plus one OTA
+# upload and reboot. While this firmware runs, the capture entities
+# are unavailable and enrollment ceremonies cannot start; while the
+# capture firmware runs, this scanner is absent from Bermuda.
+# Secrets live in secrets.yaml next to this file - see secrets.example.yaml.
+
+esphome:
+  name: irk-capture
+  friendly_name: IRK Capture
+  on_boot:
+    - priority: 200
+      then:
+        - light.turn_on: mode_led
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    advanced:
+      compiler_optimization: SIZE
+      assertion_level: SILENT
+      enable_lwip_assert: false
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret irk_capture_api_key
+
+ota:
+  - platform: esphome
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "IRK Capture Fallback"
+    password: !secret irk_capture_ap_password
+
+mdns:
+
+esp32_ble_tracker:
+
+bluetooth_proxy:
+  # Active GATT connections for Home Assistant, 3 slots (ESP32
+  # default). For an advertisement-only proxy - enough for Bermuda
+  # presence, no active connections - set active: false instead;
+  # that is the current ESPHome spelling of "connections: 0".
+  active: true
+  connection_slots: 3
+
+sensor:
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 60s
+  - platform: wifi_signal
+    name: "Wi-Fi Signal"
+    update_interval: 30s
+    entity_category: diagnostic
+
+button:
+  - platform: restart
+    name: "Restart Device"
+
+# Mode indication: green LED = proxy firmware. The button is exposed
+# to HA; it cannot switch firmware (see docs/dual-mode-button-led.md).
+light:
+  - platform: esp32_rmt_led_strip
+    id: mode_led
+    name: "Mode LED"
+    pin: GPIO27
+    num_leds: 1
+    rgb_order: GRB
+    chipset: SK6812
+    restore_mode: ALWAYS_OFF
+    internal: true
+    on_turn_on:
+      - light.turn_on:
+          id: mode_led
+          red: 0%
+          green: 100%
+          blue: 0%
+          brightness: 40%
+
+binary_sensor:
+  - platform: gpio
+    id: mode_button
+    name: "Mode Button"
+    pin:
+      number: GPIO39
+      inverted: true
+    filters:
+      - delayed_on: 20ms
+
+text_sensor:
+  - platform: template
+    name: "Firmware Mode"
+    lambda: 'return {"proxy"};'
+    update_interval: never
