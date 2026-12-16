@@ -1,0 +1,201 @@
+# Dual-mode one-image firmware - M5Stack ATOM Lite (ESP32-PICO-D4)
+#
+# One image, two mutually exclusive boot modes, persisted in NVS:
+#   proxy   (green LED, default): custom NimBLE bluetooth_proxy,
+#           advertisement forwarding + 3 active GATT slots, Bermuda
+#           scanner with stable identity. Capture is inert and its
+#           advertising switch refuses ON.
+#   capture (red LED): irk_capture owns NimBLE, advertising OFF until
+#           the enrollment ceremony turns it on. Proxy reports zero
+#           feature flags; no scanning or central connections run.
+#
+# Button (GPIO39): short press (<2 s) blinks the mode LED and changes
+# nothing. Long press (2-10 s) toggles mode, persists it, reboots.
+# The HA "Toggle Mode" button and "Proxy Mode" switch do the same.
+#
+# Requires the irk_capture fork branch with the dual_mode_gate patch
+# (pdrakeweb/irk-capture, branch dual-mode-gate, based on v1.7.12)
+# and the local dual_mode + bluetooth_proxy override components.
+# See docs/dual-mode-custom-proxy.md.
+# Secrets in secrets.yaml next to this file - see secrets.example.yaml.
+# Same device name/API key/Wi-Fi as the capture-only config: one HA
+# ESPHome entry in both modes.
+
+substitutions:
+  irk_component_url: https://github.com/pdrakeweb/irk-capture
+  irk_component_ref: 1f0d3b680170f49c6d99c3a171ea834ec1b3ad90  # dual-mode-gate branch tip
+
+esphome:
+  name: irk-capture
+  friendly_name: IRK Capture
+  on_boot:
+    - priority: 200
+      then:
+        - script.execute: show_mode_led
+
+esp32:
+  variant: esp32
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    advanced:
+      compiler_optimization: SIZE
+      assertion_level: SILENT
+      enable_lwip_assert: false
+
+logger:
+  level: INFO
+  task_log_buffer_size: 2048
+
+api:
+  encryption:
+    key: !secret irk_capture_api_key
+  reboot_timeout: 0s
+
+ota:
+  - platform: esphome
+    encryption:
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: NONE
+  fast_connect: true
+  ap:
+    ssid: "IRK Capture Fallback"
+    password: !secret irk_capture_ap_password
+
+captive_portal:
+
+mdns:
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [dual_mode, bluetooth_proxy]
+
+dual_mode:
+  id: dual
+  persisted_mode: true
+
+# Custom NimBLE proxy override (components/bluetooth_proxy), not the
+# stock Bluedroid component. Inert in capture mode.
+bluetooth_proxy:
+  active: true
+  connection_slots: 3
+
+# Advertising OFF until the ceremony. dual_mode_gate makes capture
+# inert in proxy boots.
+irk_capture:
+  id: irk
+  start_on_boot: false
+  dual_mode_gate: true
+
+packages:
+  device:
+    url: https://github.com/pdrakeweb/irk-capture
+    ref: 1f0d3b680170f49c6d99c3a171ea834ec1b3ad90  # dual-mode-gate branch tip
+    file: ESPHome Devices/irk-capture-base.yaml
+    refresh: never
+
+script:
+  - id: show_mode_led
+    then:
+      - if:
+          condition:
+            lambda: 'return id(dual)->is_proxy_mode();'
+          then:
+            - light.turn_on:
+                id: mode_led
+                red: 0%
+                green: 100%
+                blue: 0%
+                brightness: 40%
+          else:
+            - light.turn_on:
+                id: mode_led
+                red: 100%
+                green: 0%
+                blue: 0%
+                brightness: 40%
+  - id: blink_mode_led
+    then:
+      - light.turn_off: mode_led
+      - delay: 150ms
+      - script.execute: show_mode_led
+      - delay: 150ms
+      - light.turn_off: mode_led
+      - delay: 150ms
+      - script.execute: show_mode_led
+
+binary_sensor:
+  - platform: gpio
+    id: mode_button
+    name: "Mode Button"
+    pin:
+      number: GPIO39
+      inverted: true
+    filters:
+      - delayed_on: 50ms
+    on_click:
+      # Short press: status blink only. Accidental-toggle guard.
+      - min_length: 50ms
+        max_length: 1999ms
+        then:
+          - script.execute: blink_mode_led
+      # Long press: toggle mode, persist, reboot.
+      - min_length: 2000ms
+        max_length: 10000ms
+        then:
+          - lambda: 'id(dual)->toggle_mode_and_reboot();'
+  - platform: template
+    name: "Capture Mode Active"
+    id: capture_mode_active
+    lambda: 'return id(dual)->is_capture_mode();'
+
+light:
+  - platform: esp32_rmt_led_strip
+    id: mode_led
+    name: "Mode LED"
+    pin: GPIO27
+    num_leds: 1
+    rgb_order: GRB
+    chipset: SK6812
+    restore_mode: ALWAYS_OFF
+    internal: true
+
+text_sensor:
+  - platform: template
+    name: "Firmware Mode"
+    id: firmware_mode
+    lambda: 'return id(dual)->mode_name();'
+    update_interval: 10s
+
+switch:
+  - platform: template
+    name: "Proxy Mode"
+    id: proxy_mode_switch
+    icon: mdi:bluetooth-connect
+    optimistic: false
+    lambda: 'return id(dual)->is_proxy_mode();'
+    turn_on_action:
+      - if:
+          condition:
+            lambda: 'return id(dual)->is_capture_mode();'
+          then:
+            - lambda: 'id(dual)->toggle_mode_and_reboot();'
+    turn_off_action:
+      - if:
+          condition:
+            lambda: 'return id(dual)->is_proxy_mode();'
+          then:
+            - lambda: 'id(dual)->toggle_mode_and_reboot();'
+
+button:
+  - platform: template
+    name: "Toggle Mode"
+    id: toggle_mode
+    icon: mdi:bluetooth-connect
+    on_press:
+      - lambda: 'id(dual)->toggle_mode_and_reboot();'

@@ -1,113 +1,206 @@
 # Dual-mode custom proxy + IRK capture
 
-Proxy normally, timed IRK capture on button press, automatic return to
-proxy. No OTA swap to switch, no manual mode toggle, no server involved.
+One ATOM Lite image, two mutually exclusive boot modes. Proxy is
+normal duty; capture is a mode you switch into, not a second image
+and not simultaneous operation.
 
 ## Behavior
 
-| State | LED | Image | Advertising | Exit |
-|---|---|---|---|---|
-| Proxy (normal) | Green | `atom-lite-dual-proxy.yaml` in ota_1 | None | Button press |
-| Capture window | Red | `atom-lite-dual-capture.yaml` in ota_0 | On, 5 min max | Button press, capture success + 15 s, or expiry |
+|  | Proxy mode | Capture mode |
+|---|---|---|
+| LED | Green | Red |
+| Default | Yes, when no mode is stored | No |
+| Bluetooth owner | Custom NimBLE proxy | irk_capture |
+| Scanning | Yes, passive until HA requests active | No |
+| Active GATT slots | 3 | 0, feature flags report 0 |
+| Capture advertising | Refused, switch stays off | Off until ceremony turns it on |
+| Capture GATT services | Not registered | Registered, profile per NVS |
+| Bermuda scanner | Present, stable public BT MAC | Absent |
 
-- Button press in proxy: set boot partition to capture image, reboot,
-  advertising starts when NimBLE syncs. Proxy pauses for the window.
-- Button press in capture: set boot partition to proxy image, reboot.
-- Capture success: `esphome.irk_captured` event, 15 s grace for HA to
-  create the Private BLE entry, then reboot to proxy.
-- Expiry: reboot to proxy. Window is the `capture_window` substitution
-  in the capture YAML (default 300 s from boot, so advertising time is
-  window minus boot/connect time).
-- HA entities both images: `Firmware Mode`, `Capture Window Active`,
-  `Capture Window Remaining`, `Toggle Capture Window` button, Mode
-  Button, Mode LED. Proxy image also publishes `Status` = `proxy mode`
-  and a `BLE Advertising` switch that refuses ON, so HA cannot start
-  capture advertising without the physical button (HA toggle button is
-  the same action, for Pete's own use). Capture-only entities (profile
-  select, name text, IRK sensors) are unavailable in proxy mode; set
-  BLE Profile during a capture window, it persists in NVS.
-- Same device name, API key, Wi-Fi secrets in both images: one HA
-  ESPHome entry, one Bluetooth scanner identity.
+- Button short press (under 2 s): LED blinks twice, nothing changes.
+  This is the accidental-toggle guard.
+- Button long press (2-10 s): mode flips, persists in NVS
+  (`irk_dual`/`mode`), device reboots into the other mode.
+- HA entities: `Firmware Mode`, `Capture Mode Active`, `Proxy Mode`
+  switch, `Toggle Mode` button, `Mode Button`, plus the capture
+  entities. `Status` reads `proxy mode` in proxy boots.
+- Same device name, API key, Wi-Fi secrets in both modes: one HA
+  ESPHome entry. Scanner identity is the public Bluetooth MAC in
+  both modes, so Bermuda area assignment survives mode switches
+  and reboots.
+- Power cycle returns to the persisted mode. There is no timed
+  auto-return in the one-image build; long-press back to proxy
+  after a ceremony. Advertising exposure is bounded by the
+  ceremony switch, not by the mode: capture mode alone does not
+  advertise.
 
-## Why two images, not one, not simultaneous
+## Why a custom proxy
 
-Evidence, verified by build attempt on this branch:
+ESP-IDF compiles exactly one Bluetooth host stack per image
+(Kconfig choice: Bluedroid or NimBLE). ESPHome's stock proxy is
+Bluedroid; irk_capture needs NimBLE's bond store to read a peer
+IRK, which Bluedroid's public API does not expose. A union image
+with both stock stacks does not build (verified Dec 16, 2026:
+sdkconfig resolves to NimBLE and `esp_gap_ble_api.h` is absent).
 
-- ESPHome `esp32_ble` on ESP32 is Bluedroid (`esp_ble_*`,
-  `CONFIG_BT_BLUEDROID_ENABLED`). Tracker and bluetooth_proxy sit on it.
-- `irk_capture` is NimBLE (`nimble_port_init`, `ble_store_read_peer_sec`)
-  because peer IRK readout needs NimBLE's bond store. Bluedroid's public
-  API does not expose a bonded peer's IRK.
-- ESP-IDF Kconfig makes the host stack a compile-time choice
-  (`components/bt/Kconfig`: "choose Bluetooth host stack", Bluedroid or
-  NimBLE). A union image with both stacks compiled in does not build:
-  sdkconfig resolves to NimBLE only and Bluedroid headers
-  (`esp_gap_ble_api.h`) are absent. Simultaneous in one boot would
-  require rewriting the proxy (scan + GATT client + HA proxy protocol)
-  on NimBLE. That remains possible future work; it is a new stack to
-  secure and maintain, not a config change.
-- Two OTA partitions already exist on the ATOM. Putting one image in
-  each and switching boot partition on button press gives the exact
-  user experience with stock, proven stacks on both sides.
+So `esphome/components/bluetooth_proxy/` is an override component
+with the stock component's name, implementing the HA proxy
+protocol on NimBLE: raw advertisement forwarding (batch 16, flush
+5 Hz), scanner state/mode, and active connections - connect,
+disconnect, pair, unpair, clear-cache, service/characteristic/
+descriptor discovery, read, write, descriptor read/write, notify
+via CCCD, connection params, connections-free. ESPHome's api
+component dispatch and DeviceInfo feature flags work unchanged.
+
+Feature flags in proxy mode: passive scan, active connections,
+pairing, cache clearing, raw advertisements, state-and-mode,
+connection-params. No remote caching: service tables are RAM-only
+per connection and rediscovered; clear-cache drops the RAM table.
+Legacy version 4 (active + pairing). Capture mode reports flags
+0 and legacy version 0, so HA does not register a scanner.
+
+Known limits vs stock proxy, to verify on hardware:
+
+- Scan responses are forwarded unmerged (stock merges them into
+  the advertisement). Bermuda RSSI is unaffected; HA device
+  identification that needs scan-response data may differ.
+- Characteristic reads/writes are single-ATT-operation: values
+  longer than MTU-1 do not use read-long/write-long.
+- One GATT procedure at a time per connection; a concurrent
+  request gets a GATT error instead of queueing.
+- Proxy pairings are RAM-only (below) and re-pair after reboot.
 
 ## Security analysis
 
-- Bond isolation: capture bonds are NimBLE RAM-only
-  (`CONFIG_BT_NIMBLE_NVS_PERSIST` off upstream, bond store cleared on
-  capture boot, peer bond deleted after capture). Proxy GATT bonds live
-  in Bluedroid's store in the other image and are never read by capture
-  code. The stores never coexist.
-- Roles/slots: capture image compiles NimBLE peripheral+broadcaster
-  only, `MAX_CONNECTIONS 1`; it cannot scan or connect out. Proxy image
-  keeps 3 active connection slots; no capture code runs there.
-- Advertising exposure: only inside the button-opened window, 5 min
-  max, auto-off by reboot to proxy. Just Works pairing unchanged from
-  upstream; physical-presence window is the mitigation.
-- Failure default: wrong install order is detected at boot (running
-  partition equals other_partition) and logged as an error. A failed
-  partition switch stays in the current image instead of reboot loop.
-  Power-cycle returns to whichever image last set boot partition; if
-  that is capture, the window timer returns it to proxy.
-- Update hazard: OTA from a running image writes the other partition,
-  overwriting its partner. Updating either image means reinstalling
-  both in order (capture, then proxy) with the install script. Do not
-  OTA a single image on its own.
+Mutual exclusion is the security argument. Simultaneous
+capture+proxy was rejected: a central that can pair and bond must
+never share a boot with the capture ceremony.
+
+- One stack owner per boot. Capture mode: the proxy component
+  makes no Bluetooth calls, reports no scanner, and cannot scan
+  or connect out. Proxy mode: irk_capture skips NimBLE init
+  entirely (`dual_mode_gate` in the fork) - no advertising, no
+  capture GATT services, advertising/identity/bond actions
+  refuse with a log line.
+- Bond isolation: `CONFIG_BT_NIMBLE_NVS_PERSIST` off in both
+  modes, bond store cleared at every NimBLE init. A captured
+  bond/IRK never reaches flash and cannot survive into a proxy
+  boot; proxy bonds cannot survive into a capture boot. Cost:
+  proxy devices that need bonding re-pair after each reboot.
+- Capture unchanged: Just Works + Secure Connections, identity
+  key distribution, random static identity with rotation, one
+  pairing session, advertising off until the ceremony, bond
+  clearing and history behavior as upstream v1.7.12. The fork
+  patch adds the gate and, only under `dual_mode_gate`, compiles
+  central+observer and sizes the connection pool to 3 (capture
+  still uses one connection and never scans).
+- Proxy central identity is the public BT MAC (stable scanner
+  identity). Active scanning sends scan requests from it, same
+  as a stock proxy.
+- Advertisement forwarding goes to HA over the encrypted API,
+  same exposure as a stock proxy. API encryption key is required
+  in the YAML.
+- Host-task callbacks never call the API or log per-advertisement;
+  bounded queues drop-and-count under flood.
+
+## Sizes (ESPHome 2026.10.2, ESP-IDF 5.5.6, ATOM Lite 4 MB)
+
+| Image | Flash | IRAM | DRAM |
+|---|---|---|---|
+| One-image dual-mode | 1,117,159 (60.9%) | 108,527 (82.8%) | 61,504 (49.4%) |
+| Capture-only (upstream v1.7.12) | 1,101,095 (60.0%) | 108,327 (82.65%) | 59,384 (47.7%) |
+| Stock Bluedroid proxy (rollback) | 1,209,779 (65.9%) | 107,307 (81.87%) | 69,556 (55.8%) |
+
+One-image delta over capture-only: flash +16,064, IRAM +200,
+DRAM +2,120. The custom proxy is smaller than the stock proxy
+image it replaces.
+
+OTA partition is 1,835,008 bytes. IRAM is the binding constraint
+on ESP32; the one-image build stays under the 90% line used as a
+kill criterion for combined capture/proxy work.
+
+## Install, rollback, recovery
+
+Operator script: `esphome/install-dual-mode.ps1` (headers, step
+counters, wait notes). It clones this branch, copies your local
+secrets.yaml (values never printed), compiles, and flashes
+`atom-lite-dual-mode.yaml` to `irk-capture.local`.
+
+Manual equivalent:
+
+```powershell
+cd esphome   # secrets.yaml next to the configs
+esphome.exe run atom-lite-dual-mode.yaml --device irk-capture.local
+```
+
+USB recovery: same with `--device COMx`, or
+`.\install-dual-mode.ps1 -Device COMx`.
+
+Rollback options, in order:
+
+1. Two-image partition pair (stock Bluedroid proxy + timed
+   capture window): `.\install-dual-mode.ps1 -Rollback`, or OTA
+   `atom-lite-dual-capture.yaml` then `atom-lite-dual-proxy.yaml`
+   in that order. Do not OTA one of the pair alone; updating
+   either means reinstalling both in order.
+2. Capture-only station: OTA `atom-lite-irk-capture.yaml` alone.
+3. Stock proxy only: any stock bluetooth_proxy config; the ATOM
+   stops being a capture station.
+
+Mode note: the persisted NVS mode survives OTA. If the device
+boots red after an update, it was left in capture mode;
+long-press to return to proxy.
 
 ## Ceremony integration
 
-1. Press the ATOM button. Red LED, `Firmware Mode` = capture.
-2. Start the ceremony in IRK Enrollment, pair inside the window.
-   `Capture Window Remaining` is the budget.
-3. Success returns to proxy by itself. Failure: press again for a
-   fresh window. HA cannot extend the window remotely.
+1. Long-press the button. Red LED, `Firmware Mode` = capture.
+2. Start the ceremony in IRK Enrollment; it turns `BLE
+   Advertising` on for pairing.
+3. Long-press back to proxy when done. Scanner returns to
+   Bermuda with the same identity and area.
 
-Integration follow-up (not in this branch): `start_ceremony` should
-check `Firmware Mode` / `Capture Window Remaining` and fail fast with
-"press the station button" instead of timing out in proxy mode.
-
-## Install, rollback
-
-Operator script: `esphome/install-dual-mode.ps1`. It OTAs the capture
-image first (ota_0), then the proxy image (ota_1, boots to proxy).
-Manual equivalent, in this order:
-
-```powershell
-esphome.exe run atom-lite-dual-capture.yaml --device irk-capture.local
-esphome.exe run atom-lite-dual-proxy.yaml --device irk-capture.local
-```
-
-USB recovery: same commands with `--device COMx`, same order.
-Rollback: OTA `atom-lite-irk-capture.yaml` alone (capture-only station)
-or any single image; partition switching simply stops being used.
+Integration follow-up (not in this branch): `start_ceremony`
+should check `Firmware Mode` and fail fast with "long-press the
+station button" instead of timing out in proxy mode, where the
+advertising switch refuses ON.
 
 ## Hardware test checklist (Pete)
 
-1. Install script completes; green LED; Firmware Mode proxy.
-2. Bermuda sees office scanner; phone/watch distances populate.
-3. Button: red LED, Firmware Mode capture, remaining counts down,
-   scanner absent from Bermuda during window.
-4. Ceremony pair succeeds; station returns to proxy by itself;
-   scanner back in Bermuda.
-5. Button, then button again: immediate return to proxy.
-6. Button, wait out window: auto-return to proxy.
-7. Proxy mode BLE Advertising switch ON refused; Status proxy mode.
+Proxy mode:
+
+1. Install; green LED; `Firmware Mode` proxy; HA shows the
+   Bluetooth scanner, Bermuda distances populate, area assignable.
+2. Reboot; scanner identity and area unchanged.
+3. Active connection: HA integration reads/writes a BLE device
+   through this proxy (force it by range or by disabling other
+   proxies); 3 simultaneous connections hold, 4th is refused and
+   connections-free recovers after disconnect.
+4. Notify device streams; pairing device pairs, works, and
+   re-pairs after a reboot (RAM bonds).
+5. 24 h soak: API disconnects, watchdog, advertisement drop
+   counter in dump_config, Bermuda distance vs a stock proxy.
+
+Capture mode:
+
+6. Short press: blink only, still proxy. Long press: red LED,
+   scanner leaves Bermuda, `Status` not `proxy mode`, advertising
+   still off.
+7. Ceremony pair (iPhone + Android/watch): IRK captured and
+   verified, same success as capture-only firmware.
+8. In proxy mode, `BLE Advertising` ON is refused and logged.
+9. Long-press back: green, scanner returns, same area.
+10. Power cycle in each mode: returns to the same mode.
+
+## Provenance
+
+- `esphome/components/bluetooth_proxy/` - custom NimBLE proxy
+  override, this repo.
+- `esphome/components/dual_mode/` - mode persistence and toggle;
+  also drives the rollback partition pair.
+- irk_capture fork: github.com/pdrakeweb/irk-capture branch
+  `dual-mode-gate`, based on DerekSeaman/irk-capture v1.7.12,
+  pinned by commit in `atom-lite-dual-mode.yaml`. Upstream
+  behavior is unchanged when `dual_mode_gate` is off.
+- ESPHome pinned by the build environment: 2026.10.2. The api
+  dispatch surface the override implements is version-specific;
+  re-verify against `api_connection.cpp` on ESPHome upgrades.
