@@ -417,9 +417,15 @@ class IrkEnrollmentPanel extends HTMLElement {
     const root = this.shadowRoot;
     root.innerHTML = `
       <style>
-        :host { display: block; padding: 16px; color: var(--primary-text-color);
+        :host { display: block; padding: 0; color: var(--primary-text-color);
           background: var(--primary-background-color);
           font-family: var(--paper-font-body1_-_font-family, sans-serif); }
+        .topbar { position: sticky; top: 0; z-index: 10; width: 100%;
+          box-sizing: border-box;
+          background: var(--app-header-background-color, var(--primary-color));
+          color: var(--app-header-text-color, var(--text-primary-color, #fff));
+          box-shadow: 0 2px 4px rgba(0, 0, 0, 0.18); }
+        .content { padding: 16px; box-sizing: border-box; }
         .card { background: var(--card-background-color);
           border: 1px solid var(--divider-color); border-radius: 12px;
           padding: 16px; margin-bottom: 16px; max-width: 760px; }
@@ -457,30 +463,34 @@ class IrkEnrollmentPanel extends HTMLElement {
         .steps span.current { background: var(--primary-color);
           color: var(--text-primary-color, #fff); border-color: transparent; }
         .big { font-size: 18px; font-weight: 600; }
-        .tabs { display: flex; gap: 4px; flex-wrap: wrap;
-          border-bottom: 1px solid var(--divider-color);
-          margin: 0 0 12px; }
-        .tabs button { margin: 0; border-radius: 8px 8px 0 0;
+        .tabs { display: flex; flex-wrap: nowrap; overflow-x: auto;
+          scrollbar-width: none; width: 100%; box-sizing: border-box;
+          background: var(--card-background-color);
+          border-bottom: 1px solid var(--divider-color); margin: 0;
+          padding: 0 8px; }
+        .tabs::-webkit-scrollbar { display: none; }
+        .tabs button { margin: 0; padding: 11px 18px; border-radius: 0;
           background: transparent; color: var(--secondary-text-color);
-          border: 1px solid transparent; border-bottom: 0; }
+          border: 0; border-bottom: 3px solid transparent;
+          flex: 0 0 auto; white-space: nowrap; }
         .tabs button[aria-selected="true"] {
-          color: var(--primary-text-color);
-          background: var(--secondary-background-color);
-          border-color: var(--divider-color); }
+          color: var(--primary-color); font-weight: 600;
+          border-bottom-color: var(--primary-color); }
         .tabs button:focus-visible { outline: 2px solid var(--primary-color);
           outline-offset: -2px; }
-        .sections { display: flex; gap: 6px; flex-wrap: wrap;
-          margin: 0 0 8px; }
-        .sections button { margin: 0; padding: 8px 18px;
-          border-radius: 999px; background: transparent;
-          color: var(--secondary-text-color);
-          border: 1px solid var(--divider-color); font-weight: 600; }
+        .sections { display: flex; flex-wrap: nowrap; overflow-x: auto;
+          scrollbar-width: none; width: 100%; box-sizing: border-box;
+          margin: 0; padding: 0 8px; }
+        .sections::-webkit-scrollbar { display: none; }
+        .sections button { margin: 0; padding: 14px 18px 11px;
+          border-radius: 0; background: transparent; color: inherit;
+          border: 0; border-bottom: 3px solid transparent;
+          font-weight: 500; flex: 1 1 0; min-width: 118px;
+          white-space: nowrap; opacity: 0.78; }
         .sections button[aria-selected="true"] {
-          background: var(--primary-color);
-          color: var(--text-primary-color, #fff);
-          border-color: transparent; }
+          border-bottom-color: currentColor; opacity: 1; }
         .sections button:focus-visible {
-          outline: 2px solid var(--primary-color); outline-offset: 1px; }
+          outline: 2px solid currentColor; outline-offset: -2px; }
         h3 { font-size: 14px; margin: 14px 0 6px; }
         .badge { display: inline-block; padding: 1px 8px; border-radius: 999px;
           border: 1px solid var(--divider-color); font-size: 11px;
@@ -588,8 +598,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         .status-current { font-weight: 700; }
         .status-skipped, .status-error { color: var(--error-color, #db4437); }
       </style>
-      <div class="card">
-        <h1>IRK Enrollment</h1>
+      <header class="topbar">
         <div class="sections" role="tablist" aria-label="IRK Enrollment sections">
           <button role="tab" id="section-btn-devices" data-section="devices"
             aria-selected="true">Devices</button>
@@ -620,6 +629,10 @@ class IrkEnrollmentPanel extends HTMLElement {
           <button role="tab" id="tab-btn-notifications" data-tab="notifications" data-section="notifications"
             aria-controls="tab-notifications" aria-selected="false" tabindex="-1" hidden>Room Notifications</button>
         </div>
+      </header>
+      <main class="content">
+      <div class="card">
+        <h2>Status</h2>
         <table>
           <tr><th>Status</th><td id="st-state">-</td>
               <th>Station</th><td id="st-station">-</td></tr>
@@ -868,7 +881,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         aria-labelledby="tab-btn-enrollments" hidden>
         <h2>Enrollments / History</h2>
         <div id="enrollments"><p class="hint">No enrollments recorded yet.</p></div>
-      </div>`;
+      </div>
+      </main>`;
     const tabButtons = [...root.querySelectorAll(".tabs button")];
     const sectionButtons = [...root.querySelectorAll(".sections button")];
     const selectTab = (tab, focus) => {

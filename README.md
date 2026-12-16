@@ -161,8 +161,10 @@ terms.
 
 ## Panel sections, wizard, and locations
 
-One sidebar entry with five top-level sections, each remembering
-its last subview: **Devices** (Locations, the landing view, and
+One sidebar entry with five top-level sections in a
+dashboard-style tab bar across the top of the content pane
+(subview tabs in a second full-width row), each section
+remembering its last subview: **Devices** (Locations, the landing view, and
 Find Devices), **Enrollment** (New Enrollment, History),
 **Calibration** (Guided, Manual), **Setup** (locating areas, room
 connections, proxy locations, map import/export, floorplan

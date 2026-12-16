@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.1 — 2026-12-16
+
+- Panel tabs moved out of the header card into a dashboard-style
+  top bar: section tabs span the full width of the content pane
+  at the very top (sticky, HA app-header colors, underline active
+  state), subview tabs are a second full-width row below, and
+  content cards start underneath. Mobile scrolls the tab rows
+  horizontally. All views, state, deep links, keyboard navigation,
+  focus-safe polling, and the unsaved-setup guard are unchanged.
+
 ## 0.10.0 — 2026-12-16
 
 - Panel restructured into top-level sections: Devices (Locations,

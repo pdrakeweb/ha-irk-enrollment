@@ -454,6 +454,33 @@ class SetupWizardPanelTest(unittest.TestCase):
                        "_sectionTab", "subtabs.hidden"):
             self.assertIn(marker, js)
 
+    def test_dashboard_style_top_tab_bar(self):
+        # Section tabs live in a full-width sticky top bar like an
+        # HA dashboard, not inside a card; subviews are a second
+        # full-width row. Content cards start below the bar.
+        js = _panel_js()
+        for marker in ('<header class="topbar">',
+                       '<main class="content">',
+                       ".topbar { position: sticky; top: 0;",
+                       "width: 100%;",
+                       "flex: 1 1 0; min-width: 118px;",
+                       "overflow-x: auto;",
+                       "var(--app-header-background-color",
+                       "border-bottom: 3px solid transparent;"):
+            self.assertIn(marker, js)
+        topbar = js.index('<header class="topbar">')
+        sections = js.index('class="sections"')
+        subtabs = js.index('id="subtabs"')
+        content = js.index('<main class="content">')
+        first_card = js.index('<div class="card">', content)
+        self.assertLess(topbar, sections)
+        self.assertLess(sections, subtabs)
+        self.assertLess(subtabs, content)
+        self.assertLess(content, first_card)
+        # No card wraps the tab bars.
+        self.assertNotIn('<div class="card">',
+                         js[topbar:content])
+
     def test_watch_pairing_instructions(self):
         js = _panel_js()
         for marker in ("Gear Tracker II", "Health Devices",
