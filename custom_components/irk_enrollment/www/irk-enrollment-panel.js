@@ -84,6 +84,8 @@ class IrkEnrollmentPanel extends HTMLElement {
       optionsSignature: "", pendingRender: false,
     };
     this._ruleCounter = 0;
+    this._confirmation = { settings: null, stats: null, loaded: false,
+      error: null, signature: "" };
     this._guided = {
       payload: null, loaded: false, loading: false, error: null,
       message: null, view: "calibration", signature: "",
@@ -961,10 +963,14 @@ class IrkEnrollmentPanel extends HTMLElement {
           min-width: 0; overflow-wrap: anywhere; }
         .room-section-head .badge { flex: none; }
         .room-empty { color: var(--secondary-text-color); margin: 4px 0; }
-        @media (min-width: 621px) {
-          .room-section .find-table > tbody > tr:not(.find-detail)
-            > td:first-child { white-space: nowrap; }
-        }
+        .device-name { display:inline-block; max-width:calc(100% - 52px); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; vertical-align:middle; }
+        .loc-signal-bar { height:6px; border-radius:3px; background:var(--divider-color); margin:4px 0; overflow:hidden; }
+        .loc-signal-bar>div { height:100%; background:var(--primary-color); }
+        .empty-chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+        .empty-chip { border:1px solid var(--divider-color); border-radius:999px; padding:3px 9px; font-size:12px; color:var(--secondary-text-color); }
+        .status-strip { display:flex; flex-wrap:wrap; gap:6px 18px; font-size:13px; }
+        .status-strip b { font-variant-numeric:tabular-nums; }
+
         .room-section button[data-loc-toggle] { min-width: 40px;
           min-height: 40px; }
         @media (max-width: 620px) {
@@ -1223,15 +1229,14 @@ class IrkEnrollmentPanel extends HTMLElement {
       </header>
       <main class="content">
       <div class="card">
-        <h2>Status</h2>
-        <table>
-          <tr><th>Status</th><td id="st-state">-</td>
-              <th>Station</th><td id="st-station">-</td></tr>
-          <tr><th>Advertising</th><td id="st-advertising">-</td>
-              <th>Profile</th><td id="st-profile">-</td></tr>
-          <tr><th>Pending</th><td id="st-pending">-</td>
-              <th>Last outcome</th><td id="st-outcome">-</td></tr>
-        </table>
+        <div class="status-strip" aria-label="Status">
+          <span>Status <b id="st-state">-</b></span>
+          <span>Station <b id="st-station">-</b></span>
+          <span>Advertising <b id="st-advertising">-</b></span>
+          <span>Profile <b id="st-profile">-</b></span>
+          <span>Pending <b id="st-pending">-</b></span>
+          <span>Last outcome <b id="st-outcome">-</b></span>
+        </div>
         <div class="error" id="error" role="alert" hidden></div>
       </div>
       <div class="card" role="tabpanel" id="tab-locations"
@@ -1378,6 +1383,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         <h2>Notifications <span class="badge" id="notif-default">Default off</span></h2>
         <p class="status-line" id="notif-banner">Notifications are off until a rule is enabled.</p>
         <p class="status-line" id="notif-status" role="status"></p>
+        <h3>Calibration confirmation</h3>
+        <div id="confirm-body"><p class="hint">Loading.</p></div>
         <h3>Rules</h3>
         <div id="notif-rules"><p class="hint">Loading rules.</p></div>
         <h3>Add rule</h3>
@@ -1931,6 +1938,8 @@ class IrkEnrollmentPanel extends HTMLElement {
           this._updateNotifications(true);
         }
       });
+    root.getElementById("confirm-body").addEventListener("change", () =>
+      this._saveConfirmation());
     root.getElementById("notif-add").addEventListener("click", () =>
       this._addRule()
     );
@@ -2545,10 +2554,14 @@ class IrkEnrollmentPanel extends HTMLElement {
         device.nearest_proxy_distance_ft === ""
       ? NaN : Number(device.nearest_proxy_distance_ft);
     const nearest = device.nearest_proxy || device.nearest_scanner;
+    const seen = this._relativeAge(device);
+    const conf = device.classifier_confidence == null ? null : this._pct(device.classifier_confidence);
+    const barPct = Number.isFinite(distance) ? Math.max(2, Math.min(100, Math.round(100 * (Math.log10(100) - Math.log10(Math.max(1, Math.min(100, distance)))) / 2))) : 0;
     const signal = nearest
       ? `${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "heard"}` +
-        `<span class="sub">${this._esc(nearest)}</span>`
-      : "Not heard";
+        `<div class="loc-signal-bar" role="img" aria-label="Distance ${Number.isFinite(distance) ? distance.toFixed(1) : "?"} ft, bar ${barPct} percent on 1 to 100 ft log scale"><div style="width:${barPct}%"></div></div>` +
+        `<span class="sub">${this._esc(nearest)} · ${this._esc(seen.text)}${conf == null ? "" : ` · ${conf}%`}</span>`
+      : `Not heard<span class="sub">${this._esc(seen.text)}</span>`;
     // Detail-row id is unique per container (Locations vs Find
     // Devices both live in the DOM) so aria-controls resolves to
     // the row this toggle actually expands.
@@ -2559,7 +2572,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `aria-expanded="${expanded}" ` +
       (expanded ? `aria-controls="${detailId}" ` : "") +
       `aria-label="${expanded ? "Collapse" : "Expand"} ${this._esc(name)}">` +
-      `${expanded ? "▾" : "▸"}</button> ${this._esc(name)}</td>` +
+      `${expanded ? "▾" : "▸"}</button> <span class="device-name" title="${this._esc(name)}">${this._esc(name)}</span></td>` +
       `<td>${signal}</td>` +
       `<td>${this._esc(room)}<span class="sub">${this._esc(source)}</span></td></tr>`;
     if (!expanded) return summary;
@@ -2569,7 +2582,7 @@ class IrkEnrollmentPanel extends HTMLElement {
   }
 
   _deviceTableHtml(rowsHtml, label) {
-    return `<div class="table-wrap"><table class="find-table" aria-label="${this._esc(label)}">` +
+    return `<div class="table-wrap"><table class="find-table" aria-label="${this._esc(label)}"><colgroup><col style="width:44%"><col style="width:31%"><col style="width:25%"></colgroup>` +
       `<thead><tr><th scope="col">Device</th>` +
       `<th scope="col">Signal</th><th scope="col">Location</th>` +
       `</tr></thead><tbody>${rowsHtml}</tbody></table></div>`;
@@ -2664,25 +2677,12 @@ class IrkEnrollmentPanel extends HTMLElement {
     // Empty selected rooms: one compact section, one row per room,
     // still last. No full card per empty room.
     const emptyHtml = empty.length
-      ? `<section class="room-section empty" ` +
-        `data-empty-rooms="${empty.length}" ` +
-        `aria-labelledby="room-section-heading-empty">` +
-        `<div class="room-section-head">` +
-        `<h3 id="room-section-heading-empty">Empty selected rooms</h3>` +
-        `<span class="badge">${empty.length} room${empty.length === 1 ? "" : "s"} · 0 devices</span></div>` +
-        `<div class="compact-scroll" tabindex="0" role="region" ` +
-        `aria-label="Empty selected rooms"><table class="compact-table">` +
-        `<thead><tr><th scope="col">Room</th>` +
-        `<th scope="col" class="num">Devices</th></tr></thead><tbody>` +
-        empty.map((group) => {
+      ? `<details class="room-section empty" data-empty-rooms="${empty.length}">` +
+        `<summary><b>Empty selected rooms</b> <span class="badge">${empty.length} rooms · 0 devices</span></summary>` +
+        `<div class="empty-chips">` + empty.map((group) => {
           const room = group.selectedName || group.name;
-          return `<tr data-room-section="${this._esc(room)}" ` +
-            `data-room-kind="${group.kind}" data-room-empty="true">` +
-            `<td>${this._esc(room)}</td><td class="num">0</td></tr>`;
-        }).join("") +
-        `</tbody></table></div>` +
-        `<p class="room-empty">No tracked devices assigned here.</p>` +
-        `</section>`
+          return `<span class="empty-chip" data-room-section="${this._esc(room)}" data-room-kind="${group.kind}" data-room-empty="true">${this._esc(room)}</span>`;
+        }).join("") + `</div></details>`
       : "";
     return note +
       `<div class="room-sections" data-locations-layout="room-cards">` +
@@ -3298,7 +3298,75 @@ class IrkEnrollmentPanel extends HTMLElement {
       n.loaded = true;
     }
     n.loading = false;
+    try {
+      const c = await this._hass.callWS({
+        type: "irk_enrollment/calibration_confirmation" });
+      this._confirmation.settings = c.settings;
+      this._confirmation.stats = c.stats;
+      this._confirmation.loaded = true;
+      this._confirmation.error = null;
+    } catch (err) {
+      this._confirmation.error =
+        (err && err.message) || "Confirmation unavailable";
+      this._confirmation.loaded = true;
+    }
     this._updateNotifications(false);
+  }
+
+  async _saveConfirmation() {
+    const root = this.shadowRoot;
+    const cur = this._confirmation.settings || {};
+    const targets = [...root.querySelectorAll("[data-confirm-target]:checked")]
+      .map((el) => el.dataset.confirmTarget);
+    const settings = { ...cur,
+      enabled: root.getElementById("confirm-enabled").checked,
+      notify_targets: targets };
+    try {
+      const c = await this._hass.callWS({
+        type: "irk_enrollment/calibration_confirmation_save", settings });
+      this._confirmation.settings = c.settings;
+      this._confirmation.stats = c.stats;
+      this._confirmation.error = null;
+    } catch (err) {
+      this._confirmation.error =
+        (err && err.message) || "Confirmation save failed";
+    }
+    this._confirmation.signature = "";
+    this._updateNotifications(true);
+  }
+
+  _confirmationHtml() {
+    const c = this._confirmation;
+    if (!c.loaded) return '<p class="hint">Loading.</p>';
+    if (c.error && !c.settings)
+      return `<p class="hint">${this._esc(c.error)}</p>`;
+    const s = c.settings || {};
+    const services = this._notifications.notifyServices || [];
+    const boxes = services.map((name) =>
+      `<label class="toggle-cell"><input type="checkbox" ` +
+      `data-confirm-target="${this._esc(name)}"` +
+      `${(s.notify_targets || []).includes(name) ? " checked" : ""}> ` +
+      `${this._esc(name)}</label>`).join(" ");
+    const st = c.stats || {};
+    return `<div class="rule-flow"><article class="rule-card">` +
+      `<div class="rule-card-head"><div><strong>Are you in room X?</strong> ` +
+      `<span class="sub">Center / Corner / Edge / NA / No. ` +
+      `Same room at most once per ${s.room_cooldown_minutes || 60}m, ` +
+      `max ${s.max_per_day ?? 6}/day, quiet ` +
+      `${this._esc(s.quiet_start || "")}-${this._esc(s.quiet_end || "")}.` +
+      `</span></div>` +
+      `<div class="rule-state-wrap"><div class="rule-state ` +
+      `${s.enabled && (s.notify_targets || []).length ? "on" : "off"}">` +
+      `${s.enabled ? ((s.notify_targets || []).length ? "On" : "On \u00b7 unarmed") : "Off"}</div>` +
+      `<label class="toggle-cell"><input type="checkbox" ` +
+      `id="confirm-enabled"${s.enabled ? " checked" : ""}> Enabled</label>` +
+      `</div></div>` +
+      `<div class="rowflex">${boxes || '<span class="sub">No notify services.</span>'}</div>` +
+      `<p class="sub">Sent ${st.sent || 0} \u00b7 confirmed ` +
+      `${st.confirmed || 0} \u00b7 no ${st.negative || 0} \u00b7 ` +
+      `discarded ${st.discarded || 0}</p>` +
+      (c.error ? `<p class="hint">${this._esc(c.error)}</p>` : "") +
+      `</article></div>`;
   }
 
   async _saveNotifications(successMessage) {
@@ -3576,6 +3644,18 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (saveBtn.textContent !== text) saveBtn.textContent = text;
     }
     this._updateRuleFormOptions(root);
+    const confirmEl = root.getElementById("confirm-body");
+    if (confirmEl) {
+      const sig = JSON.stringify([this._confirmation.settings,
+        this._confirmation.stats, n.notifyServices,
+        this._confirmation.error]);
+      const focusedC = root.activeElement;
+      if (sig !== this._confirmation.signature &&
+          !(focusedC && confirmEl.contains(focusedC))) {
+        this._confirmation.signature = sig;
+        confirmEl.innerHTML = this._confirmationHtml();
+      }
+    }
     const rulesEl = root.getElementById("notif-rules");
     if (!rulesEl) return;
     const signature = JSON.stringify([n.rules, n.everLoaded]);
@@ -4985,6 +5065,14 @@ class IrkEnrollmentPanel extends HTMLElement {
       vertical_attenuation_db:
         p.vertical_attenuation_db == null ? 0 : p.vertical_attenuation_db,
     })).filter((p) => p.id);
+    const clientProfiles = (cfg.client_adjustment_profiles || []).map((p) => ({
+      id: p.id, name: p.name || p.id, kind: p.kind || "",
+      model: p.model || "",
+      tx_offset_db: p.tx_offset_db == null ? "" : p.tx_offset_db,
+      formula: p.formula || "constant_db",
+      scale: p.scale == null ? 1 : p.scale,
+      exponent: p.exponent == null ? 1 : p.exponent,
+    })).filter((p) => p.id);
     const liveRows = root.proxies || cfg.proxies || [];
     const seenProxyIds = new Set();
     const toProxy = (row, saved, discovered) => {
@@ -5054,7 +5142,8 @@ class IrkEnrollmentPanel extends HTMLElement {
         ? areas.filter((a) => a.selected).map((a) => a.area_id)
         : [...(cfg.selected_area_ids || cfg.selected || [])];
     return {
-      areas, adjacency, proxies, profiles,
+      areas, adjacency, proxies, profiles, clientProfiles,
+      clientAdjustments: cfg.client_adjustments || [],
       selected: [...effective],
       effectiveSelected: effective,
       selectionSource: root.selection_source || null,
@@ -5537,6 +5626,32 @@ class IrkEnrollmentPanel extends HTMLElement {
           '<tr><td colspan="5">No profiles yet.</td></tr>'}</table></div>` +
         `<div><button class="secondary" data-action="profile-add-atom">` +
         `Add ATOM profile</button></div></section>`;
+      const clientRows = (s.clientProfiles || []).map((profile, i) =>
+        `<tr><td>${this._esc(profile.name)}</td>` +
+        `<td>${this._esc(profile.kind || "-")}</td>` +
+        `<td>${this._esc(profile.model || "-")}</td>` +
+        `<td>${this._esc(profile.formula === "power_law"
+          ? `power ${profile.scale}x^${profile.exponent}`
+          : "constant dB")}</td>` +
+        `<td><input type="number" step="0.5" min="-60" max="60" ` +
+        `data-client-profile="${i}" data-field="tx_offset_db" ` +
+        `value="${this._esc(profile.tx_offset_db)}" ` +
+        `aria-label="${this._esc(profile.name)} client TX offset dB"></td>` +
+        `<td><button class="secondary" data-action="client-profile-remove" ` +
+        `data-index="${i}" aria-label="Remove client profile ${this._esc(profile.name)}">Remove</button></td></tr>`).join("");
+      const clientProfilesHtml =
+        `<section class="setup-section" aria-labelledby="client-profiles-heading"><h3 id="client-profiles-heading">Client device profiles</h3>` +
+        `<p class="hint">TX offset for tracked clients (watch/phone/tablet), ` +
+        `matched by model then kind. Positive = weaker transmitter, ` +
+        `corrected distance shrinks before the 90 ft far-censor, ` +
+        `so weak-transmitter sightings are used, not discarded. ` +
+        `Galaxy Watch fitted +33.0 dB from 11 paired phone/watch ` +
+        `medians; power-law exponent 1.003, so constant dB.</p>` +
+        `<div class="setup-table-wrap"><table class="profile-table"><tr><th>Profile</th><th>Kind</th><th>Model match</th><th>Formula</th><th>TX offset dB</th><th></th></tr>${
+          clientRows ||
+          '<tr><td colspan="6">No client profiles yet.</td></tr>'}</table></div>` +
+        `<div><button class="secondary" data-action="client-profile-add-watch">` +
+        `Add Galaxy Watch seed (+33.0 dB)</button></div></section>`;
       const placed = s.proxies.filter(
         (p) => this._proxyPlacementState(p) === "Placed").length;
       const online = s.proxies.filter((p) => p.online === true).length;
@@ -5609,7 +5724,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<p class="hint" role="status">${placed} / ${s.proxies.length} placed · ` +
         `${online} online · ${offline} offline · ${statusUnknown} status unknown · ` +
         `${(s.profiles || []).length} profile(s)</p>` +
-        profilesHtml +
+        profilesHtml + clientProfilesHtml +
         (rows || '<p class="hint">No proxies discovered yet.</p>') +
         nav(true, "Next: Review and save");
     }
@@ -5770,6 +5885,22 @@ class IrkEnrollmentPanel extends HTMLElement {
       }
       this._setupDirty();
       this._renderSetup('[data-action="profile-add-atom"]');
+    } else if (action === "client-profile-add-watch") {
+      s.clientProfiles = s.clientProfiles || [];
+      const added = !s.clientProfiles.some((p) => p.id === "galaxy-watch");
+      if (added) {
+        s.clientProfiles.push({ id: "galaxy-watch", name: "Galaxy Watch",
+          kind: "watch", model: "Galaxy Watch", tx_offset_db: 33.0,
+          formula: "constant_db", scale: 1, exponent: 1 });
+      }
+      this._setupDirty();
+      this._renderSetup(added
+        ? `[data-client-profile="${s.clientProfiles.length - 1}"]`
+        : '[data-action="client-profile-add-watch"]');
+    } else if (action === "client-profile-remove") {
+      (s.clientProfiles || []).splice(Number(btn.dataset.index), 1);
+      this._setupDirty();
+      this._renderSetup('[data-action="client-profile-add-watch"]');
     } else if (action === "setup-discard") {
       if (!s.dirty || window.confirm("Discard unsaved setup changes?")) {
         s.loaded = false;
@@ -5871,6 +6002,15 @@ class IrkEnrollmentPanel extends HTMLElement {
       }
       return;
     }
+    if (el.dataset.clientProfile != null) {
+      const profile = (s.clientProfiles || [])[
+        Number(el.dataset.clientProfile)];
+      if (profile) {
+        profile[el.dataset.field] = el.value;
+        this._setupDirty();
+      }
+      return;
+    }
     if (el.dataset.proxy != null &&
         ["x", "y", "z", "rssi_offset_override_db",
          "vertical_attenuation_override_db"].includes(el.dataset.field)) {
@@ -5917,6 +6057,13 @@ class IrkEnrollmentPanel extends HTMLElement {
           rssi_offset_override_db: num(p.rssi_offset_override_db),
           vertical_attenuation_override_db:
             num(p.vertical_attenuation_override_db) })),
+      client_adjustment_profiles: (s.clientProfiles || []).map((p) => ({
+        id: p.id, name: p.name, kind: p.kind || "",
+        model: p.model || "", tx_offset_db: Number(p.tx_offset_db),
+        formula: p.formula || "constant_db",
+        scale: Number(p.scale == null ? 1 : p.scale),
+        exponent: Number(p.exponent == null ? 1 : p.exponent) })),
+      client_adjustments: s.clientAdjustments || [],
       geometry_priors: s.geometrySettings ? {
         enabled: Boolean(s.geometrySettings.enabled),
         strength_windows: Number(s.geometrySettings.strength_windows),

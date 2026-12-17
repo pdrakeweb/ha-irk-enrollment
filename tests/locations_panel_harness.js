@@ -75,7 +75,12 @@ assert(html.includes('data-room-empty="true"'));
 assert(html.includes("2 devices"));
 assert(html.includes("1 device"));
 assert(html.includes("0 devices"));
-assert(html.includes("No tracked devices assigned here."));
+assert(html.includes('<details class="room-section empty"'));
+assert(html.includes('class="empty-chip"'));
+assert(!html.includes("No tracked devices assigned here."));
+// Distance bar numeric: log scale 1..100 ft; harness distances
+// checked via aria label percent presence.
+assert(html.includes("loc-signal-bar"));
 assert(!html.includes("No devices in this room."));
 // Devices nested and name-sorted inside Kitchen (Amy before Peter).
 const kitchen = html.split('data-room-section="Kitchen"')[1]

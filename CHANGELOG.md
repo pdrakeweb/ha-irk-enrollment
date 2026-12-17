@@ -1,3 +1,71 @@
+# Changelog
+
+## 0.20.0 — 2026-12-17
+
+- Client profile formulas: `constant_db` (default) or
+  `power_law` (`corrected = scale * reported ** exponent`).
+  Fitted on the Galaxy Watch Dec 17, 2026 from 11 paired
+  phone/watch same-room medians (Living Room, Kitchen, Master
+  Bedroom evening + overnight, office desk): ratio median 12.6
+  = +33.0 dB, power-law exponent 1.003 — constant dB is the
+  right formula; Bermuda distance is already exponential in
+  RSSI, so a constant TX-power gap is a constant ratio.
+  `fit_client_formula` compares both from paired medians and
+  only recommends power law on a clear win.
+- Client correction now applies at feed time, before the
+  debouncer's 90 ft far-censor. Previously correction ran
+  after debounce, so raw watch distances over 90 ft (Master
+  Bedroom median 131 ft to tablet) were discarded as absent
+  before any profile could rescue them. Stored calibration
+  windows stay raw-scale (capture inverts), so profile changes
+  refit fingerprints; changing a profile resets that device's
+  debounce bank instead of mixing scales.
+- Galaxy Watch seed updated to the fitted +33.0 dB.
+
+## 0.19.1 — 2026-12-16
+
+- Locations design fix: no device/signal text overlap, signal
+  distance bars, empty selected rooms collapsed.
+
+## 0.19.0 — 2026-12-16
+
+- Client device adjustment profiles: per-client TX/RSSI offset
+  matched by model then kind (watch/phone/tablet), per-device
+  override wins. Applied to IRK distance, nearest proxy, and
+  classifier scoring (calibration windows transformed the same
+  way); Bermuda unchanged (no per-client offset there). Setup
+  step 3 gains its own Client device profiles section with a
+  Galaxy Watch seed button: watch 264 ft vs phone 20 ft same
+  desk = +33.6 dB at n=3, review before saving, never
+  auto-applied. Ground-truth fitting suggests per-client offsets
+  from same-room medians, review-only apply.
+
+## 0.18.0 — 2026-12-16
+
+- Calibration confirmation mode (default off, no targets):
+  actionable "Are you in room X?" notifications to chosen
+  phone/watch/tablet targets when a stable fix is in the useful
+  confidence band. Actions Center/Corner/Edge record a
+  ground-truth label with spot; No records a negative; NA and
+  no-answer timeout are discarded. Guards: per-room cooldown
+  60 min minimum (persisted), global cooldown 60 min, max
+  6/day, quiet hours 22:00-07:00, one pending prompt at a time.
+  Toggle + targets in panel Notifications section.
+
+## 0.17.0 — 2026-12-16
+
+- Ground-truth calibration labels: say "I'm in X room with my
+  phone and watch" in chat/panel/service; label recorded
+  immediately, dwell inferred from next label, joined
+  retrospectively to collected snapshots, per-proxy horizontal
+  offset + vertical attenuation fitted review-only, applied only
+  on explicit approval.
+- Persistent snapshot collector: every 5 s tick stores per-device
+  per-proxy distance + estimated RSSI, Bermuda area, classifier
+  room/confidence; 72 h retention with age/count pruning, saved
+  to .storage every 5 min, JSONL/JSON export. Replaces the
+  in-memory-only ~2.8 h observation window for label joins.
+
 ## 0.16.7 — 2026-12-16
 
 - Mobile CSS fixes: signal axis labels, Locations device row overlap, Adjustment profiles table fit.

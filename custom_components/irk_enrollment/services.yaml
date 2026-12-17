@@ -133,3 +133,29 @@ export_observations:
           options:
             - json
             - jsonl
+
+ground_truth_label:
+  fields:
+    text:
+      selector:
+        text:
+    room:
+      selector:
+        text:
+    devices:
+      selector:
+        select:
+          multiple: true
+          options:
+            - phone
+            - watch
+            - tablet
+    person:
+      selector:
+        text:
+    source:
+      default: service
+      selector:
+        text:
+
+ground_truth_report:

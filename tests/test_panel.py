@@ -708,7 +708,8 @@ class MapViewPanelTest(unittest.TestCase):
             "guided_action", "guided_thresholds", "guided_export",
             "self_calibration", "self_calibration_save",
             "self_calibration_batch", "self_calibration_promote",
-            "self_calibration_clear",
+            "self_calibration_clear", "calibration_confirmation",
+            "calibration_confirmation_save",
         }
         used = set(re.findall(r"irk_enrollment/([a-z_]+)", js))
         self.assertLessEqual(used, backend)
@@ -908,7 +909,7 @@ class LocationsRoomCardsPanelTest(unittest.TestCase):
         for marker in (
             'data-locations-layout="room-cards"',
             "data-room-section=", "data-room-kind=", "data-room-empty=",
-            "effectiveSelected", "No tracked devices ",
+            "effectiveSelected", "empty-chip",
             'data-selected-rooms="loading"',
             'data-selected-rooms="unavailable"',
             "aria-labelledby=", "room-section-heading-",

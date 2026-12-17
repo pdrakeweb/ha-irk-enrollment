@@ -69,6 +69,7 @@ from .core import (
     status_payload,
     validate_start_request,
 )
+from .calibration_confirmation import ConfirmationManager
 from .notifications import NotificationManager
 from .panel import async_register_panel, async_remove_panel
 from .room_tracking import (
@@ -119,6 +120,7 @@ class EnrollmentManager:
         self.last_outcome: str | None = None
         self.room_tracker = RoomTracker(hass, self)
         self.notifications = NotificationManager(hass, lambda: self)
+        self.confirmation = ConfirmationManager(hass, lambda: self)
         self.waiting_for_station = False
         self._station_wait_task: asyncio.Task | None = None
 
@@ -144,6 +146,7 @@ class EnrollmentManager:
                 self.last_outcome = self.records[-1].get("outcome")
         await self.room_tracker.async_load()
         await self.notifications.async_load()
+        await self.confirmation.async_load()
 
     async def _async_save(self) -> None:
         await self.store.async_save({"records": self.records})
@@ -798,6 +801,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_register_panel(hass)
     await manager.room_tracker.async_start()
     await manager.notifications.async_start()
+    await manager.confirmation.async_start()
     # Shadow sensor/event platforms. With no tracked devices they
     # add nothing and wait for enrollment (device listener).
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -814,6 +818,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     manager = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if manager is not None:
+        manager.confirmation.async_stop()
         manager.notifications.async_stop()
         manager.room_tracker.async_stop()
         if manager._watchdog_cancel is not None:

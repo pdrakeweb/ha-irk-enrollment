@@ -26,6 +26,8 @@ from .const import (
     SERVICE_EXPORT_OBSERVATIONS,
     SERVICE_GET_ADJACENCY,
     SERVICE_GET_ROOM_STATE,
+    SERVICE_GROUND_TRUTH_LABEL,
+    SERVICE_GROUND_TRUTH_REPORT,
     SERVICE_IMPORT_MAP,
     SERVICE_REFIT_CLASSIFIER,
     SERVICE_SET_ADJACENCY,
@@ -325,5 +327,41 @@ async def async_setup_services(hass: HomeAssistant) -> None:
                 ),
             }
         ),
+        supports_response=SupportsResponse.ONLY,
+    )
+
+
+    async def _ground_truth_label(call: ServiceCall) -> dict:
+        tracker = _manager(hass).room_tracker
+        try:
+            return await tracker.async_ground_truth_label(
+                {**call.data, "source": call.data.get("source", "service")})
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from None
+
+    admin(
+        SERVICE_GROUND_TRUTH_LABEL,
+        _ground_truth_label,
+        schema=vol.Schema(
+            {
+                vol.Optional("text"): cv.string,
+                vol.Optional("room"): object,
+                vol.Optional("devices"): [cv.string],
+                vol.Optional("person"): cv.string,
+                vol.Optional("source"): cv.string,
+                vol.Optional("ts"): object,
+                vol.Optional("note"): cv.string,
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _ground_truth_report(call: ServiceCall) -> dict:
+        return _manager(hass).room_tracker.ground_truth_report()
+
+    admin(
+        SERVICE_GROUND_TRUTH_REPORT,
+        _ground_truth_report,
+        schema=vol.Schema({}),
         supports_response=SupportsResponse.ONLY,
     )

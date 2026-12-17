@@ -27,6 +27,12 @@ from .const import (
     WS_GUIDED_ACTION,
     WS_GUIDED_EXPORT,
     WS_GUIDED_START,
+    WS_GROUND_TRUTH,
+    WS_GROUND_TRUTH_APPLY,
+    WS_GROUND_TRUTH_LABEL,
+    WS_CONFIRMATION,
+    WS_CONFIRMATION_SAVE,
+    WS_GROUND_TRUTH_REPORT,
     WS_GUIDED_THRESHOLDS,
     WS_LOCATING,
     WS_LOCATING_SAVE,
@@ -97,6 +103,12 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_self_calibration_batch)
     websocket_api.async_register_command(hass, ws_self_calibration_promote)
     websocket_api.async_register_command(hass, ws_self_calibration_clear)
+    websocket_api.async_register_command(hass, ws_ground_truth)
+    websocket_api.async_register_command(hass, ws_ground_truth_label)
+    websocket_api.async_register_command(hass, ws_ground_truth_report)
+    websocket_api.async_register_command(hass, ws_ground_truth_apply)
+    websocket_api.async_register_command(hass, ws_confirmation)
+    websocket_api.async_register_command(hass, ws_confirmation_save)
     hass.data[_REGISTERED_KEY] = True
 
 
@@ -643,3 +655,105 @@ async def ws_self_calibration_clear(hass, connection, msg) -> None:
         connection.send_result(
             msg["id"], await manager.room_tracker.async_self_clear()
         )
+
+
+# -- Ground-truth labels (Pete Dec 16 2026) ------------------------------
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_GROUND_TRUTH})
+@websocket_api.async_response
+async def ws_ground_truth(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], manager.room_tracker.ground_truth_payload())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GROUND_TRUTH_LABEL,
+        vol.Optional("text"): str,
+        vol.Optional("room"): object,
+        vol.Optional("devices"): [str],
+        vol.Optional("person"): str,
+        vol.Optional("source"): str,
+        vol.Optional("ts"): object,
+        vol.Optional("note"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_ground_truth_label(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        result = await manager.room_tracker.async_ground_truth_label(msg)
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_GROUND_TRUTH_REPORT})
+@websocket_api.async_response
+async def ws_ground_truth_report(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"], manager.room_tracker.ground_truth_report())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_GROUND_TRUTH_APPLY,
+        vol.Required("suggestions"): [dict],
+        vol.Required("approved"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_ground_truth_apply(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        result = await manager.room_tracker.async_ground_truth_apply(
+            msg["suggestions"], approved=msg["approved"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_CONFIRMATION})
+@websocket_api.async_response
+async def ws_confirmation(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        payload = manager.confirmation.payload()
+        payload["notify_services"] = manager.notifications.payload()[
+            "notify_services"]
+        connection.send_result(msg["id"], payload)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {vol.Required("type"): WS_CONFIRMATION_SAVE,
+     vol.Required("settings"): dict})
+@websocket_api.async_response
+async def ws_confirmation_save(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        payload = await manager.confirmation.async_save(msg["settings"])
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    payload["notify_services"] = manager.notifications.payload()[
+        "notify_services"]
+    connection.send_result(msg["id"], payload)

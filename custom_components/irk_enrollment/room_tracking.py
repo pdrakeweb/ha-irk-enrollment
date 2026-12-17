@@ -59,9 +59,14 @@ from .calibration import (
 )
 from .const import (
     BUS_EVENT,
+    COLLECTOR_SAVE_EVERY_TICKS,
+    COLLECTOR_STORAGE_KEY,
+    COLLECTOR_STORAGE_VERSION,
     CALIBRATION_SAMPLE_SECONDS,
     CALIBRATION_STORAGE_KEY,
     CALIBRATION_STORAGE_VERSION,
+    GROUND_TRUTH_STORAGE_KEY,
+    GROUND_TRUTH_STORAGE_VERSION,
     GUIDED_STORAGE_KEY,
     GUIDED_STORAGE_VERSION,
     HOUSE_MAP_STORAGE_KEY,
@@ -76,6 +81,7 @@ from .const import (
     SELF_CALIBRATION_STORAGE_KEY,
     SELF_CALIBRATION_STORAGE_VERSION,
 )
+from .collector import SnapshotCollector
 from .distance_debounce import DebounceBank
 from .guided import (
     empty_store as guided_empty_store,
@@ -92,7 +98,10 @@ from .geometry_priors import compute_geometry_priors, public_geometry_payload
 from .house_map import HouseMapError, diff_house_maps, parse_house_map
 from .locating_config import (
     adjacency_value,
+    client_corrected_distance_ft,
+    client_raw_distance_ft,
     config_to_house_map,
+    effective_client_transform,
     confirmed_edges,
     device_ref,
     effective_proxy_offset_db,
@@ -107,6 +116,30 @@ from .locating_config import (
     set_adjacency_edge,
     unknown_pairs,
     validate_locating_config,
+)
+from .ground_truth import (
+    add_label as _gt_add_label,
+)
+from .ground_truth import (
+    apply_suggestions as _gt_apply_suggestions,
+)
+from .ground_truth import (
+    compare_labels as _gt_compare_labels,
+)
+from .ground_truth import (
+    dwell_intervals as _gt_dwell_intervals,
+)
+from .ground_truth import (
+    empty_store as _gt_empty_store,
+)
+from .ground_truth import (
+    fit_profiles as _gt_fit_profiles,
+)
+from .ground_truth import (
+    parse_label_text as _gt_parse_label_text,
+)
+from .ground_truth import (
+    validate_store as _gt_validate_store,
 )
 from .observation_log import ObservationLog
 from .room_classifier import (
@@ -194,6 +227,10 @@ class RoomTracker:
             SELF_CALIBRATION_STORAGE_VERSION,
             SELF_CALIBRATION_STORAGE_KEY,
         )
+        self.gt_store = Store(
+            hass, GROUND_TRUTH_STORAGE_VERSION, GROUND_TRUTH_STORAGE_KEY
+        )
+        self.ground_truth: dict = _gt_empty_store()
         self.self_calibration: dict = self_empty_store()
         self._self_dwell: dict[str, tuple[str | None, float]] = {}
         self._self_last_transition: dict[str, float] = {}
@@ -204,7 +241,16 @@ class RoomTracker:
         self.locating: dict = empty_config()
         self.house_map: dict | None = None
         self.observation_log = ObservationLog()
+        self.collector_store = Store(
+            hass, COLLECTOR_STORAGE_VERSION, COLLECTOR_STORAGE_KEY
+        )
+        self.collector = SnapshotCollector()
+        self._collector_ticks = 0
         self._banks: dict[str, DebounceBank] = {}
+        # Per-device client transform cache, refreshed each tick;
+        # _feed applies it before the debouncer's 90 ft censor so
+        # weak-transmitter distances are corrected, not discarded.
+        self._client_transforms: dict[str, dict | None] = {}
         self._classifiers: dict[str, RoomClassifier] = {}
         self._hmms: dict[str, RoomHMM] = {}
         self._hmm_signatures: dict[str, tuple] = {}
@@ -293,6 +339,23 @@ class RoomTracker:
                     "Stored self-calibration data invalid; starting empty"
                 )
                 self.self_calibration = self_empty_store()
+        gt_data = await self.gt_store.async_load()
+        if gt_data:
+            try:
+                self.ground_truth = _gt_validate_store(gt_data)
+            except ValueError:
+                _LOGGER.warning(
+                    "Stored ground-truth labels invalid; starting empty"
+                )
+                self.ground_truth = _gt_empty_store()
+        collector_data = await self.collector_store.async_load()
+        if collector_data:
+            try:
+                self.collector = SnapshotCollector.from_store(collector_data)
+                self.collector.prune(now=time.time())
+            except Exception:
+                _LOGGER.warning("Stored collector snapshots invalid; empty")
+                self.collector = SnapshotCollector()
         state = await self.state_store.async_load()
         if state and isinstance(state.get("enabled_entities"), list):
             self.enabled_entities = [
@@ -522,13 +585,27 @@ class RoomTracker:
                 time.time(),
             ) or None
         config, _ = self._effective_config()
+        label = next(
+            (d.get("device_label", "")
+             for d in self.manager._private_ble_devices()
+             if d.get("_entry_id") == device_key),
+            "",
+        )
+        transform = effective_client_transform(
+            config, device_label=label,
+            device_ref_value=device_ref(device_key),
+        )
+        if self._client_transforms.get(device_key) != transform:
+            self._banks[device_key] = DebounceBank()
+        self._client_transforms[device_key] = transform
         self._classifiers[device_key] = fit_classifier(
             self.calibration,
             device_key,
             known_proxies=set(self._proxy_names),
             geometry_priors=geometry.get("models_by_room") or None,
             pseudo_windows=pseudo,
-            distance_transform=self._floor_distance_transform(config),
+            distance_transform=self._floor_distance_transform(
+                config, transform),
         )
 
     def _refit_all(self) -> None:
@@ -814,7 +891,8 @@ class RoomTracker:
             for proxy_id, feet in distances.items()
         }
 
-    def _floor_distance_transform(self, config: dict):
+    def _floor_distance_transform(
+            self, config: dict, client_transform: dict | None = None):
         areas = self._areas()
         by_name = {info["name"]: info for info in areas.values()}
         proxy_floors = self._proxy_floors(
@@ -830,8 +908,18 @@ class RoomTracker:
                 )
                 for proxy_id in distances
             }
+            exponent = float(
+                (config.get("geometry_priors") or {}).get(
+                    "path_loss_exponent", 3.0))
+            # Stored windows are raw Bermuda scale; correct here.
+            client_corrected = {
+                proxy_id: client_corrected_distance_ft(
+                    feet, transform=client_transform,
+                    path_loss_exponent=exponent)
+                for proxy_id, feet in distances.items()
+            }
             return self._floor_corrected_distances(
-                config, distances, room_floor, areas,
+                config, client_corrected, room_floor, areas,
                 proxy_floors=floors,
             )
 
@@ -969,6 +1057,19 @@ class RoomTracker:
         if epoch > self._last_seen_epoch.get(device_key, 0.0):
             self._last_seen_epoch[device_key] = epoch
         bank = self._banks.setdefault(device_key, DebounceBank())
+        # Correct weak-client distances BEFORE the debouncer's
+        # 90 ft far-censor: a watch reporting 131 ft in the Master
+        # Bedroom is ~10 ft at reference scale, not absent. The
+        # raw value stays in self._raw for display/collector.
+        transform = self._client_transforms.get(device_key)
+        if transform:
+            config, _ = self._effective_config()
+            exponent = float(
+                (config.get("geometry_priors") or {}).get(
+                    "path_loss_exponent", 3.0))
+            value = client_corrected_distance_ft(
+                value, transform=transform,
+                path_loss_exponent=exponent)
         bank.add(proxy_id, ts, value)
 
     @callback
@@ -1172,7 +1273,32 @@ class RoomTracker:
         for device in self.manager._private_ble_devices():
             device_key = device["_entry_id"]
             bank = self._banks.setdefault(device_key, DebounceBank())
+            # Bank holds client-corrected distances (applied at
+            # feed, pre-censor); raw scale is the inverse.
             distances = bank.snapshot(now_mono)
+            transform = effective_client_transform(
+                config,
+                device_label=device.get("device_label", ""),
+                device_ref_value=device_ref(device_key),
+            )
+            if self._client_transforms.get(device_key) != transform:
+                # Scale changed: old debounced values are in the
+                # previous scale. Reset rather than mix scales.
+                self._banks[device_key] = DebounceBank()
+                bank = self._banks[device_key]
+                distances = {}
+            self._client_transforms[device_key] = transform
+            client_offset = float(
+                (transform or {}).get("tx_offset_db") or 0.0)
+            exponent = float(
+                (config.get("geometry_priors") or {}).get(
+                    "path_loss_exponent", 3.0))
+            raw_distances = {
+                proxy_id: client_raw_distance_ft(
+                    feet, transform=transform,
+                    path_loss_exponent=exponent)
+                for proxy_id, feet in distances.items()
+            }
             device_proxies = self._device_proxies.get(device_key, set())
             # Absent evidence only from proxies known online AND
             # with a Bermuda distance entity for this device.
@@ -1186,6 +1312,8 @@ class RoomTracker:
             shadow = self._base_shadow(
                 device, device_key, distances, active, online,
                 now_mono, now_epoch, config, selected, selection_source,
+                raw_distances=raw_distances,
+                client_tx_offset_db=client_offset,
             )
             if hmm is not None:
                 age = shadow.get("data_age_seconds")
@@ -1231,6 +1359,14 @@ class RoomTracker:
                     _LOGGER.exception("room listener failed")
         await self._async_capture_tick(now_mono)
         await self._async_guided_tick(now_mono, now_epoch)
+        self._collector_ticks += 1
+        if self._collector_ticks >= COLLECTOR_SAVE_EVERY_TICKS:
+            self._collector_ticks = 0
+            if self.collector.dirty:
+                self.collector.prune(now=now_epoch)
+                await self.collector_store.async_save(
+                    self.collector.to_store())
+                self.collector.dirty = False
         await self._async_self_batch_due(now_epoch)
 
 
@@ -1284,7 +1420,10 @@ class RoomTracker:
                 "room": room,
                 "ts": now_epoch,
                 "distances": {
-                    proxy: round(feet, 2)
+                    proxy: round(client_raw_distance_ft(
+                        feet,
+                        transform=self._client_transforms.get(
+                            device_key)), 2)
                     for proxy, feet in distances.items()
                 },
                 "confidence": shadow.get("classifier_confidence") or 0.0,
@@ -1406,6 +1545,7 @@ class RoomTracker:
     def _base_shadow(
         self, device, device_key, distances, active, online,
         now_mono, now_epoch, config, selected, selection_source,
+        raw_distances=None, client_tx_offset_db: float = 0.0,
     ) -> dict:
         bank = self._banks[device_key]
         areas = self._areas()
@@ -1436,7 +1576,9 @@ class RoomTracker:
                 {
                     "proxy": self._proxy_names.get(proxy, proxy),
                     "distance_ft": round(feet, 2),
-                    "raw_distance_ft": round(distances[proxy], 2),
+                    "raw_distance_ft": round(
+                        (raw_distances or distances)[proxy], 2),
+                    "client_tx_offset_db": client_tx_offset_db,
                     "proxy_floor_id": self._proxy_floor_id(
                         config, proxy, areas
                     ),
@@ -1910,6 +2052,18 @@ class RoomTracker:
             )
         except ValueError:
             _LOGGER.exception("observation log append failed")
+        try:
+            self.collector.add(
+                ts=now_epoch,
+                device_ref=device_ref(device_key),
+                proxies=proxies,
+                area=shadow.get("bermuda_area"),
+                room=shadow.get("confirmed_area_id")
+                or shadow.get("top_room"),
+                confidence=shadow.get("classifier_confidence"),
+            )
+        except Exception:
+            _LOGGER.exception("collector snapshot failed")
 
     def shadow_for(self, device_key: str) -> dict:
         return dict(self._shadow.get(device_key, {}))
@@ -1945,6 +2099,130 @@ class RoomTracker:
             "summary": self.observation_log.summary(ref),
             "redacted": True,
         }
+
+
+    # -- ground-truth labels (Pete Dec 16 2026) ----------------------
+
+    def ground_truth_payload(self) -> dict:
+        labels = self.ground_truth.get("labels", [])
+        return {
+            "labels": labels[-100:],
+            "label_count": len(labels),
+            "intervals": _gt_dwell_intervals(
+                labels, now=time.time())[-50:],
+            "settings": self.ground_truth.get("settings", {}),
+        }
+
+    async def async_ground_truth_label(self, data: dict) -> dict:
+        """Record one label immediately (chat/panel/service).
+
+        Accepts {text} ("I'm in the kitchen with phone and watch")
+        parsed against live HA areas, or explicit {room, devices}.
+        Unknown room in text raises; caller asks Pete, never guesses.
+        """
+        areas = self._areas()
+        room = data.get("room")
+        devices = data.get("devices")
+        if data.get("text"):
+            parsed = _gt_parse_label_text(
+                str(data["text"]),
+                rooms={aid: info["name"] for aid, info in areas.items()},
+            )
+            room = parsed["room"] if room is None else room
+            devices = devices or parsed["devices"]
+        if room is not None and room not in areas:
+            raise ValueError(f"unknown area id: {room}")
+        label = {
+            "ts": data.get("ts") or time.time(),
+            "person": data.get("person") or "Peter",
+            "room": room,
+            "devices": devices or ["phone"],
+            "source": data.get("source") or "chat",
+            "note": data.get("note") or data.get("text"),
+        }
+        self.ground_truth = _gt_add_label(self.ground_truth, label)
+        await self.gt_store.async_save(self.ground_truth)
+        return self.ground_truth_payload()
+
+    def ground_truth_report(self) -> dict:
+        """Join labels to observation log; fit review-only suggestions."""
+        areas = self._areas()
+        config, _ = self._effective_config()
+        device_refs: dict[str, str] = {}
+        for device in self.tracked_devices():
+            label = str(device.get("device_label") or "").lower()
+            if "watch" in label:
+                device_refs.setdefault("watch", device["device_ref"])
+            elif "tablet" in label:
+                device_refs.setdefault("tablet", device["device_ref"])
+            else:
+                device_refs.setdefault("phone", device["device_ref"])
+        proxy_rooms: dict[str, str | None] = {}
+        proxy_floors: dict[str, str | None] = {}
+        for ref, pid in self._known_proxy_refs().items():
+            location = proxy_location_for(config, ref) or {}
+            room_ids = location.get("room_ids") or []
+            proxy_rooms[ref] = room_ids[0] if room_ids else None
+            proxy_floors[ref] = self._proxy_floor_id(config, pid, areas)
+        comparison = _gt_compare_labels(
+            self.ground_truth.get("labels", []),
+            self.collector.rows() or self.observation_log.records(),
+            device_refs=device_refs,
+            proxy_rooms=proxy_rooms,
+            room_floors={aid: info.get("floor_id")
+                         for aid, info in areas.items()},
+            proxy_floors=proxy_floors,
+            settings=self.ground_truth.get("settings"),
+            now=time.time(),
+        )
+        current = {
+            ref: {
+                "rssi_offset_db": effective_proxy_offset_db(config, ref),
+                "vertical_attenuation_db":
+                    effective_proxy_vertical_attenuation_db(config, ref),
+            }
+            for ref in self._known_proxy_refs()
+        }
+        suggestions = _gt_fit_profiles(
+            comparison,
+            current_offsets=current,
+            settings=self.ground_truth.get("settings"),
+        )
+        names = {proxy_ref(pid): name
+                 for pid, name in self._proxy_names.items()}
+        for suggestion in suggestions:
+            suggestion["proxy_name"] = names.get(suggestion["proxy_id"])
+        return {
+            "matched_samples": comparison["matched_samples"],
+            "classifier_accuracy": comparison["classifier_accuracy"],
+            "bermuda_accuracy": comparison["bermuda_accuracy"],
+            "per_room": comparison["per_room"],
+            "per_proxy": comparison["per_proxy"],
+            "suggestions": suggestions,
+            "review_only": True,
+        }
+
+    async def async_ground_truth_apply(
+        self, suggestions: list, *, approved: bool = False
+    ) -> dict:
+        """Apply reviewed suggestions through the locating save path."""
+        config, _ = self._effective_config()
+        updated = _gt_apply_suggestions(
+            config, suggestions, approved=approved)
+        return await self.async_save_locating_config(updated)
+
+    def collector_payload(self) -> dict:
+        return {"collector": self.collector.stats(),
+                "rssi_estimated": True}
+
+    def export_collector(self, fmt: str = "jsonl") -> dict:
+        if fmt == "json":
+            text = __import__("json").dumps(
+                self.collector.rows(), sort_keys=True)
+        else:
+            text = self.collector.export_jsonl()
+        return {"format": fmt, "snapshots": text,
+                "stats": self.collector.stats(), "redacted": True}
 
     def proxy_health_payload(self) -> dict:
         """Proxy connection and advertisement health, all BLE devices.
@@ -2663,10 +2941,14 @@ class RoomTracker:
             ts = time.time()
             for device_key in capture.get("device_keys") or [capture["device_key"]]:
                 bank = self._banks.setdefault(device_key, DebounceBank())
+                # Store raw Bermuda scale; refit re-applies the
+                # current client transform to fingerprints.
+                transform = self._client_transforms.get(device_key)
                 window = {
                     "ts": ts,
                     "distances": {
-                        proxy: round(feet, 2)
+                        proxy: round(client_raw_distance_ft(
+                            feet, transform=transform), 2)
                         for proxy, feet in bank.snapshot(now_mono).items()
                     },
                 }

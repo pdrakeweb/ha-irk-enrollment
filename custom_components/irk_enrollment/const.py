@@ -36,6 +36,8 @@ SERVICE_SET_ADJACENCY = "set_adjacency"
 SERVICE_GET_ADJACENCY = "get_adjacency"
 SERVICE_GET_ROOM_STATE = "get_room_state"
 SERVICE_EXPORT_OBSERVATIONS = "export_observations"
+SERVICE_GROUND_TRUTH_LABEL = "ground_truth_label"
+SERVICE_GROUND_TRUTH_REPORT = "ground_truth_report"
 
 STORAGE_KEY = "irk_enrollment.records"
 STORAGE_VERSION = 1
@@ -51,6 +53,11 @@ GUIDED_STORAGE_KEY = "irk_enrollment.guided"
 GUIDED_STORAGE_VERSION = 1
 SELF_CALIBRATION_STORAGE_KEY = "irk_enrollment.self_calibration"
 SELF_CALIBRATION_STORAGE_VERSION = 1
+GROUND_TRUTH_STORAGE_KEY = "irk_enrollment.ground_truth"
+GROUND_TRUTH_STORAGE_VERSION = 1
+COLLECTOR_STORAGE_KEY = "irk_enrollment.collector"
+COLLECTOR_STORAGE_VERSION = 1
+COLLECTOR_SAVE_EVERY_TICKS = 60  # 5 s tick -> save every 5 min
 
 # Room triangulation shadow mode: Bermuda per-proxy debounced
 # distances -> spot Bayes -> HMM belief/event layer. Bermuda stays
@@ -106,6 +113,12 @@ WS_SELF_CALIBRATION_SAVE = "irk_enrollment/self_calibration_save"
 WS_SELF_CALIBRATION_BATCH = "irk_enrollment/self_calibration_batch"
 WS_SELF_CALIBRATION_PROMOTE = "irk_enrollment/self_calibration_promote"
 WS_SELF_CALIBRATION_CLEAR = "irk_enrollment/self_calibration_clear"
+WS_GROUND_TRUTH = "irk_enrollment/ground_truth"
+WS_GROUND_TRUTH_LABEL = "irk_enrollment/ground_truth_label"
+WS_GROUND_TRUTH_REPORT = "irk_enrollment/ground_truth_report"
+WS_GROUND_TRUTH_APPLY = "irk_enrollment/ground_truth_apply"
+WS_CONFIRMATION = "irk_enrollment/calibration_confirmation"
+WS_CONFIRMATION_SAVE = "irk_enrollment/calibration_confirmation_save"
 
 # Profile change reboots the station. Poll for the advertising switch to
 # report a real state again, bounded, before turning advertising on.

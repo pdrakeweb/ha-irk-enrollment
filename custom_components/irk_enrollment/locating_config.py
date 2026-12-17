@@ -28,7 +28,23 @@ Stored shape (schema version 1, HA ``.storage`` via the manager)::
                             "rssi_offset_override_db": float|null,
                             "vertical_attenuation_override_db":
                                 float|null}],
+     "client_adjustment_profiles": [{"id": slug, "name": str,
+                                     "kind": str, "model": str,
+                                     "formula": "constant_db"|"power_law",
+                                     "tx_offset_db": float,
+                                     "scale": float, "exponent": float}],
+     "client_adjustments": [{"device_ref": hashed ref,
+                             "profile_id": slug|null,
+                             "tx_offset_override_db": float|null}],
      "updated_at": iso8601 | null}
+
+Client profiles are the mirror image for tracked devices (Pete
+Dec 16, 2026: watch 264 ft from attic, phone 20 ft, both on the
+desk). ``tx_offset_db`` is added to that client's effective RSSI
+in IRK distance/classifier scoring only (Bermuda has no per-client
+offset): positive means the client transmits weaker than Bermuda's
+reference, so reported distance shrinks. A profile matches by
+model substring first, then kind; per-device overrides win.
 
 Adjustment profiles are device-type offsets (Pete Dec 16, 2026:
 one ATOM profile reused by future ATOM proxies; later that day,
@@ -133,6 +149,8 @@ def empty_config() -> dict:
         "proxy_locations": [],
         "proxy_adjustment_profiles": [],
         "proxy_adjustments": [],
+        "client_adjustment_profiles": [],
+        "client_adjustments": [],
         "geometry_priors": validate_geometry_settings(None),
         "updated_at": None,
     }
@@ -149,6 +167,31 @@ def _offset_db(value: Any, field: str) -> float | None:
             f"{field} must be {OFFSET_MIN_DB:g} to {OFFSET_MAX_DB:g} dB"
         )
     return round(number, 2)
+
+
+CLIENT_FORMULAS = ("constant_db", "power_law")
+
+
+def _client_scale(value: Any) -> float:
+    if value is None:
+        return 1.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("client_profile.scale must be a number")
+    number = float(value)
+    if not math.isfinite(number) or not 0.001 <= number <= 1000.0:
+        raise ValueError("client_profile.scale must be 0.001 to 1000")
+    return round(number, 6)
+
+
+def _client_exponent(value: Any) -> float:
+    if value is None:
+        return 1.0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("client_profile.exponent must be a number")
+    number = float(value)
+    if not math.isfinite(number) or not 0.2 <= number <= 2.0:
+        raise ValueError("client_profile.exponent must be 0.2 to 2.0")
+    return round(number, 4)
 
 
 def _check_id(value: Any, field: str) -> str:
@@ -340,6 +383,79 @@ def validate_locating_config(
             "vertical_attenuation_override_db": vertical_override,
         }
 
+    client_profiles_in = data.get("client_adjustment_profiles") or []
+    if not isinstance(client_profiles_in, list) \
+            or len(client_profiles_in) > MAX_PROFILES:
+        raise ValueError("client_adjustment_profiles must be a list")
+    client_profiles: dict[str, dict] = {}
+    for raw in client_profiles_in:
+        if not isinstance(raw, Mapping):
+            raise ValueError("client adjustment profile must be a mapping")
+        profile_id = _check_id(raw.get("id"), "client_profile.id")
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            raise ValueError("client_profile.name is required")
+        kind = raw.get("kind") or ""
+        model = raw.get("model") or ""
+        if not isinstance(kind, str) or len(kind) > 40:
+            raise ValueError("client_profile.kind is invalid")
+        if not isinstance(model, str) or len(model) > 80:
+            raise ValueError("client_profile.model is invalid")
+        if not kind.strip() and not model.strip():
+            raise ValueError(
+                "client_profile needs a kind or model to match")
+        formula = raw.get("formula") or "constant_db"
+        if formula not in CLIENT_FORMULAS:
+            raise ValueError(
+                "client_profile.formula must be constant_db or power_law")
+        tx_offset = _offset_db(
+            raw.get("tx_offset_db"), "client_profile.tx_offset_db")
+        if tx_offset is None:
+            if formula == "constant_db":
+                raise ValueError(
+                    "client_profile.tx_offset_db is required")
+            tx_offset = 0.0
+        scale = _client_scale(raw.get("scale"))
+        exponent = _client_exponent(raw.get("exponent"))
+        client_profiles[profile_id] = {
+            "id": profile_id,
+            "name": name.strip(),
+            "kind": kind.strip().lower(),
+            "model": model.strip(),
+            "formula": formula,
+            "tx_offset_db": tx_offset,
+            "scale": scale,
+            "exponent": exponent,
+        }
+
+    client_adjustments_in = data.get("client_adjustments") or []
+    if not isinstance(client_adjustments_in, list) \
+            or len(client_adjustments_in) > MAX_PROXIES:
+        raise ValueError("client_adjustments must be a list")
+    client_adjustments: dict[str, dict] = {}
+    for raw in client_adjustments_in:
+        if not isinstance(raw, Mapping):
+            raise ValueError("client adjustment must be a mapping")
+        ref = _check_id(raw.get("device_ref"), "client_adjustments.device_ref")
+        profile_id = raw.get("profile_id")
+        if profile_id is not None:
+            profile_id = _check_id(
+                profile_id, "client_adjustments.profile_id")
+            if profile_id not in client_profiles:
+                raise ValueError(
+                    f"unknown client adjustment profile: {profile_id}")
+        override = _offset_db(
+            raw.get("tx_offset_override_db"),
+            "client_adjustments.tx_offset_override_db",
+        )
+        if profile_id is None and override is None:
+            continue
+        client_adjustments[ref] = {
+            "device_ref": ref,
+            "profile_id": profile_id,
+            "tx_offset_override_db": override,
+        }
+
     geometry_priors = validate_geometry_settings(data.get("geometry_priors"))
     updated_at = data.get("updated_at")
     if updated_at is not None and not isinstance(updated_at, str):
@@ -356,6 +472,12 @@ def validate_locating_config(
         ),
         "proxy_adjustments": sorted(
             adjustments.values(), key=lambda p: p["proxy_id"]
+        ),
+        "client_adjustment_profiles": sorted(
+            client_profiles.values(), key=lambda p: p["id"]
+        ),
+        "client_adjustments": sorted(
+            client_adjustments.values(), key=lambda p: p["device_ref"]
         ),
         "geometry_priors": geometry_priors,
         "updated_at": updated_at,
@@ -468,6 +590,192 @@ def floor_corrected_distance_ft(
     return float(distance_ft) * 10 ** (
         float(vertical_attenuation_db) / (10.0 * exponent)
     )
+
+
+CLIENT_KIND_KEYWORDS = (
+    ("watch", ("watch",)),
+    ("tablet", ("tablet", "ipad")),
+    ("phone", ("phone", "pixel", "iphone", "galaxy s", "galaxy z")),
+)
+
+
+def infer_client_kind(device_label: str) -> str:
+    label = (device_label or "").lower()
+    for kind, keywords in CLIENT_KIND_KEYWORDS:
+        if any(keyword in label for keyword in keywords):
+            return kind
+    return ""
+
+
+def _profile_transform(profile: Mapping) -> dict:
+    return {
+        "formula": profile.get("formula") or "constant_db",
+        "tx_offset_db": float(profile.get("tx_offset_db") or 0.0),
+        "scale": float(profile.get("scale") or 1.0),
+        "exponent": float(profile.get("exponent") or 1.0),
+    }
+
+
+def effective_client_transform(
+    config: Mapping,
+    *,
+    device_label: str = "",
+    device_ref_value: str | None = None,
+) -> dict | None:
+    """Client distance transform: override, profile, model, kind.
+
+    Returns None when no profile matches (identity). A per-device
+    tx offset override is a constant_db transform.
+    """
+    profiles = {
+        p["id"]: p
+        for p in config.get("client_adjustment_profiles", [])
+    }
+    if device_ref_value:
+        for adjustment in config.get("client_adjustments", []):
+            if adjustment.get("device_ref") != device_ref_value:
+                continue
+            override = adjustment.get("tx_offset_override_db")
+            if override is not None:
+                return {
+                    "formula": "constant_db",
+                    "tx_offset_db": float(override),
+                    "scale": 1.0,
+                    "exponent": 1.0,
+                }
+            profile = profiles.get(adjustment.get("profile_id"))
+            if profile is not None:
+                return _profile_transform(profile)
+    label = (device_label or "").lower()
+    kind = infer_client_kind(device_label)
+    model_match = None
+    kind_match = None
+    for profile in profiles.values():
+        model = str(profile.get("model") or "").strip().lower()
+        if model and model in label:
+            # Longest model match wins: "galaxy watch ultra" is a
+            # stronger claim than "galaxy".
+            if model_match is None or len(model) > len(
+                    str(model_match.get("model") or "")):
+                model_match = profile
+        elif kind and str(profile.get("kind") or "") == kind:
+            # Prefer a pure kind profile over a model profile that
+            # merely shares the kind.
+            if kind_match is None or (
+                    str(kind_match.get("model") or "").strip()
+                    and not model):
+                kind_match = profile
+    chosen = model_match or kind_match
+    return _profile_transform(chosen) if chosen else None
+
+
+def effective_client_tx_offset_db(
+    config: Mapping,
+    *,
+    device_label: str = "",
+    device_ref_value: str | None = None,
+) -> float:
+    """Constant-dB component of the client transform (0 if none)."""
+    transform = effective_client_transform(
+        config, device_label=device_label,
+        device_ref_value=device_ref_value)
+    return float(transform["tx_offset_db"]) if transform else 0.0
+
+
+def client_corrected_distance_ft(
+    distance_ft: float,
+    *,
+    tx_offset_db: float = 0.0,
+    transform: Mapping | None = None,
+    path_loss_exponent: float = 3.0,
+) -> float:
+    """Map a Bermuda-reported distance to reference-client scale.
+
+    constant_db: positive offset = weaker client = Bermuda
+    overstates distance, corrected shrinks by
+    ``10 ** (-offset / (10*n))``. Because Bermuda distance is
+    exponential in RSSI, a constant TX-power difference is a
+    constant multiplicative factor at every range.
+
+    power_law: ``corrected = scale * reported ** exponent`` for
+    clients whose ratio genuinely grows or shrinks with range
+    (receiver-floor censoring, nonstandard advertising). Fitted
+    Dec 17, 2026 on Pete's Galaxy Watch: exponent 1.003 across
+    11 paired phone/watch medians, so constant_db won; the
+    formula stays available for clients that need it.
+    """
+    distance = float(distance_ft)
+    if transform is None:
+        if not tx_offset_db:
+            return distance
+        transform = {"formula": "constant_db",
+                     "tx_offset_db": float(tx_offset_db)}
+    if transform.get("formula") == "power_law":
+        scale = float(transform.get("scale") or 1.0)
+        exponent = float(transform.get("exponent") or 1.0)
+        if distance <= 0:
+            return distance
+        return scale * distance ** exponent
+    offset = float(transform.get("tx_offset_db") or 0.0)
+    if not offset:
+        return distance
+    exponent = max(float(path_loss_exponent), 0.1)
+    return distance * 10 ** (-offset / (10.0 * exponent))
+
+
+def client_raw_distance_ft(
+    corrected_ft: float,
+    *,
+    transform: Mapping | None = None,
+    path_loss_exponent: float = 3.0,
+) -> float:
+    """Inverse of client_corrected_distance_ft.
+
+    Stored calibration windows stay in raw Bermuda scale so a
+    profile change refits fingerprints instead of baking the old
+    correction into the data; capture inverts before storing.
+    """
+    corrected = float(corrected_ft)
+    if not transform:
+        return corrected
+    if transform.get("formula") == "power_law":
+        scale = float(transform.get("scale") or 1.0)
+        exponent = float(transform.get("exponent") or 1.0)
+        if corrected <= 0 or scale <= 0 or not exponent:
+            return corrected
+        return (corrected / scale) ** (1.0 / exponent)
+    offset = float(transform.get("tx_offset_db") or 0.0)
+    if not offset:
+        return corrected
+    exponent = max(float(path_loss_exponent), 0.1)
+    return corrected * 10 ** (offset / (10.0 * exponent))
+
+
+def client_seed_suggestions() -> list[dict]:
+    """Review-only seed: Galaxy Watch fitted Dec 17, 2026.
+
+    Eleven paired phone/watch same-room medians (Living Room,
+    Kitchen, Master Bedroom evening + overnight, office desk):
+    watch/phone ratio median 12.6 = +33.0 dB at n=3. A power-law
+    fit gave exponent 1.003, so the ratio does not grow with
+    range; constant_db is the right formula and the Master
+    Bedroom problem was the 90 ft censor discarding raw watch
+    distances before correction, not nonlinearity.
+    """
+    return [{
+        "id": "galaxy-watch",
+        "name": "Galaxy Watch",
+        "kind": "watch",
+        "model": "Galaxy Watch",
+        "formula": "constant_db",
+        "tx_offset_db": 33.0,
+        "scale": 1.0,
+        "exponent": 1.0,
+        "basis": ("11 paired phone/watch medians Dec 16-17, 2026, "
+                  "ratio median 12.6; power-law exponent 1.003"),
+        "confidence": "medium",
+        "review_only": True,
+    }]
 
 
 def set_adjacency_edge(
