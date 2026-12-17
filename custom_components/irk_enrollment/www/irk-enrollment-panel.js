@@ -2245,6 +2245,28 @@ class IrkEnrollmentPanel extends HTMLElement {
     return `${device.person_label || ""}|${device.device_label || index}`;
   }
 
+  // Enrollment labels often embed the registry model in trailing
+  // parentheses ("Pixel 10 Pro (Google Pixel 10 Pro)"), duplicating
+  // the short name. Split that detail out: the card title uses the
+  // short name only, and person/device/model are properties.
+  _deviceNameParts(device) {
+    const person = String((device && device.person_label) || "").trim();
+    let label = String((device && device.device_label) || "").trim();
+    const details = [];
+    let match;
+    while ((match = label.match(/^(.*?)\s*\(([^()]*)\)\s*$/)) &&
+        match[1].trim()) {
+      if (match[2].trim()) details.unshift(match[2].trim());
+      label = match[1].trim();
+    }
+    const explicitModel = [device && device.manufacturer,
+      device && device.device_model]
+      .map((v) => String(v || "").trim()).filter(Boolean).join(" ");
+    let model = explicitModel || details.join(" · ");
+    if (model.toLowerCase() === label.toLowerCase()) model = "";
+    return { person, short: label || model || "Device", model };
+  }
+
   _deviceRoom(device) {
     const pct = device.classifier_confidence == null ||
         device.classifier_confidence === ""
@@ -2370,7 +2392,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       `${this._esc(r.name)}<span class="sub">${r.detection === "heard" ? `${r.rssi == null ? "" : `${Math.round(r.rssi)} dBm · `}${r.distance == null ? "distance unknown" : `${Number(r.distance).toFixed(1)} ft`} · ${this._deviceAgeText(r.age)}` : "not heard recently"}</span></span>`;
     const boxes = [...rooms.entries()].map(([name, proxies]) =>
       `<div class="room-box${name === room ? " current" : ""}"><h4>${this._esc(name)}</h4>` +
-      `${name === room ? `<span class="room-device">${this._esc(loc.device_label || "Device")}</span>` : ""}` +
+      `${name === room ? `<span class="room-device">${this._esc(this._deviceNameParts(loc).short)}</span>` : ""}` +
       `${proxies.length ? proxies.map(proxyLine).join("") : '<span class="hint">No assigned proxy reported</span>'}</div>`
     ).join("");
     return `<p class="hint">Schematic room grouping — not a floor plan; proxy positions are not to scale.</p>` +
@@ -2442,6 +2464,7 @@ class IrkEnrollmentPanel extends HTMLElement {
   _deviceDetailHtml(raw, index = 0) {
     const loc = this._shadowOf(raw);
     const key = this._deviceKey(loc, index);
+    const parts = this._deviceNameParts(loc);
     const activeTab = ["signal", "diagram", "details"]
       .includes(this._deviceDetailTabs[key])
       ? this._deviceDetailTabs[key] : "signal";
@@ -2504,6 +2527,11 @@ class IrkEnrollmentPanel extends HTMLElement {
     const extraHtml =
       beliefHtml +
       `<table aria-label="Device detail"><tbody>` +
+      (parts.person
+        ? `<tr><th scope="row">Person</th><td>${this._esc(parts.person)}</td></tr>` : "") +
+      `<tr><th scope="row">Device</th><td>${this._esc(parts.short)}</td></tr>` +
+      (parts.model
+        ? `<tr><th scope="row">Model</th><td>${this._esc(parts.model)}</td></tr>` : "") +
       `<tr><th scope="row">Status</th><td>${this._esc(status)}${seen.stale ? ' <span class="badge">stale</span>' : ""}</td></tr>` +
       `<tr><th scope="row">Classifier</th><td>${this._esc(loc.classifier_room || "unknown")} · Confidence ${pct == null ? "-" : pct + "%"} ${this._bar(pct, "Confidence")}${loc.classifier_runner_up ? `, next ${this._esc(loc.classifier_runner_up)}` : ""}${loc.classifier_model ? `, ${this._esc(loc.classifier_model)}` : ""}</td></tr>` +
       `<tr><th scope="row">Bermuda area</th><td>${this._esc(bermuda)} · ${agrees === true ? "agrees" : agrees === false ? "differs" : "no comparison"}${loc.floor ? `, ${this._esc(loc.floor)}` : ""}</td></tr>` +
@@ -2524,8 +2552,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       diagram: this._roomDiagramHtml(loc, signal, room),
       details: this._instrumentHtml(loc, signal, detail),
     };
-    const name = [loc.person_label, loc.device_label]
-      .filter(Boolean).join(" / ") || "Device";
+    const name = parts.short;
     const uncertain = source.includes("uncertain");
     const title = room === "Unknown"
       ? `${this._esc(name)} · <span class="room">Location unknown</span>`
@@ -2548,7 +2575,8 @@ class IrkEnrollmentPanel extends HTMLElement {
   _deviceRowHtml(device, index, expanded, toggleAttr) {
     const { room, source } = this._deviceRoom(device);
     const key = this._deviceKey(device, index);
-    const name = [device.person_label, device.device_label]
+    const parts = this._deviceNameParts(device);
+    const name = [parts.person, parts.short]
       .filter(Boolean).join(" / ") || "-";
     const distance = device.nearest_proxy_distance_ft == null ||
         device.nearest_proxy_distance_ft === ""
@@ -2750,7 +2778,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         : null;
       return {
         who: [loc.person_label, loc.device_label].filter(Boolean).join(" / "),
-        short: loc.device_label || loc.person_label || "Device",
+        short: this._deviceNameParts(loc).short,
         roomName: loc.confirmed_room || loc.classifier_room || loc.display_room || loc.last_known_room || null,
         areaId: loc.confirmed_area_id || loc.best_area_id || null,
         bermuda: loc.area || loc.bermuda_area || null,
@@ -3096,7 +3124,8 @@ class IrkEnrollmentPanel extends HTMLElement {
   _findDeviceItemHtml(device, index, expanded) {
     const { room, source } = this._deviceRoom(device);
     const key = this._deviceKey(device, index);
-    const name = [device.person_label, device.device_label]
+    const parts = this._deviceNameParts(device);
+    const name = [parts.person, parts.short]
       .filter(Boolean).join(" / ") || "-";
     const distance = device.nearest_proxy_distance_ft == null ||
         device.nearest_proxy_distance_ft === ""

@@ -82,7 +82,7 @@ from .const import (
     SELF_CALIBRATION_STORAGE_VERSION,
 )
 from .collector import SnapshotCollector
-from .distance_debounce import DebounceBank
+from .distance_debounce import DebounceBank, apply_offline_retention
 from .guided import (
     empty_store as guided_empty_store,
     new_calibration_run,
@@ -150,6 +150,7 @@ from .room_classifier import (
     evidence_gate_reason,
     observation_from_distances,
     outside_log_likelihood,
+    proxy_location_adjustments,
 )
 from .room_hmm import RoomHMM
 from .self_calibration import (
@@ -251,6 +252,12 @@ class RoomTracker:
         # _feed applies it before the debouncer's 90 ft censor so
         # weak-transmitter distances are corrected, not discarded.
         self._client_transforms: dict[str, dict | None] = {}
+        # Last fresh debounced reading per (device, proxy), kept so
+        # a proxy going offline does not erase its recent evidence
+        # (see apply_offline_retention).
+        self._retained_readings: dict[
+            str, dict[str, tuple[float, float]]
+        ] = {}
         self._classifiers: dict[str, RoomClassifier] = {}
         self._hmms: dict[str, RoomHMM] = {}
         self._hmm_signatures: dict[str, tuple] = {}
@@ -1201,29 +1208,31 @@ class RoomTracker:
             by_name, model_used = classifier.log_likelihoods(
                 obs, active, obs_by_room=obs_by_room
             )
-        # Proxy-location bonus for uncalibrated rooms only: a heard
-        # proxy placed in a room (or on its intersection) is weak
-        # evidence for that room until fingerprints encode it.
-        bonus: dict[str, float] = {}
-        refs = self._known_proxy_refs()
-        for proxy_id, feet in distances.items():
+        # Symmetric proxy-location log-odds for every room: a
+        # proxy heard close by favors its placed room(s) and
+        # counts against all others, calibrated or not. Bonus-only
+        # left the broad uncalibrated likelihood unpenalized, so
+        # a phone 1.5 ft from the office proxy drained belief to
+        # the uncalibrated rooms uniformly (Dec 17 2026).
+        locations: dict[str, list[str]] = {}
+        for proxy_id in distances:
             location = proxy_location_for(config, proxy_ref(proxy_id))
-            if not location:
-                continue
-            weight = 0.4 * math.exp(-feet / 20.0)
-            for room_id in location["room_ids"]:
-                bonus[room_id] = min(bonus.get(room_id, 0.0) + weight, 0.8)
-        _ = refs
+            if location:
+                locations[proxy_id] = list(location["room_ids"])
+        adjustments = proxy_location_adjustments(
+            distances, locations, [*selected, OUTSIDE]
+        )
         loglik: dict[str, float] = {}
         for area_id in selected:
             name = (areas.get(area_id) or {}).get("name")
             if name in by_name:
                 loglik[area_id] = by_name[name]
             else:
-                loglik[area_id] = broad_log_likelihood(obs, active) + bonus.get(
-                    area_id, 0.0
-                )
-        loglik[OUTSIDE] = outside_log_likelihood(obs, active)
+                loglik[area_id] = broad_log_likelihood(obs, active)
+            loglik[area_id] += adjustments.get(area_id, 0.0)
+        loglik[OUTSIDE] = outside_log_likelihood(
+            obs, active
+        ) + adjustments.get(OUTSIDE, 0.0)
         return loglik, model_used
 
     def _calibration_status(self, device_key: str, selected: list[str]) -> str:
@@ -1287,7 +1296,24 @@ class RoomTracker:
                 self._banks[device_key] = DebounceBank()
                 bank = self._banks[device_key]
                 distances = {}
+                self._retained_readings[device_key] = {}
             self._client_transforms[device_key] = transform
+            # Offline-proxy retention: a recent reading from a
+            # proxy that has gone offline stays in evidence until
+            # the proxy returns or 3+ other proxies refute it.
+            # Classifier/display use the merged set; collector and
+            # self-calibration below keep fresh readings only so
+            # retained values never enter calibration data.
+            fresh_distances = distances
+            distances, retained_store, retained_used = (
+                apply_offline_retention(
+                    fresh_distances,
+                    self._retained_readings.get(device_key, {}),
+                    online,
+                    now_mono,
+                )
+            )
+            self._retained_readings[device_key] = retained_store
             client_offset = float(
                 (transform or {}).get("tx_offset_db") or 0.0)
             exponent = float(
@@ -1343,14 +1369,18 @@ class RoomTracker:
                 event_payload = self._publish_events(
                     snapshot, device, device_key, shadow, areas, config
                 )
+            shadow["retained_offline_proxies"] = sorted(
+                self._proxy_names.get(proxy, proxy)
+                for proxy in retained_used
+            )
             self._shadow[device_key] = shadow
             await self._async_self_calibration_tick(
-                device, device_key, shadow, distances, event_payload,
-                config, now_mono, now_epoch,
+                device, device_key, shadow, fresh_distances,
+                event_payload, config, now_mono, now_epoch,
             )
             self._append_observation(
-                device_key, shadow, distances, active, online, now_mono,
-                now_epoch,
+                device_key, shadow, fresh_distances,
+                active - retained_used, online, now_mono, now_epoch,
             )
             for listener in list(self._listeners):
                 try:
@@ -1806,6 +1836,26 @@ class RoomTracker:
         room = shadow.get("confirmed_room") or shadow.get("classifier_room")
         source = "confirmed" if shadow.get("confirmed_room") else "classifier"
         conf = shadow.get("classifier_confidence") or 0.0
+        if source == "confirmed" and room:
+            # The confirmed room is a historical event-layer state;
+            # it persists until another room confirms. It is only
+            # current evidence while belief still supports it.
+            # Otherwise (watch confirmed Kitchen, belief Kitchen
+            # 0.0001, best Upstairs/Office) refreshing the record
+            # every tick pinned last-known age at 0 and assigned
+            # the best room's confidence to the stale room.
+            belief = shadow.get("belief") or {}
+            confirmed_id = shadow.get("confirmed_area_id")
+            confirmed_belief = belief.get(confirmed_id)
+            if confirmed_belief is not None:
+                conf = confirmed_belief
+                if confirmed_belief < 0.10:
+                    # Contradicted confirmed room must not refresh
+                    # last-known or shadow a live classifier room.
+                    room = shadow.get("classifier_room")
+                    source = "classifier"
+                    if room:
+                        conf = shadow.get("classifier_confidence") or 0.0
         if not room and shadow.get("bermuda_area"):
             nearest = shadow.get("nearest_proxy_distance_ft")
             if nearest is not None and nearest <= 20.0:
@@ -2024,7 +2074,16 @@ class RoomTracker:
             else:
                 state = "offline"
             proxies[proxy_ref(proxy_id)] = {
-                "raw_ft": round(raw[1], 2) if raw else None,
+                # Raw is the last value ever fed; only a fresh
+                # heard proxy may carry it into the observation
+                # log / collector. Otherwise a stale (or retained
+                # offline) reading re-enters calibration-adjacent
+                # data through the collector's raw fallback.
+                "raw_ft": (
+                    round(raw[1], 2)
+                    if raw and proxy_id in distances
+                    else None
+                ),
                 "debounced_ft": (
                     round(distances[proxy_id], 2)
                     if proxy_id in distances

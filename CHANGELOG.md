@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.21.0 — 2026-12-17
+
+- Classifier model-comparison fix (phone at office desk reported
+  unknown / last-confirmed Upstairs Bedroom): outlier mixture
+  weight 0.03 -> 0.10 (an uncalibrated spot in a calibrated room
+  is routine, not a 3% outlier), and proxy-location evidence is
+  now symmetric log-odds for every room (a proxy heard 1.5 ft
+  away favors its placed room ~+1.0 and counts ~-1.0 against
+  every other room, capped +/-1.6/tick) instead of a bonus-only
+  term for uncalibrated rooms that left 18 broad-model rooms
+  outscoring calibrated Office and splitting belief uniformly.
+- Watch uncalibrated-room fix: same symmetric adjustment; a
+  watch 1.5 ft from the office proxy and 36 ft from the attic
+  proxy now scores Office strongly instead of attic history
+  outvoting the close sighting. A contradicted confirmed room
+  (belief < 0.10) no longer refreshes last-known or shadows a
+  live classifier room; last-known confidence is the confirmed
+  room's own belief, not the best room's.
+- Offline-proxy reading retention: a recent reading from a
+  proxy that goes offline stays in classifier/display evidence
+  until the proxy returns, 3+ other proxies report fresh with
+  one within 12 ft (same-room-scale evidence elsewhere), or
+  30 min pass. Retained values never enter calibration capture,
+  the snapshot collector, the observation log, or
+  self-calibration (fresh readings only). If every proxy is
+  offline, retained readings are not scored and belief diffuses
+  as before. Shadow payload lists `retained_offline_proxies`.
+- Device card title de-duplication: title is the short device
+  name + location only ("Pixel 10 Pro · In the Office");
+  person, device, and model are properties in the Details tab.
+  Device rows and the house-map label use the short name.
+- PARAMS_VERSION bumped to
+  `0.21.0/hmm-1/debounce-log-1/spot-bayes-2/geometry-prior-1/proxy-location-1/retention-1`
+  so observation-log replay can separate model generations.
+- Fixed the 3 pre-existing test failures: stale-window tests
+  now assert the shipped 180 s recency window (not 60 s), and
+  the legacy hysteresis test now asserts the instant classifier
+  has no stacked smoothing/hysteresis (temporal hysteresis is
+  the HMM/confirmed-room layer's job).
+
 ## 0.20.0 — 2026-12-17
 
 - Client profile formulas: `constant_db` (default) or

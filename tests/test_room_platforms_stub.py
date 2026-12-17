@@ -488,6 +488,86 @@ class TrackerTickTest(unittest.TestCase):
         self.assertLess(shadow["belief"]["living_room"], living_before)
         self.assertLess(shadow["belief"]["outside_or_unseen"], 0.7)
 
+    def test_contradicted_confirmed_yields_to_classifier(self):
+        # Confirmed Kitchen contradicted by belief (0.0001) while
+        # the classifier publishes Office: last-known/display must
+        # follow the classifier, not refresh the stale room.
+        shadow = {
+            "confirmed_room": "Kitchen",
+            "confirmed_area_id": "kitchen",
+            "classifier_room": "Office",
+            "classifier_confidence": 0.62,
+            "belief": {"kitchen": 0.0001, "office": 0.62},
+            "bermuda_area": None,
+            "data_age_seconds": 10.0,
+            "nearest_proxy": "Office Proxy",
+            "nearest_proxy_distance_ft": 1.5,
+            "status": "between",
+        }
+        self.tracker._apply_last_known(
+            "entry-1", shadow, self.epoch[0])
+        self.assertEqual(shadow["display_room"], "Office")
+        self.assertEqual(shadow["display_room_source"], "classifier")
+        self.assertEqual(shadow["last_known_room"], "Office")
+        self.assertAlmostEqual(
+            shadow["last_known_confidence"], 0.62, places=3)
+
+    def test_retained_offline_excluded_from_calibration_paths(self):
+        for _ in range(16):
+            self._tick({TABLET: 12, KITCHEN_PROXY: 20})
+        # Tablet proxy goes offline; kitchen keeps reporting.
+        # Advance past the debouncer stale window (180 s) and the
+        # online heartbeat window (90 s) for the tablet only.
+        self.tracker._proxy_heartbeat.pop(TABLET, None)
+        shadow = None
+        for _ in range(48):
+            shadow = self._tick({KITCHEN_PROXY: 20})
+        # Retained tablet reading is in classifier/display evidence.
+        self.assertEqual(
+            shadow["retained_offline_proxies"], ["Tablet"])
+        self.assertIn(
+            "Tablet",
+            [r["proxy"] for r in shadow["debounced_distances"]],
+        )
+        # Observation log + collector: fresh only, no stale raw.
+        record = self.tracker.observation_log.records()[-1]
+        tablet_ref = locating.proxy_ref(TABLET)
+        sighting = record["proxies"][tablet_ref]
+        self.assertEqual(sighting["state"], "offline")
+        self.assertIsNone(sighting["debounced_ft"])
+        self.assertIsNone(sighting["raw_ft"])
+        row = self.tracker.collector.rows()[-1]
+        self.assertEqual(
+            row["proxies"][tablet_ref]["state"], "offline")
+        self.assertIsNone(
+            row["proxies"][tablet_ref]["debounced_ft"])
+        # Self-calibration receives fresh distances only.
+        seen = {}
+
+        async def record_self_cal(
+                device, device_key, shadow_, distances, *args):
+            seen["distances"] = dict(distances)
+
+        self.tracker._async_self_calibration_tick = record_self_cal
+        self._tick({KITCHEN_PROXY: 20})
+        self.assertNotIn(TABLET, seen["distances"])
+        # Guided/manual capture windows come from the bank
+        # snapshot, never the merged retained set.
+        self.tracker._capture = {
+            "device_key": "entry-1",
+            "device_keys": ["entry-1"],
+            "windows": [],
+            "windows_by_device": {},
+            "next_sample_mono": 0.0,
+            "started_mono": self.clock[0],
+            "duration": 3600.0,
+        }
+        asyncio.run(
+            self.tracker._async_capture_tick(self.clock[0]))
+        window = self.tracker._capture["windows"][-1]
+        self.assertNotIn(TABLET, window["distances"])
+        self.tracker._capture = None
+
     def test_observation_export_redacted(self):
         for _ in range(4):
             self._tick({TABLET: 12, KITCHEN_PROXY: 20})

@@ -84,7 +84,10 @@ def test_stale_proxy_goes_absent_not_frozen():
     d = DistanceDebouncer()
     d.add(0.0, 20.0)
     assert d.value(30.0) == 20.0
-    assert d.value(61.0) is None
+    # Recency hysteresis (v0.16.3): readings stay usable through
+    # the 180 s stale window, then go absent rather than freezing.
+    assert d.value(180.0) == 20.0
+    assert d.value(181.0) is None
     # After a stale gap a far reading is a fresh seed, not an outlier.
     out = d.add(300.0, 60.0)
     assert out is not None and out > 20.0
@@ -94,10 +97,75 @@ def test_bank_snapshot_omits_stale():
     bank = DebounceBank()
     bank.add("tablet", 0.0, 12.0)
     bank.add("attic", 0.0, 35.0)
-    bank.add("tablet", 50.0, 13.0)
-    snap = bank.snapshot(70.0)
+    bank.add("tablet", 170.0, 13.0)
+    snap = bank.snapshot(190.0)
     assert "tablet" in snap
-    assert "attic" not in snap  # stale > 60 s
-    assert bank.active_proxies(70.0) == {"tablet"}
+    assert "attic" not in snap  # stale > 180 s
+    assert bank.active_proxies(190.0) == {"tablet"}
     stats = bank.stats()
     assert stats["tablet"]["accepted"] == 2
+
+
+def test_offline_proxy_reading_retained_until_refuted():
+    retain = _dd.apply_offline_retention
+    # Watch 1.5 ft from office proxy; office then goes offline,
+    # only the attic proxy still reports (36 ft).
+    merged, store, used = retain(
+        {"office": 1.5, "attic": 36.0}, {}, {"office", "attic"}, 0.0)
+    assert used == set()
+    merged, store, used = retain(
+        {"attic": 36.0}, store, {"attic"}, 300.0)
+    assert merged["office"] == 1.5
+    assert used == {"office"}
+    # Two more far proxies reporting do not refute a close reading.
+    merged, store, used = retain(
+        {"attic": 36.0, "kitchen": 20.0, "tablet": 15.0},
+        store, {"attic", "kitchen", "tablet"}, 360.0)
+    assert merged["office"] == 1.5
+    # 3+ other proxies with same-room-scale evidence elsewhere
+    # (kitchen 3 ft) refute it: device has moved.
+    merged, store, used = retain(
+        {"attic": 30.0, "kitchen": 3.0, "tablet": 8.0},
+        store, {"attic", "kitchen", "tablet"}, 420.0)
+    assert "office" not in merged
+    assert "office" not in store
+    assert used == set()
+
+
+def test_retained_reading_dropped_when_proxy_returns():
+    retain = _dd.apply_offline_retention
+    _, store, _ = retain({"office": 1.5}, {}, {"office"}, 0.0)
+    # Proxy back online but not hearing the device: its silence
+    # supersedes the retained reading.
+    merged, store, used = retain({}, store, {"office"}, 300.0)
+    assert merged == {}
+    assert store == {}
+    assert used == set()
+
+
+def test_retained_reading_expires():
+    retain = _dd.apply_offline_retention
+    _, store, _ = retain({"office": 1.5}, {}, {"office"}, 0.0)
+    merged, store, used = retain(
+        {}, store, set(), _dd.RETAINED_MAX_AGE_S + 1.0)
+    assert merged == {}
+    assert used == set()
+
+
+def test_retained_not_used_when_every_proxy_offline():
+    retain = _dd.apply_offline_retention
+    _, store, _ = retain(
+        {"office": 1.5, "attic": 36.0}, {}, {"office", "attic"}, 0.0)
+    # All proxies offline: retained readings must not pin belief;
+    # caller diffuses. Unexpired store survives for resumption.
+    merged, store, used = retain({}, store, set(), 300.0)
+    assert merged == {}
+    assert used == set()
+    assert set(store) == {"office", "attic"}
+    # A different proxy returns (online, hearing far): the office
+    # reading resumes; the attic reading is superseded by its
+    # own proxy being back online.
+    merged, store, used = retain(
+        {"attic": 36.0}, store, {"attic"}, 360.0)
+    assert merged["office"] == 1.5
+    assert used == {"office"}

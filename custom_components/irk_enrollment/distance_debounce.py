@@ -354,6 +354,76 @@ class DistanceDebouncer:
         return self._last_accepted_ts
 
 
+RETAINED_MAX_AGE_S = 1800.0  # offline-proxy reading retention cap
+RETAINED_REFUTE_PROXIES = 3  # other fresh proxies needed to refute
+RETAINED_REFUTE_CLOSE_FT = 12.0  # same-room-scale evidence elsewhere
+
+
+def apply_offline_retention(
+    fresh: dict[str, float],
+    retained: dict[str, tuple[float, float]],
+    online: set[str],
+    now: float,
+    *,
+    max_age_s: float = RETAINED_MAX_AGE_S,
+    refute_proxies: int = RETAINED_REFUTE_PROXIES,
+    refute_close_ft: float = RETAINED_REFUTE_CLOSE_FT,
+) -> tuple[dict[str, float], dict[str, tuple[float, float]], set[str]]:
+    """Keep a recent reading from a proxy that has gone offline.
+
+    Pete, Dec 17 2026: "If there is a proxy offline but we had a
+    recent reading, we should still use that reading until the
+    proxy comes back online or there are enough (3+) other proxies
+    reporting to refute the reading."
+
+    ``retained`` maps proxy -> (last fresh ts, debounced feet) and
+    is refreshed from ``fresh`` every tick, so a reading only enters
+    retention if the proxy drops offline while the reading is still
+    inside the debouncer's stale window. A retained reading is
+    dropped when its proxy is online again (fresh data or its
+    silence supersedes), when ``refute_proxies`` or more other
+    proxies report fresh and at least one of them is within
+    ``refute_close_ft`` (same-room-scale evidence the device is
+    somewhere else; far readings from other rooms are expected
+    alongside a close retained reading and do not refute it), or
+    when it exceeds ``max_age_s``.
+
+    Returns (merged distances, updated retained store, proxies
+    whose retained reading was used).
+    """
+    store = dict(retained)
+    for proxy, feet in fresh.items():
+        store[proxy] = (now, feet)
+    if not fresh and not online:
+        # Every proxy offline: no live infrastructure to anchor
+        # retained evidence. Do not pin belief on stale readings;
+        # the caller diffuses instead (never-freeze invariant).
+        # Keep unexpired readings so retention can resume if a
+        # different proxy comes back first.
+        return {}, {
+            proxy: entry
+            for proxy, entry in store.items()
+            if now - entry[0] <= max_age_s
+        }, set()
+    merged = dict(fresh)
+    used: set[str] = set()
+    others = sorted(fresh.values())
+    refuted = (
+        len(others) >= refute_proxies
+        and others
+        and others[0] <= refute_close_ft
+    )
+    for proxy, (ts, feet) in list(store.items()):
+        if proxy in fresh:
+            continue
+        if proxy in online or refuted or now - ts > max_age_s:
+            del store[proxy]
+            continue
+        merged[proxy] = feet
+        used.add(proxy)
+    return merged, store, used
+
+
 class DebounceBank:
     """Debouncers for one device across proxies, keyed by proxy id."""
 

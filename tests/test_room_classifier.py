@@ -134,7 +134,11 @@ def test_missing_proxy_is_evidence():
     assert max(post, key=post.get) == "Basement"
 
 
-def test_hysteresis_prevents_flapping():
+def test_instant_classifier_has_no_stacked_hysteresis():
+    # Temporal hysteresis lives in the HMM/confirmed-room layer.
+    # The instant classifier must not stack its own smoothing or
+    # dwell on top (triple lag); contrary evidence switches it
+    # immediately and the HMM decides whether belief follows.
     clf = make_classifier()
     kitchen = observation_from_distances(
         {p: m for p, m in ROOM_MEANS_FT["Kitchen"].items() if m}
@@ -144,13 +148,8 @@ def test_hysteresis_prevents_flapping():
     )
     for _ in range(5):
         assert clf.update(living).room == "Living Room"
-    # One kitchen-ish window must not flip the room.
-    assert clf.update(kitchen).room == "Living Room"
-    # Sustained kitchen evidence eventually switches.
-    result = None
-    for _ in range(10):
-        result = clf.update(kitchen)
-    assert result.room == "Kitchen"
+    assert clf.update(kitchen).room == "Kitchen"
+    assert clf.update(living).room == "Living Room"
 
 
 def test_knn_fallback_when_calibration_sparse():
@@ -265,3 +264,72 @@ def test_obs_by_room_floor_correction_changes_candidate_scoring():
         models, raw, obs_by_room={"Upstairs": corrected}
     )
     assert max(post, key=post.get) == "Upstairs"
+
+
+def test_uncalibrated_proxy_bonus_close_beats_far():
+    bonus = _rc.uncalibrated_proxy_bonus
+    # Watch 1.5 ft from the office proxy, 36 ft from the attic
+    # proxy: same-room evidence must dominate by ~1 log unit.
+    assert bonus(1.5) > 0.9
+    assert bonus(36.0) < 0.05
+    assert bonus(1.5) - bonus(36.0) > 0.9
+    assert bonus(6.0) > bonus(12.0) > bonus(20.0)
+    assert bonus(-1.0) == 0.0
+
+
+def test_proxy_location_adjustments_symmetric():
+    adj = _rc.proxy_location_adjustments(
+        {"office_proxy": 1.5, "attic": 27.77},
+        {"office_proxy": ["office"], "attic": ["upstairs"]},
+        ["office", "upstairs", "upstairs_bedroom", "barn"],
+    )
+    # Close office proxy: strong positive for office, negative
+    # for rooms not containing it; far attic proxy is weak.
+    assert adj["office"] > 0.9
+    assert adj["barn"] < -0.9
+    assert adj["upstairs_bedroom"] < -0.9
+    assert adj["upstairs"] < 0  # office penalty outweighs attic bonus
+    # Cap: several close proxies cannot stack unbounded log-odds.
+    capped = _rc.proxy_location_adjustments(
+        {"a": 1.0, "b": 1.0, "c": 1.0},
+        {"a": ["office"], "b": ["office"], "c": ["office"]},
+        ["office", "barn"],
+    )
+    assert capped["office"] == 1.6
+    assert capped["barn"] == -1.6
+
+
+def test_calibrated_office_beats_broad_at_desk():
+    # Dec 17 2026 regression: phone at the desk, 1.5 ft from the
+    # office proxy and 27.8 ft from the attic proxy. Office
+    # calibration spots were center (office mean ~6.5 ft, attic
+    # ~13.8 ft) and far corner (office ~13.9 ft, attic ~27.7 ft);
+    # no spot matches the desk vector, and the broad uncalibrated
+    # model outscored calibrated Office on every tick, draining
+    # belief to the uncalibrated rooms uniformly.
+    import math as _math
+
+    def windows(office_ft, attic_ft, n=12):
+        return [
+            {"office_proxy": _math.log10(office_ft),
+             "attic": _math.log10(attic_ft)}
+            for _ in range(n)
+        ]
+
+    center = windows(6.54, 13.83)
+    far = windows(13.91, 27.72)
+    model = fit_room(
+        "Office", center + far, ["office_proxy", "attic"],
+        spot_windows={"center": center, "far corner": far},
+    )
+    obs = observation_from_distances(
+        {"office_proxy": 1.5, "attic": 27.77})
+    active = {"office_proxy", "attic"}
+    ll = _rc.bayes_log_likelihoods([model], obs, active)["Office"]
+    broad = _rc.broad_log_likelihood(obs, active)
+    adj = _rc.proxy_location_adjustments(
+        {"office_proxy": 1.5, "attic": 27.77},
+        {"office_proxy": ["office"], "attic": ["upstairs"]},
+        ["office", "barn"],
+    )
+    assert ll + adj["office"] > broad + adj["barn"]

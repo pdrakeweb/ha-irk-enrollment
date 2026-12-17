@@ -126,8 +126,16 @@ POSTERIOR_TEMPERATURE = 0.5
 # Common-mode offset sigma (dex): pocket/hand/TX shift shared by all
 # proxies at once.
 COMMON_MODE_SIGMA = 0.15
-# Heavy-tail outlier mixture weight for heard values.
-OUTLIER_WEIGHT = 0.03
+# Heavy-tail outlier mixture weight for heard values. 0.10, not
+# 0.03: sitting at an uncalibrated spot in a calibrated room (desk
+# 1.5 ft from the office proxy vs center/far-corner spots at
+# 6.5/13.9 ft mean) is routine, not a 3% outlier. At 0.03 the
+# calibrated Office log-likelihood (-5.03) lost to the broad
+# uncalibrated model (-2.94) on every tick, draining belief to
+# the 18 uncalibrated rooms uniformly (Dec 17 2026, phone in
+# Office reported unknown / last-confirmed Upstairs Bedroom).
+# In-sample calibration accuracy is unchanged at 0.10.
+OUTLIER_WEIGHT = 0.10
 # Uniform outlier density over log10[1, 150] ft.
 _LOG_UNIFORM = -math.log(distance_feature(150.0) - distance_feature(1.0))
 # Per-proxy absent log-likelihood floor: one sick proxy cannot veto
@@ -377,6 +385,61 @@ def broad_log_likelihood(
         else:
             score += math.log(1.0 - heard_rate)
     return score
+
+
+def uncalibrated_proxy_bonus(distance_ft: float) -> float:
+    """Log-likelihood bonus for a heard proxy placed in a room.
+
+    Weight curve for proxy_location_adjustments (all rooms). A proxy heard
+    1.5 ft away is strong same-room evidence (about +1.0 log
+    units); a proxy heard across the house is nearly none. The
+    previous 0.4*exp(-feet/20) curve gave a 1.5 ft sighting only
+    +0.37, which let HMM history for a neighbouring uncalibrated
+    room (attic proxy at 36 ft, +0.065) outvote a watch sitting
+    next to the office proxy.
+    """
+    if distance_ft is None or distance_ft < 0:
+        return 0.0
+    return 1.2 * math.exp(-float(distance_ft) / 8.0)
+
+
+def proxy_location_adjustments(
+    distances: dict[str, float],
+    locations: dict[str, list[str]],
+    room_ids: list[str],
+    cap: float = 1.6,
+) -> dict[str, float]:
+    """Symmetric proxy-location log-odds per room.
+
+    A proxy heard close by is evidence for the room(s) it is
+    placed in AND evidence against every other room: a device
+    1.5 ft from the office proxy is not equally likely to be in
+    any uncalibrated room in the house. The previous bonus-only
+    form left the broad uncalibrated likelihood unpenalized, so
+    18 uncalibrated rooms each outscored calibrated Office and
+    split the belief uniformly (Dec 17 2026). Applies to
+    calibrated rooms too: spot fingerprints under-represent
+    within-room positions, and the location prior is what keeps
+    a close same-room proxy from being outvoted. Totals are
+    clamped to +/- ``cap`` so several proxies cannot stack
+    unbounded log-odds in one tick.
+    """
+    adjustments: dict[str, float] = {}
+    for proxy_id, feet in distances.items():
+        room_list = locations.get(proxy_id)
+        if not room_list:
+            continue
+        weight = uncalibrated_proxy_bonus(feet)
+        if weight <= 0:
+            continue
+        containing = set(room_list)
+        for room_id in room_ids:
+            delta = weight if room_id in containing else -weight
+            adjustments[room_id] = adjustments.get(room_id, 0.0) + delta
+    return {
+        room_id: min(max(value, -cap), cap)
+        for room_id, value in adjustments.items()
+    }
 
 
 def outside_log_likelihood(

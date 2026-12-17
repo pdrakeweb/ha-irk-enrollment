@@ -21,4 +21,8 @@ class Recency(unittest.TestCase):
         src=(Path(__file__).resolve().parents[1]/"custom_components"/"irk_enrollment"/"room_tracking.py").read_text()
         self.assertNotIn("rec_age <= 900",src)
         self.assertIn("low-confidence",src); self.assertIn("max(0.05",src)
+    def test_contradicted_confirmed_room_does_not_refresh(self):
+        src=(Path(__file__).resolve().parents[1]/"custom_components"/"irk_enrollment"/"room_tracking.py").read_text()
+        self.assertIn("confirmed_belief < 0.10",src)
+        self.assertIn("conf = confirmed_belief",src)
 if __name__=="__main__": unittest.main()

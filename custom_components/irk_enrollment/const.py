@@ -69,7 +69,13 @@ CALIBRATION_DEFAULT_SECONDS = 60
 # tracked device was heard by it, or its Bermuda entity reported,
 # within this window. Stale heartbeat gates the absent term off.
 PROXY_ONLINE_SECONDS = 90
-PARAMS_VERSION = "0.9.0/hmm-1/debounce-log-1/spot-bayes-1/geometry-prior-1"
+# Bump on classifier-model changes so observation-log replay can
+# tell model generations apart (0.21.0: outlier weight 0.10,
+# symmetric proxy-location log-odds, offline-proxy retention).
+PARAMS_VERSION = (
+    "0.21.0/hmm-1/debounce-log-1/spot-bayes-2/geometry-prior-1"
+    "/proxy-location-1/retention-1"
+)
 BUS_EVENT = "irk_enrollment_event"
 PLATFORMS = ["sensor", "event"]
 

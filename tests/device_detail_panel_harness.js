@@ -98,3 +98,41 @@ assert(html.includes("Other 21 rooms · 79.8%"));
 assert(!html.includes("Credible set"));
 assert.strictEqual((html.match(/<td>3\.8%<\/td>/g) || []).length, 26);
 console.log("uniform belief harness ok");
+// Duplicated hostname/model label: title is short name + location only;
+// person, device, and model move into the Details properties table.
+const dup = { ...device,
+  device_label: "Pixel 10 Pro (Google Pixel 10 Pro)",
+  confirmed_room: "Kitchen", classifier_room: "Kitchen",
+  classifier_confidence: 0.42, status: "between",
+  bermuda_area: "Office" };
+panel._deviceDetailTabs["Peter|Pixel 10 Pro (Google Pixel 10 Pro)"] =
+  "signal";
+html = panel._deviceDetailHtml(dup, 0);
+const title = html.match(
+  /<div class="device-detail-title">([\s\S]*?)<\/div>/)[1];
+assert(title.includes("Pixel 10 Pro"));
+assert(title.includes("Location uncertain"));
+assert(!title.includes("Peter"));
+assert(!title.includes("Google"));
+panel._deviceDetailTabs["Peter|Pixel 10 Pro (Google Pixel 10 Pro)"] =
+  "details";
+html = panel._deviceDetailHtml(dup, 0);
+assert(html.includes(
+  '<tr><th scope="row">Person</th><td>Peter</td></tr>'));
+assert(html.includes(
+  '<tr><th scope="row">Device</th><td>Pixel 10 Pro</td></tr>'));
+assert(html.includes(
+  '<tr><th scope="row">Model</th><td>Google Pixel 10 Pro</td></tr>'));
+const row = panel._deviceRowHtml(dup, 0, false, "data-loc-toggle");
+assert(row.includes(
+  '<span class="device-name" title="Peter / Pixel 10 Pro">' +
+  "Peter / Pixel 10 Pro</span>"));
+assert.deepStrictEqual(panel._deviceNameParts({
+  person_label: "Peter",
+  device_label: "Galaxy Watch Ultra (FCDP) (samsung SM-L705U)",
+}), { person: "Peter", short: "Galaxy Watch Ultra",
+  model: "FCDP · samsung SM-L705U" });
+assert.deepStrictEqual(panel._deviceNameParts({
+  person_label: "Kelly", device_label: "Phone",
+}), { person: "Kelly", short: "Phone", model: "" });
+console.log("device title properties harness ok");
