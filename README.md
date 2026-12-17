@@ -83,10 +83,12 @@ spare, powered only during enrollment.
 2. Open **IRK Enrollment** in the sidebar (admin users only). Fill in
    person, device, and profile (Heart Sensor for Apple devices and
    watches, Keyboard for Android phones), tick **Owner consent (required)**,
-   and press **Start ceremony**. This sets the profile and turns
-   advertising on. A profile change reboots the station; the panel
-   shows "Waiting for station" and enables advertising automatically
-   when it returns (bounded at 90 seconds). The panel shows live
+   and press **Start ceremony**. On a dual-mode station this
+   switches it from proxy mode to capture mode itself (Toggle
+   Capture Window), waits for it to attach, sets the profile, and
+   turns advertising on; the panel shows "Switching station to
+   capture mode" meanwhile (bounded at 150 seconds). No physical
+   button press is needed. The panel shows live
    status and the enrollment list, and never displays the key.
    The `irk_enrollment.start_ceremony` / `stop_ceremony` services do
    the same thing for automations.

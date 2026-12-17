@@ -9,9 +9,11 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_ADVERTISING_SWITCH,
     CONF_ADVERTISING_TIMEOUT_MINUTES,
+    CONF_CAPTURE_TOGGLE_BUTTON,
     CONF_AUTO_CREATE_PRIVATE_BLE,
     CONF_AUTO_DISABLE_KEY_ENTITIES,
     CONF_DEVICE_ID,
+    CONF_FIRMWARE_MODE_SENSOR,
     CONF_KEY_ENTITIES,
     CONF_PROFILE_SELECT,
     CONF_PURGE_AFTER_CAPTURE,
@@ -46,6 +48,18 @@ def _schema(defaults: dict) -> vol.Schema:
             ): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain="select")
             ),
+            vol.Optional(
+                CONF_FIRMWARE_MODE_SENSOR,
+                default=defaults.get(CONF_FIRMWARE_MODE_SENSOR),
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="sensor")
+            ),
+            vol.Optional(
+                CONF_CAPTURE_TOGGLE_BUTTON,
+                default=defaults.get(CONF_CAPTURE_TOGGLE_BUTTON),
+            ): selector.EntitySelector(
+                selector.EntitySelectorConfig(domain="button")
+            ),
             vol.Required(
                 CONF_KEY_ENTITIES,
                 default=defaults.get(CONF_KEY_ENTITIES, DEFAULT_KEY_ENTITIES),
@@ -66,6 +80,7 @@ def _schema(defaults: dict) -> vol.Schema:
             ): selector.BooleanSelector(),
             vol.Required(
                 CONF_ADVERTISING_TIMEOUT_MINUTES,
+    CONF_CAPTURE_TOGGLE_BUTTON,
                 default=defaults.get(
                     CONF_ADVERTISING_TIMEOUT_MINUTES, DEFAULT_TIMEOUT_MINUTES
                 ),

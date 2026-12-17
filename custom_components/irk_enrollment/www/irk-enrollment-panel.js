@@ -565,7 +565,7 @@ class IrkEnrollmentPanel extends HTMLElement {
   _stateLabel(state) {
     return {
       idle: "Idle",
-      waiting_for_station: "Waiting for station (profile-change reboot)",
+      waiting_for_station: "Switching station to capture mode",
       advertising: "Advertising - pair the device now",
     }[state] || state || "Unknown";
   }
@@ -6542,8 +6542,8 @@ class IrkEnrollmentPanel extends HTMLElement {
     setText(
       "wait-detail",
       waiting
-        ? "Profile change reboots the capture station. Advertising " +
-            "turns on automatically when it comes back."
+        ? "Switching the station to capture mode. Advertising " +
+            "turns on automatically when it attaches."
         : active
           ? "Station is advertising. This page advances automatically " +
             "when the capture lands."

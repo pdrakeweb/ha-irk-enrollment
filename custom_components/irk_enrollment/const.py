@@ -8,6 +8,8 @@ BERMUDA_DOMAIN = "bermuda"
 CONF_DEVICE_ID = "device_id"
 CONF_ADVERTISING_SWITCH = "advertising_switch"
 CONF_PROFILE_SELECT = "profile_select"
+CONF_FIRMWARE_MODE_SENSOR = "firmware_mode_sensor"
+CONF_CAPTURE_TOGGLE_BUTTON = "capture_toggle_button"
 CONF_KEY_ENTITIES = "key_entities"
 CONF_AUTO_CREATE_PRIVATE_BLE = "auto_create_private_ble"
 CONF_AUTO_DISABLE_KEY_ENTITIES = "auto_disable_key_entities"
@@ -126,7 +128,7 @@ WS_GROUND_TRUTH_APPLY = "irk_enrollment/ground_truth_apply"
 WS_CONFIRMATION = "irk_enrollment/calibration_confirmation"
 WS_CONFIRMATION_SAVE = "irk_enrollment/calibration_confirmation_save"
 
-# Profile change reboots the station. Poll for the advertising switch to
-# report a real state again, bounded, before turning advertising on.
-STATION_WAIT_TIMEOUT_SECONDS = 90
+# Wizard station switch: toggle proxy->capture, wait for HA attach,
+# set profile (may reboot), turn advertising on. Bounded poll.
+STATION_WAIT_TIMEOUT_SECONDS = 150
 STATION_WAIT_POLL_SECONDS = 2

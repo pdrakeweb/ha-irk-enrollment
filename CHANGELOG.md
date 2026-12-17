@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.22.0 — 2026-12-17
+
+- Wizard performs the capture switch: Start ceremony now checks
+  Firmware Mode and, from proxy mode, presses Toggle Capture
+  Window itself, waits for capture-mode attach, sets the BLE
+  profile (capture-only entity; a profile reboot back to proxy
+  re-toggles), and turns advertising on, bounded at 150 s.
+  Firmware Mode / Toggle entities are discovered as siblings of
+  the advertising switch on the station device, with optional
+  config-flow overrides; single-mode stations keep the legacy
+  profile-then-advertise flow. Start fails fast with a
+  press-the-button message when in proxy mode with no toggle
+  button found, or when the station is unavailable, instead of
+  sitting at "Station is advertising" with nothing advertising.
+  Stopping a ceremony the wizard switched returns the station
+  to proxy mode instead of leaving it in capture until expiry.
+
 ## 0.21.1 — 2026-12-17
 
 - Scanner-alias identity split fix (phone at office desk still

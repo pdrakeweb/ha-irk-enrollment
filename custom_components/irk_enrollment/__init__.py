@@ -38,7 +38,9 @@ from .const import (
     CONF_ADVERTISING_TIMEOUT_MINUTES,
     CONF_AUTO_CREATE_PRIVATE_BLE,
     CONF_AUTO_DISABLE_KEY_ENTITIES,
+    CONF_CAPTURE_TOGGLE_BUTTON,
     CONF_DEVICE_ID,
+    CONF_FIRMWARE_MODE_SENSOR,
     CONF_KEY_ENTITIES,
     CONF_PROFILE_SELECT,
     CONF_PURGE_AFTER_CAPTURE,
@@ -66,6 +68,7 @@ from .core import (
     enrollment_rows,
     location_rows,
     parse_capture_event,
+    station_switch_action,
     status_payload,
     validate_start_request,
 )
@@ -123,6 +126,7 @@ class EnrollmentManager:
         self.confirmation = ConfirmationManager(hass, lambda: self)
         self.waiting_for_station = False
         self._station_wait_task: asyncio.Task | None = None
+        self._wizard_switched_station = False
 
     @property
     def advertising_switch(self) -> str:
@@ -193,30 +197,95 @@ class EnrollmentManager:
             )
         )
 
+    def _station_sibling(self, domain: str, suffix: str) -> str | None:
+        """Sibling entity on the advertising switch's device.
+
+        Dual-mode stations expose Firmware Mode / Toggle Capture
+        Window next to the advertising switch; discovering them by
+        device keeps existing config entries working with no new
+        options to fill in.
+        """
+        registry = er.async_get(self.hass)
+        switch_entry = registry.async_get(self.advertising_switch)
+        device_id = getattr(switch_entry, "device_id", None)
+        if not device_id:
+            return None
+        entries = getattr(registry, "entities", None) or getattr(
+            registry, "entries", {}
+        )
+        values = entries.values() if isinstance(entries, dict) else entries
+        for entry in values:
+            entity_id = getattr(entry, "entity_id", "")
+            if (
+                getattr(entry, "device_id", None) == device_id
+                and entity_id.startswith(f"{domain}.")
+                and entity_id.endswith(suffix)
+            ):
+                return entity_id
+        return None
+
+    @property
+    def firmware_mode_sensor(self) -> str | None:
+        configured = _option(self.entry, CONF_FIRMWARE_MODE_SENSOR, None)
+        return configured or self._station_sibling("sensor", "_firmware_mode")
+
+    @property
+    def capture_toggle_button(self) -> str | None:
+        configured = _option(self.entry, CONF_CAPTURE_TOGGLE_BUTTON, None)
+        return configured or self._station_sibling(
+            "button", "_toggle_capture_window"
+        )
+
+    def _firmware_mode(self) -> str | None:
+        """proxy / capture / unavailable, or None for single-mode."""
+        entity_id = self.firmware_mode_sensor
+        if not entity_id:
+            return None
+        state = self.hass.states.get(entity_id)
+        if state is not None and state.state in ("proxy", "capture"):
+            return state.state
+        return "unavailable"
+
+    def _advertising_state(self) -> bool | None:
+        state = self.hass.states.get(self.advertising_switch)
+        if state is not None and state.state in (STATE_ON, STATE_OFF):
+            return state.state == STATE_ON
+        return None
+
     async def async_start_ceremony(
         self, person_label: str, device_label: str, profile: str
     ) -> None:
         if self.pending is not None:
             raise ValueError("a ceremony is already pending")
-        self.pending = ConsentRecord.start(person_label, device_label, profile)
-        current = self.hass.states.get(self.profile_select)
-        profile_changed = current is None or current.state != profile
-        if profile_changed:
-            await self.hass.services.async_call(
-                "select",
-                "select_option",
-                {"entity_id": self.profile_select, "option": profile},
-                blocking=True,
+        mode = self._firmware_mode()
+        action = station_switch_action(
+            mode,
+            self._advertising_state(),
+            toggle_available=bool(self.capture_toggle_button),
+        )
+        if action == "fail_no_toggle":
+            raise ValueError(
+                "the capture station is in proxy mode and no Toggle "
+                "Capture Window button was found; press the station "
+                "button to open the capture window, then start again"
             )
-            # Profile change reboots the station. Advertising is turned
-            # on by a bounded poll once the switch reports a real state
-            # again; panel status shows waiting_for_station meanwhile.
+        if mode == "unavailable" and self._advertising_state() is None:
+            raise ValueError(
+                "the capture station is unavailable; check its power "
+                "and Wi-Fi, then start again"
+            )
+        self.pending = ConsentRecord.start(person_label, device_label, profile)
+        self._wizard_switched_station = False
+        if action == "ready":
+            self.waiting_for_station = False
+        else:
+            # Background: press Toggle Capture Window from proxy mode,
+            # wait for capture attach, set profile, advertising on.
+            # Panel status shows waiting_for_station meanwhile.
             self.waiting_for_station = True
             self._station_wait_task = self.hass.async_create_task(
-                self._async_enable_advertising_when_ready()
+                self._async_ensure_capture_advertising(profile)
             )
-        else:
-            await self._async_turn_advertising_on()
         _LOGGER.info("Ceremony started for %s", device_label)
 
     async def _async_turn_advertising_on(self) -> None:
@@ -224,30 +293,90 @@ class EnrollmentManager:
             "switch",
             "turn_on",
             {"entity_id": self.advertising_switch},
-            blocking=True,
+            blocking=False,
         )
 
-    async def _async_enable_advertising_when_ready(self) -> None:
-        """Wait out the profile-change reboot, then enable advertising."""
+    async def _async_ensure_capture_advertising(self, profile: str) -> None:
+        """Switch station to capture mode and enable advertising.
+
+        Bounded. Profile select exists only in capture mode on
+        dual-mode stations, and changing it may reboot the station
+        back to proxy; the loop re-toggles until capture mode,
+        profile, and advertising all hold at once.
+        """
         deadline = time.monotonic() + STATION_WAIT_TIMEOUT_SECONDS
+        pressed_this_episode = False
+        profile_attempted = False
         try:
             while time.monotonic() < deadline:
-                state = self.hass.states.get(self.advertising_switch)
-                if state is not None and state.state in (STATE_ON, STATE_OFF):
-                    if state.state == STATE_OFF:
-                        await self._async_turn_advertising_on()
+                if self.pending is None:
                     self.waiting_for_station = False
                     return
+                mode = self._firmware_mode()
+                if mode != "proxy":
+                    pressed_this_episode = False
+                select = self.hass.states.get(self.profile_select)
+                profile_ready = profile_attempted or (
+                    select is not None and select.state == profile
+                )
+                if mode is None and not profile_attempted:
+                    # Single-mode station: legacy profile-then-advertise.
+                    if select is None or select.state != profile:
+                        await self.hass.services.async_call(
+                            "select",
+                            "select_option",
+                            {
+                                "entity_id": self.profile_select,
+                                "option": profile,
+                            },
+                            blocking=False,
+                        )
+                    profile_attempted = True
+                    profile_ready = False
+                action = station_switch_action(
+                    mode,
+                    self._advertising_state(),
+                    toggle_available=bool(self.capture_toggle_button),
+                    profile_ready=profile_ready,
+                )
+                if action == "ready":
+                    self.waiting_for_station = False
+                    return
+                if action == "fail_no_toggle":
+                    break
+                if action == "press_toggle" and not pressed_this_episode:
+                    pressed_this_episode = True
+                    self._wizard_switched_station = True
+                    await self.hass.services.async_call(
+                        "button",
+                        "press",
+                        {"entity_id": self.capture_toggle_button},
+                        blocking=False,
+                    )
+                elif action == "set_profile":
+                    profile_attempted = True
+                    await self.hass.services.async_call(
+                        "select",
+                        "select_option",
+                        {
+                            "entity_id": self.profile_select,
+                            "option": profile,
+                        },
+                        blocking=False,
+                    )
+                elif action in ("turn_advertising_on", "legacy"):
+                    await self._async_turn_advertising_on()
                 await asyncio.sleep(STATION_WAIT_POLL_SECONDS)
             _LOGGER.warning(
-                "Capture station did not come back after profile change"
+                "Capture station did not reach capture advertising"
             )
             self.waiting_for_station = False
             self._notify(
                 "IRK Enrollment",
-                "The capture station did not come back after the "
-                "profile change. Check its power and Wi-Fi, then start "
-                "the ceremony again.",
+                "The capture station did not switch to capture mode "
+                "and start advertising. Press the station button to "
+                "open the capture window, then start the ceremony "
+                "again.",
             )
             await self.async_stop_ceremony(outcome="station_unavailable")
         except asyncio.CancelledError:
@@ -317,6 +446,7 @@ class EnrollmentManager:
                 if self.records
                 else None
             ),
+            firmware_mode=self._firmware_mode(),
         )
         payload["validation_retry_available"] = bool(
             self._validation_retry_irk
@@ -569,6 +699,15 @@ class EnrollmentManager:
 
     async def async_stop_ceremony(self, outcome: str = "stopped") -> None:
         self._cancel_station_wait()
+        if self._wizard_switched_station and self._firmware_mode() == "capture":
+            # Wizard opened the capture window; close it on stop
+            # instead of leaving the proxy down until expiry.
+            toggle = self.capture_toggle_button
+            if toggle:
+                await self.hass.services.async_call(
+                    "button", "press", {"entity_id": toggle}, blocking=False
+                )
+        self._wizard_switched_station = False
         await self.hass.services.async_call(
             "switch",
             "turn_off",

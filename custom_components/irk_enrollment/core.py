@@ -314,6 +314,35 @@ def validate_start_request(data: object) -> tuple[str, str, str]:
     return person.strip(), device.strip(), profile
 
 
+def station_switch_action(
+    mode: str | None,
+    advertising: bool | None,
+    toggle_available: bool,
+    profile_ready: bool = True,
+) -> str:
+    """Next step to get a dual-mode station advertising for a ceremony.
+
+    mode is "proxy", "capture", "unavailable", or None when the
+    station has no firmware-mode entity (single-mode capture
+    station: legacy advertising-only flow). Returns one of
+    "ready", "press_toggle", "set_profile", "turn_advertising_on",
+    "wait", "legacy", "fail_no_toggle".
+    """
+    if mode is None:
+        return "ready" if advertising else "legacy"
+    if mode == "proxy":
+        return "press_toggle" if toggle_available else "fail_no_toggle"
+    if mode == "capture":
+        if not profile_ready:
+            return "set_profile"
+        if advertising:
+            return "ready"
+        if advertising is False:
+            return "turn_advertising_on"
+        return "wait"
+    return "wait"
+
+
 def derive_ceremony_state(
     pending: bool, waiting_for_station: bool, advertising: bool | None
 ) -> str:
@@ -345,6 +374,7 @@ def status_payload(
     bermuda_sensors_present: bool = False,
     last_verification_evidence: str | None = None,
     last_verification_at: str | None = None,
+    firmware_mode: str | None = None,
 ) -> dict:
     """Shape the panel status response. Labels and states only."""
     return {
@@ -352,6 +382,8 @@ def status_payload(
         "advertising": advertising,
         "profile": profile if profile in PROFILES else None,
         "station_available": bool(station_available),
+        "firmware_mode": firmware_mode if firmware_mode in (
+            "proxy", "capture") else None,
         "pending_person": pending_person,
         "pending_device": pending_device,
         "last_outcome": last_outcome,
