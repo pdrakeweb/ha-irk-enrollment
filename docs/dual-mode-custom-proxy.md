@@ -99,14 +99,28 @@ therefore lean by default:
 - INFO logging, 768 B task log buffer, no `debug:` component.
 - No fallback AP (without a captive portal it cannot configure
   anything; USB reflash is the recovery path).
-- API `max_connections: 4` (HA + log + OTA probe + spare).
+- API `max_connections: 6` (HA + log + OTA + probe + spare; 4 starved
+  HA when probe clients held slots, 8 wastes static RAM and buffers).
 - Capture image inlines only the ceremony entities instead of the
   upstream `irk-capture-base` package (which added SNTP, internal
   temperature, wifi_info, uptime, disconnect counters, fallback AP
   and DEBUG logging). Entity names are unchanged, so HA ids are too.
-- Heap Free / Heap Min Free / Boot Count / Reset Reason / Last Mode
-  Switch Reason stay in both images: cheap template sensors, and they
-  are how the next wedge gets diagnosed.
+- Heap Free / Heap Min Free / Heap Largest Block / Boot Count / Reset
+  Reason / Last Mode Switch Reason stay in both images: cheap template
+  sensors, and they are how the next wedge gets diagnosed.
+- Fragmentation guard (proxy image): total free heap lies after a
+  transient large allocation. On 2026-12-17 heap min free collapsed
+  61,168 -> 148 B in one minute while heap free stayed ~79 KB; the
+  live HA session kept working, but after HA restarted every new
+  API/OTA connection closed in ~0.1 s (no contiguous block for a
+  Noise session), and neither the Wi-Fi watchdog nor
+  `api: reboot_timeout` fired because the stale subscribed session
+  still counted as connected. Only a power cycle recovered it.
+  `dual_mode` now checks the largest contiguous internal block every
+  10 s in proxy mode (after 3 min uptime); three consecutive readings
+  under 10 KB log the heap values, record
+  `heap_fragmentation_guard` as the switch reason, and reboot to
+  defragment under control instead of waiting to be stranded.
 - Verbose diagnosis is an overlay, not the default:
   `atom-lite-dual-proxy-debug.yaml` and
   `atom-lite-dual-capture-debug.yaml` include the lean config and add

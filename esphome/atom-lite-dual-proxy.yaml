@@ -49,12 +49,12 @@ api:
   # Official ESPHome recovery stage (default 15min): reboot if no
   # authenticated API client for 5min. Watchdog nudges come first.
   reboot_timeout: 5min
-  # 8, not 4: at 4 the slots filled with log/OTA/probe clients and
+  # 6, not 4: at 4 the slots filled with log/OTA/probe clients and
   # stale half-open sessions, and HA itself was rejected after the
-  # lean flash (2026-12-17, heap_free 76060 / min 67716, so the lean
-  # heap win pays for the extra slots; buffers allocate per live
-  # connection, idle slots are cheap).
-  max_connections: 8
+  # lean flash (2026-12-17). 6 covers HA + log + OTA + probe + spare
+  # without paying static RAM and per-connection buffers for 8 slots
+  # on a heap that fragments (see heap guard in dual_mode).
+  max_connections: 6
 
 ota:
   - platform: esphome
@@ -228,6 +228,12 @@ sensor:
     name: "Heap Min Free"
     unit_of_measurement: "B"
     lambda: 'return id(dual)->heap_min_free();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Largest Block"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_largest_block();'
     update_interval: 60s
     entity_category: diagnostic
 

@@ -50,9 +50,9 @@ api:
   # Official ESPHome default. Capture window (5min) expires first;
   # this is only a wedged-stack backstop.
   reboot_timeout: 15min
-  # 8 to match proxy: 4 filled with log/probe clients and rejected
+  # 6 to match proxy: 4 filled with log/probe clients and rejected
   # HA on the proxy image (2026-12-17); same client mix applies here.
-  max_connections: 8
+  max_connections: 6
 
 ota:
   - platform: esphome
@@ -236,6 +236,12 @@ sensor:
     name: "Heap Min Free"
     unit_of_measurement: "B"
     lambda: 'return id(dual)->heap_min_free();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Largest Block"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_largest_block();'
     update_interval: 60s
     entity_category: diagnostic
 

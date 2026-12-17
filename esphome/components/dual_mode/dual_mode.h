@@ -62,6 +62,14 @@ class DualModeComponent : public Component {
   uint32_t watchdog_nudge_count() const { return watchdog_nudge_count_; }
   uint32_t heap_free() const;
   uint32_t heap_min_free() const;
+  // Largest contiguous internal block. Total free heap lies after a
+  // transient large allocation: free bytes recover, but fragmented
+  // into pieces too small for a new Noise/API or OTA session, so the
+  // device looks online until the controller disconnects and cannot
+  // reconnect (2026-12-17: heap_min 148 B, heap_free ~79 KB, every
+  // new connection closed in ~0.1 s, reboot_timeout never fired
+  // because the stale subscribed session still counted as connected).
+  uint32_t heap_largest_block() const;
   // HA connection state is authoritative, polled from the API server:
   // a client with an active state subscription (the HA session), not
   // any authenticated client. Per-client connect/disconnect hooks are
@@ -84,6 +92,7 @@ class DualModeComponent : public Component {
   void arm_expiry_timer_();
   static void expiry_timer_callback_(void *arg);
   void watchdog_loop_();
+  void heap_guard_loop_();
 
   bool capture_role_{false};
   std::string running_partition_{"unknown"};
@@ -100,6 +109,8 @@ class DualModeComponent : public Component {
   uint32_t disconnected_since_ms_{0};
   uint32_t next_watchdog_ms_{0};
   uint32_t watchdog_backoff_s_{15};
+  uint32_t next_heap_guard_ms_{0};
+  uint8_t heap_guard_low_checks_{0};
   std::string last_switch_reason_{"unknown"};
   std::string reset_reason_{"unknown"};
   uint32_t boot_count_{0};

@@ -88,9 +88,11 @@ void DualModeComponent::setup() {
   load_switch_reason_();
   load_debug_counters_();
   bump_counter_(NVS_BOOT_KEY, &boot_count_);
-  ESP_LOGW(TAG, "DEBUG boot=%u reset=%s api_disconnects=%u watchdog_nudges=%u heap_free=%u heap_min=%u",
+  ESP_LOGW(TAG,
+           "DEBUG boot=%u reset=%s api_disconnects=%u watchdog_nudges=%u heap_free=%u heap_min=%u heap_largest=%u",
            (unsigned) boot_count_, reset_reason_.c_str(), (unsigned) api_disconnect_count_,
-           (unsigned) watchdog_nudge_count_, (unsigned) heap_free(), (unsigned) heap_min_free());
+           (unsigned) watchdog_nudge_count_, (unsigned) heap_free(), (unsigned) heap_min_free(),
+           (unsigned) heap_largest_block());
   ESP_LOGI(TAG, "Last mode switch reason: %s", last_switch_reason_.c_str());
   ESP_LOGI(TAG,
            "Boot mode: %s (running label=%s subtype=0x%02x address=0x%06x, "
@@ -238,7 +240,9 @@ void DualModeComponent::watchdog_loop_() {
                  api::global_api_server->is_connected_with_state_subscription();
   if (api_now != api_connected_) {
     api_connected_ = api_now;
-    ESP_LOGW(TAG, "HA API session %s heap_free=%u heap_min=%u", api_now ? "connected" : "disconnected", (unsigned) heap_free(), (unsigned) heap_min_free());
+    ESP_LOGW(TAG, "HA API session %s heap_free=%u heap_min=%u heap_largest=%u",
+             api_now ? "connected" : "disconnected", (unsigned) heap_free(),
+             (unsigned) heap_min_free(), (unsigned) heap_largest_block());
     if (!api_now)
       bump_counter_(NVS_API_DISC_KEY, &api_disconnect_count_);
   }
@@ -280,8 +284,56 @@ void DualModeComponent::watchdog_loop_() {
   next_watchdog_ms_ = now + watchdog_backoff_s_ * 1000u;
 }
 
+void DualModeComponent::heap_guard_loop_() {
+  // Fragmentation guard (proxy duty only; capture is a 5-minute window
+  // with its own expiry). A transient allocation of tens of KB (BLE
+  // active-connection service discovery is the prime suspect) can
+  // nearly exhaust the heap and free back into fragments. Total free
+  // heap then reads healthy (~79 KB on 2026-12-17) while no contiguous
+  // block remains for a new Noise/API or OTA session: the live HA
+  // session keeps working, but the first HA disconnect strands the
+  // device - new connections close in ~0.1 s, and neither the Wi-Fi
+  // watchdog nor api reboot_timeout fires because the stale subscribed
+  // session still counts as connected. Rebooting while the largest
+  // block is still measurable defragments the heap under our control
+  // instead of waiting for a power cycle. Sustained low readings only,
+  // and never in the first minutes after boot, so a transient dip or
+  // a boot-time allocation pattern cannot loop the device.
+  if (!is_proxy_mode())
+    return;
+  uint32_t now = millis();
+  if (now < 180000u)
+    return;
+  if (next_heap_guard_ms_ != 0 && static_cast<int32_t>(now - next_heap_guard_ms_) < 0)
+    return;
+  next_heap_guard_ms_ = now + 10000u;
+  uint32_t largest = heap_largest_block();
+  if (largest >= 10240u) {
+    heap_guard_low_checks_ = 0;
+    return;
+  }
+  heap_guard_low_checks_++;
+  ESP_LOGW(TAG,
+           "Heap fragmentation check %u/3: largest_block=%u heap_free=%u heap_min=%u",
+           (unsigned) heap_guard_low_checks_, (unsigned) largest,
+           (unsigned) heap_free(), (unsigned) heap_min_free());
+  if (heap_guard_low_checks_ < 3)
+    return;
+  ESP_LOGE(TAG,
+           "Heap fragmented (largest_block=%u heap_free=%u heap_min=%u); "
+           "rebooting to defragment before a controller disconnect strands "
+           "the API",
+           (unsigned) largest, (unsigned) heap_free(), (unsigned) heap_min_free());
+  record_switch_reason_("heap_fragmentation_guard");
+  delay(250);
+#ifdef USE_ESP32
+  esp_restart();
+#endif
+}
+
 void DualModeComponent::loop() {
   watchdog_loop_();
+  heap_guard_loop_();
   if (!is_capture_mode() || window_expired_)
     return;
   if (capture_remaining_s() == 0) {
@@ -377,6 +429,14 @@ uint32_t DualModeComponent::heap_free() const {
 uint32_t DualModeComponent::heap_min_free() const {
 #ifdef USE_ESP32
   return static_cast<uint32_t>(esp_get_minimum_free_heap_size());
+#else
+  return 0;
+#endif
+}
+uint32_t DualModeComponent::heap_largest_block() const {
+#ifdef USE_ESP32
+  return static_cast<uint32_t>(
+      heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
 #else
   return 0;
 #endif
