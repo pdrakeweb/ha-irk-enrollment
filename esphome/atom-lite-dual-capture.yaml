@@ -50,7 +50,9 @@ api:
   # Official ESPHome default. Capture window (5min) expires first;
   # this is only a wedged-stack backstop.
   reboot_timeout: 15min
-  max_connections: 4
+  # 8 to match proxy: 4 filled with log/probe clients and rejected
+  # HA on the proxy image (2026-12-17); same client mix applies here.
+  max_connections: 8
 
 ota:
   - platform: esphome
