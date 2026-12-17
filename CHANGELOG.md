@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.22.1 — 2026-12-17
+
+- Fix station sibling discovery live: HA's entity registry
+  container is mapping-like, not a dict, so iterating it yielded
+  entity_id keys and Firmware Mode / Toggle discovery returned
+  nothing (status firmware_mode was null and the wizard would
+  have taken the single-mode legacy path). Discovery now uses
+  async_entries_for_device.
+
 ## 0.22.0 — 2026-12-17
 
 - Wizard performs the capture switch: Start ceremony now checks

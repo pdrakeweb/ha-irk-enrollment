@@ -159,3 +159,27 @@ class WizardSwitchTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MappingRegistryTest(unittest.TestCase):
+    """Live HA registry.entities is mapping-like, not a dict."""
+
+    def test_sibling_discovery_with_mapping_entities(self):
+        hass, manager = make_manager()
+        reg = hass._entity_registry
+        entries = dict(reg.entries)
+
+        class MappingLike:
+            def __iter__(self):
+                return iter(entries)  # keys, like HA
+
+            def values(self):
+                return entries.values()
+
+            def __bool__(self):
+                return True
+
+        reg.entities = MappingLike()
+        self.assertEqual(manager.firmware_mode_sensor, MODE)
+        self.assertEqual(manager.capture_toggle_button, TOGGLE)
+        self.assertEqual(manager._firmware_mode(), "proxy")

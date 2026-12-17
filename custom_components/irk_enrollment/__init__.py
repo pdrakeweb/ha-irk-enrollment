@@ -210,10 +210,23 @@ class EnrollmentManager:
         device_id = getattr(switch_entry, "device_id", None)
         if not device_id:
             return None
-        entries = getattr(registry, "entities", None) or getattr(
-            registry, "entries", {}
-        )
-        values = entries.values() if isinstance(entries, dict) else entries
+        # HA's registry.entities is a mapping-like container, not a
+        # dict: iterating it yields entity_id keys, not entries.
+        # async_entries_for_device is the supported lookup.
+        entries_for_device = getattr(er, "async_entries_for_device", None)
+        if callable(entries_for_device):
+            values = entries_for_device(
+                registry, device_id, include_disabled_entities=True
+            )
+        else:
+            entries = getattr(registry, "entities", None) or getattr(
+                registry, "entries", {}
+            )
+            values = (
+                entries.values()
+                if hasattr(entries, "values")
+                else entries
+            )
         for entry in values:
             entity_id = getattr(entry, "entity_id", "")
             if (
