@@ -13,7 +13,7 @@
 # (heap min free collapsed to 72 B overnight under the DEBUG build).
 # INFO logging, 768 B log buffer, no debug component, no fallback AP
 # (no captive portal, so it was unusable for configuration; USB
-# reflash is the recovery path), API capped at 4 connections, and
+# reflash is the recovery path), API capped at 8 connections, and
 # only the entities that earn their RAM. Heap/boot/reset diagnostics
 # stay: they are cheap template sensors and they are how the next
 # wedge gets diagnosed. For verbose logs use the debug overlay:
@@ -49,9 +49,12 @@ api:
   # Official ESPHome recovery stage (default 15min): reboot if no
   # authenticated API client for 5min. Watchdog nudges come first.
   reboot_timeout: 5min
-  # HA session + log stream + OTA probe + one spare. Each connection
-  # carries Noise/protobuf buffers; 8 was heap the proxy cannot spare.
-  max_connections: 4
+  # 8, not 4: at 4 the slots filled with log/OTA/probe clients and
+  # stale half-open sessions, and HA itself was rejected after the
+  # lean flash (2026-12-17, heap_free 76060 / min 67716, so the lean
+  # heap win pays for the extra slots; buffers allocate per live
+  # connection, idle slots are cheap).
+  max_connections: 8
 
 ota:
   - platform: esphome
