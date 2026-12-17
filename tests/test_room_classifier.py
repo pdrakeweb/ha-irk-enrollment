@@ -301,7 +301,9 @@ def test_proxy_location_adjustments_symmetric():
 
 def test_calibrated_office_beats_broad_at_desk():
     # Dec 17 2026 regression: phone at the desk, 1.5 ft from the
-    # office proxy and 27.8 ft from the attic proxy. Office
+    # office proxy and 12.7 ft from the attic proxy (live vector;
+    # the alias-split half of that bug is covered in
+    # test_room_platforms_stub). Office
     # calibration spots were center (office mean ~6.5 ft, attic
     # ~13.8 ft) and far corner (office ~13.9 ft, attic ~27.7 ft);
     # no spot matches the desk vector, and the broad uncalibrated
@@ -323,12 +325,12 @@ def test_calibrated_office_beats_broad_at_desk():
         spot_windows={"center": center, "far corner": far},
     )
     obs = observation_from_distances(
-        {"office_proxy": 1.5, "attic": 27.77})
+        {"office_proxy": 1.5, "attic": 12.74})
     active = {"office_proxy", "attic"}
     ll = _rc.bayes_log_likelihoods([model], obs, active)["Office"]
     broad = _rc.broad_log_likelihood(obs, active)
     adj = _rc.proxy_location_adjustments(
-        {"office_proxy": 1.5, "attic": 27.77},
+        {"office_proxy": 1.5, "attic": 12.74},
         {"office_proxy": ["office"], "attic": ["upstairs"]},
         ["office", "barn"],
     )

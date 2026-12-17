@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.21.1 — 2026-12-17
+
+- Scanner-alias identity split fix (phone at office desk still
+  unknown / uniform belief after 0.21.0): Bermuda retains two
+  scanner addresses for one physical gateway (Attic, Kitchen,
+  Barn), and calibration windows heard the old alias while live
+  ticks hear the new one, so hearing that gateway scored as a
+  near-impossible event for every calibrated room and 18
+  uncalibrated rooms split belief uniformly. Proxy identity is
+  now canonicalized deterministically (saved-location alias
+  first, then stable id) at calibration fit, classification
+  tick, capture windows, and self-calibration batch; duplicate
+  aliases in one vector merge keeping the minimum distance.
+  Existing calibration windows are repaired at fit time; no
+  recalibration needed.
+
 ## 0.21.0 — 2026-12-17
 
 - Classifier model-comparison fix (phone at office desk reported

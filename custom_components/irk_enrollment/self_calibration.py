@@ -383,6 +383,7 @@ def run_batch(
     manual_counts: dict[str, int],
     now_epoch: float,
     known_proxies: list[str] | set[str] | None = None,
+    distance_transform=None,
 ) -> dict:
     """Periodic batch analysis for one device; returns a proposal.
 
@@ -392,13 +393,21 @@ def run_batch(
     """
     pseudo = [s for s in store["samples"] if s["device_key"] == device_key]
     train_store, holdout = _holdout_split(manual_store, device_key)
-    baseline = fit_classifier(train_store, device_key, known_proxies=known_proxies)
+    if distance_transform is not None:
+        holdout = [
+            (room, distance_transform(room, distances))
+            for room, distances in holdout
+        ]
+    baseline = fit_classifier(
+        train_store, device_key, known_proxies=known_proxies,
+        distance_transform=distance_transform)
     effective = effective_pseudo_windows(store, device_key, manual_counts, now_epoch)
     candidate = fit_classifier(
         train_store,
         device_key,
         known_proxies=known_proxies,
         pseudo_windows=effective,
+        distance_transform=distance_transform,
     )
     base_score = _score(baseline, holdout)
     cand_score = _score(candidate, holdout)

@@ -572,7 +572,10 @@ class RoomTracker:
             document,
             areas=self._areas(),
             selected_area_ids=config.get("selected_area_ids") or [],
-            live_proxies=dict(self._proxy_names),
+            live_proxies={
+                pid: self._proxy_names[pid]
+                for pid in set(self._canonical_pid_map().values())
+            },
             settings=config.get("geometry_priors"),
             measured_windows_by_area=measured_by_area,
         )
@@ -605,14 +608,27 @@ class RoomTracker:
         if self._client_transforms.get(device_key) != transform:
             self._banks[device_key] = DebounceBank()
         self._client_transforms[device_key] = transform
+        pid_map = self._canonical_pid_map()
+        floor_transform = self._floor_distance_transform(
+            config, transform)
+
+        def canonical_transform(room_name: str, distances: dict) -> dict:
+            # Stored windows may key a gateway by a stale scanner
+            # alias; merge to the canonical identity live ticks
+            # use, or hearing that gateway live scores as a
+            # near-impossible event for every calibrated room.
+            return floor_transform(
+                room_name,
+                self._canonicalize_distances(distances, pid_map),
+            )
+
         self._classifiers[device_key] = fit_classifier(
             self.calibration,
             device_key,
-            known_proxies=set(self._proxy_names),
+            known_proxies=set(pid_map.values()),
             geometry_priors=geometry.get("models_by_room") or None,
             pseudo_windows=pseudo,
-            distance_transform=self._floor_distance_transform(
-                config, transform),
+            distance_transform=canonical_transform,
         )
 
     def _refit_all(self) -> None:
@@ -741,6 +757,64 @@ class RoomTracker:
     def _known_proxy_refs(self) -> dict[str, str]:
         """{hashed ref: live proxy id} for every known proxy."""
         return {proxy_ref(pid): pid for pid in self._proxy_names}
+
+    def _canonical_pid_map(self) -> dict[str, str]:
+        """{any alias proxy id: canonical proxy id}, deterministic.
+
+        Bermuda retains scanner aliases for one physical gateway
+        (same name, address differing in the last octet), and
+        calibration windows may have heard an alias that live
+        ticks no longer hear. The classifier must see one identity
+        per physical proxy at fit time and tick time, so the
+        choice cannot depend on heartbeat freshness: a saved
+        location alias wins, then stable id order.
+        """
+        saved = {
+            loc.get("proxy_id")
+            for loc in self.locating.get("proxy_locations", [])
+        }
+        groups: dict[str, list[str]] = {}
+        for pid, name in self._proxy_names.items():
+            groups.setdefault(
+                " ".join(str(name).split()).casefold(), []
+            ).append(pid)
+        pid_map: dict[str, str] = {}
+        for pids in groups.values():
+            chosen = sorted(
+                pids,
+                key=lambda pid: (proxy_ref(pid) not in saved, pid),
+            )[0]
+            for pid in pids:
+                pid_map[pid] = chosen
+        return pid_map
+
+    @staticmethod
+    def _canonicalize_distances(
+        distances: dict, pid_map: dict[str, str]
+    ) -> dict:
+        """Rewrite alias keys to canonical; duplicates keep min."""
+        merged: dict[str, float] = {}
+        for pid, feet in distances.items():
+            canonical = pid_map.get(pid, pid)
+            if canonical not in merged or feet < merged[canonical]:
+                merged[canonical] = feet
+        return merged
+
+    def _proxy_location_room_ids(
+        self, config: dict, canonical_pid: str
+    ) -> list[str] | None:
+        """Saved room ids for a canonical proxy, any alias saved."""
+        pid_map = self._canonical_pid_map()
+        refs = {
+            proxy_ref(pid)
+            for pid, canonical in pid_map.items()
+            if canonical == canonical_pid
+        }
+        for row in config.get("proxy_locations", []):
+            if row.get("proxy_id") in refs and row.get("room_ids"):
+                return list(row["room_ids"])
+        location = proxy_location_for(config, proxy_ref(canonical_pid))
+        return list(location["room_ids"]) if location else None
 
     def _canonical_proxies(self) -> tuple[dict[str, str], dict[str, str]]:
         """Collapse stale scanner aliases to one physical proxy.
@@ -1216,9 +1290,9 @@ class RoomTracker:
         # the uncalibrated rooms uniformly (Dec 17 2026).
         locations: dict[str, list[str]] = {}
         for proxy_id in distances:
-            location = proxy_location_for(config, proxy_ref(proxy_id))
-            if location:
-                locations[proxy_id] = list(location["room_ids"])
+            room_ids = self._proxy_location_room_ids(config, proxy_id)
+            if room_ids:
+                locations[proxy_id] = room_ids
         adjustments = proxy_location_adjustments(
             distances, locations, [*selected, OUTSIDE]
         )
@@ -1314,6 +1388,18 @@ class RoomTracker:
                 )
             )
             self._retained_readings[device_key] = retained_store
+            # One identity per physical proxy: Bermuda scanner
+            # aliases must not split calibration (fit under an
+            # old alias) from live evidence (new alias).
+            pid_map = self._canonical_pid_map()
+            distances = self._canonicalize_distances(
+                distances, pid_map)
+            fresh_distances = self._canonicalize_distances(
+                fresh_distances, pid_map)
+            retained_used = {
+                pid_map.get(pid, pid) for pid in retained_used
+            }
+            online = {pid_map.get(pid, pid) for pid in online}
             client_offset = float(
                 (transform or {}).get("tx_offset_db") or 0.0)
             exponent = float(
@@ -1325,7 +1411,10 @@ class RoomTracker:
                     path_loss_exponent=exponent)
                 for proxy_id, feet in distances.items()
             }
-            device_proxies = self._device_proxies.get(device_key, set())
+            device_proxies = {
+                pid_map.get(pid, pid)
+                for pid in self._device_proxies.get(device_key, set())
+            }
             # Absent evidence only from proxies known online AND
             # with a Bermuda distance entity for this device.
             active = (online & device_proxies) | set(distances)
@@ -1425,7 +1514,10 @@ class RoomTracker:
         ]:
             return
         nearest_id = min(distances.items(), key=lambda kv: kv[1])[0]
-        location = proxy_location_for(config, proxy_ref(nearest_id)) or {}
+        location = {
+            "room_ids": self._proxy_location_room_ids(
+                config, nearest_id)
+        }
         manual_counts = calibration_counts(self.calibration, device_key)
         last_transition = self._self_last_transition.get(device_key)
         reasons = _self_gate_reasons(
@@ -1492,13 +1584,17 @@ class RoomTracker:
         batches = []
         for device in self.manager._private_ble_devices():
             key = device["_entry_id"]
+            pid_map = self._canonical_pid_map()
             batch = _self_run_batch(
                 self.self_calibration,
                 self.calibration,
                 key,
                 calibration_counts(self.calibration, key),
                 now_epoch,
-                known_proxies=set(self._proxy_names),
+                known_proxies=set(pid_map.values()),
+                distance_transform=lambda room, distances: (
+                    self._canonicalize_distances(distances, pid_map)
+                ),
             )
             batches.append(batch)
             self.self_calibration["batches"] = (
@@ -3008,7 +3104,10 @@ class RoomTracker:
                     "distances": {
                         proxy: round(client_raw_distance_ft(
                             feet, transform=transform), 2)
-                        for proxy, feet in bank.snapshot(now_mono).items()
+                        for proxy, feet in self._canonicalize_distances(
+                            bank.snapshot(now_mono),
+                            self._canonical_pid_map(),
+                        ).items()
                     },
                 }
                 capture.setdefault("windows_by_device", {}).setdefault(

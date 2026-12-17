@@ -644,6 +644,57 @@ class WizardBackendTest(unittest.TestCase):
         self.assertTrue(adjacency["edges"][0]["adjacent"])
         self.assertTrue(adjacency["unknown_pairs"])
 
+    def test_scanner_alias_split_does_not_sink_calibrated_room(self):
+        # Live Dec 17 2026: calibration heard the Attic gateway
+        # under alias A; live ticks hear alias B (same name). The
+        # phone 1.5 ft from the office proxy read unknown with
+        # uniform belief because hearing alias B scored as a
+        # near-impossible event for every calibrated room.
+        hass, manager, tracker = make_tracker()
+        attic_a = "aa:bb:cc:dd:ee:10"
+        attic_b = "aa:bb:cc:dd:ee:13"
+        tracker._proxy_names[attic_a] = "Attic Gateway"
+        tracker._proxy_names[attic_b] = "Attic Gateway"
+        tracker.calibration["sessions"] = []
+        for room, distances in (
+            ("Kitchen", {KITCHEN_PROXY: 6.5, attic_a: 13.8}),
+            ("Living Room", {KITCHEN_PROXY: 20.0, attic_a: 25.0}),
+        ):
+            tracker.calibration["sessions"].append(
+                calibration.new_session(
+                    "entry-1", room, "center",
+                    [{"ts": float(i * 5), "distances": dict(distances)}
+                     for i in range(12)],
+                    "2026-12-16T22:00:00+00:00",
+                )
+            )
+        tracker.locating["selected_area_ids"] = [
+            "kitchen", "living_room", "basement",
+        ]
+        tracker.locating["proxy_locations"] = [
+            {"proxy_id": locating.proxy_ref(KITCHEN_PROXY),
+             "mode": "room", "room_ids": ["kitchen"],
+             "x": None, "y": None, "z": None},
+            {"proxy_id": locating.proxy_ref(attic_b),
+             "mode": "room", "room_ids": ["living_room"],
+             "x": None, "y": None, "z": None},
+        ]
+        tracker._refit("entry-1")
+        pid_map = tracker._canonical_pid_map()
+        self.assertEqual(pid_map[attic_a], pid_map[attic_b])
+        config, _ = tracker._effective_config()
+        distances = tracker._canonicalize_distances(
+            {KITCHEN_PROXY: 1.5, attic_b: 12.74}, pid_map)
+        loglik, _model = tracker._log_likelihoods(
+            "entry-1",
+            ["kitchen", "living_room", "basement"],
+            distances,
+            set(distances),
+            config,
+        )
+        self.assertGreater(loglik["kitchen"], loglik["basement"])
+        self.assertGreater(loglik["kitchen"], loglik["living_room"])
+
     def test_duplicate_scanner_aliases_collapse_and_migrate(self):
         hass, manager, tracker = make_tracker()
         alias = "aa:bb:cc:dd:ee:99"
