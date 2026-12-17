@@ -215,7 +215,8 @@ void DualModeComponent::arm_expiry_timer_() {
   if (esp_timer_create(&args, &timer) == ESP_OK) {
     uint64_t timeout_us = static_cast<uint64_t>(capture_window_s_ + 15) * 1000000ULL;
     esp_timer_start_once(timer, timeout_us);
-    ESP_LOGI(TAG, "Capture expiry timer armed for %u s", capture_window_s_ + 15);
+    ESP_LOGI(TAG, "Capture expiry timer armed for %u s",
+             static_cast<unsigned>(capture_window_s_ + 15));
   } else {
     ESP_LOGE(TAG, "Capture expiry timer create failed");
   }
@@ -268,7 +269,8 @@ void DualModeComponent::watchdog_loop_() {
            "HA disconnected (wifi=%d api=%d) for %u s; Wi-Fi reconnect "
            "nudge, next in %u s",
            wifi_connected_ ? 1 : 0, api_connected_ ? 1 : 0,
-           (now - disconnected_since_ms_) / 1000u, watchdog_backoff_s_);
+           static_cast<unsigned>((now - disconnected_since_ms_) / 1000u),
+           static_cast<unsigned>(watchdog_backoff_s_));
 #ifdef USE_WIFI
   if (wifi::global_wifi_component != nullptr)
     wifi::global_wifi_component->restart_adapter();
@@ -361,7 +363,8 @@ void DualModeComponent::dump_config() {
                 other_partition_label_.c_str(),
                 static_cast<unsigned>(other_subtype_),
                 static_cast<unsigned>(other_address_));
-  ESP_LOGCONFIG(TAG, "  Capture window: %u s", capture_window_s_);
+  ESP_LOGCONFIG(TAG, "  Capture window: %u s",
+                static_cast<unsigned>(capture_window_s_));
 }
 
 uint32_t DualModeComponent::heap_free() const {
