@@ -7,7 +7,7 @@ proxy. No OTA swap to switch, no manual mode toggle, no server involved.
 
 | State | LED | Image | Advertising | Exit |
 |---|---|---|---|---|
-| Proxy (normal) | Solid green when ready; blinking green while booting/returning | `atom-lite-dual-proxy.yaml` | None | Button press |
+| Proxy (normal) | Solid green only with a verified HA API session (state subscription); blinking yellow booting/returning/disconnected | `atom-lite-dual-proxy.yaml` | None | Button press |
 | Capture window | Solid red when ready; blinking red while booting/switching to capture | `atom-lite-dual-capture.yaml` | On, 5 min max | Button press, capture success + 15 s, or expiry |
 
 - Button/HA toggle: blink target color for 1.2 s, set boot partition, reboot; boot blinks current-mode color until Wi-Fi connects and ready delay passes, then solid. Button press in proxy:
@@ -63,15 +63,81 @@ Evidence, verified by build attempt on this branch:
 - Advertising exposure: only inside the button-opened window, 5 min
   max, auto-off by reboot to proxy. Just Works pairing unchanged from
   upstream; physical-presence window is the mitigation.
-- Failure default: wrong install order is detected at boot (running
-  partition equals other_partition) and logged as an error. A failed
-  partition switch stays in the current image instead of reboot loop.
-  Power-cycle returns to whichever image last set boot partition; if
-  that is capture, the window timer returns it to proxy.
+- Always boot proxy: proxy toggle writes a one-time capture
+  authorization flag to NVS; capture boot consumes it immediately.
+  Any capture boot without the flag (power cycle, crash, OTA install
+  boot) switches straight back to proxy. Normal boots end in proxy.
+- HA watchdog (proxy image): HA session state is authoritative, polled
+  from the API server (`is_connected_with_state_subscription`), not
+  per-client connect hooks — a log/OTA probe client must not read as
+  HA. Disconnect blinks yellow; Wi-Fi reconnect nudge with bounded
+  exponential backoff 15/30/60/120/240/480 s cap. Final stage follows
+  the official ESPHome proxy pattern: `api: reboot_timeout` (official
+  default 15 min; proxy image 5 min, capture image 15 min) reboots a
+  node no authenticated client reaches, so a wedged network stack
+  recovers without a button press. Solid green means HA session live.
+- Failure default: a failed partition switch stays in the current
+  image instead of reboot loop.
 - Update hazard: OTA from a running image writes the other partition,
   overwriting its partner. Updating either image means reinstalling
-  both in order (capture, then proxy) with the install script. Do not
-  OTA a single image on its own.
+  both with the install script, proxy first, then capture: the new
+  proxy boots as normal duty, then the capture OTA lands in the other
+  slot and its flagless install boot returns to proxy at once, leaving
+  the pair intact. Capture-first is wrong with always-boot-proxy: the
+  capture install boot returns to the old proxy immediately, and the
+  following proxy OTA overwrites the new capture slot, leaving two
+  proxy images and no capture. Do not OTA a single image on its own.
+
+## Lean images and heap budget (2026-12-17)
+
+The PICO-D4 heap is the binding constraint. Under the DEBUG build the
+proxy's heap min free collapsed to 72 B overnight (transient large
+allocation, recovered without reboot), and OTA/API handshakes from the
+running image closed before responding. The shipped configs are
+therefore lean by default:
+
+- INFO logging, 768 B task log buffer, no `debug:` component.
+- No fallback AP (without a captive portal it cannot configure
+  anything; USB reflash is the recovery path).
+- API `max_connections: 4` (HA + log + OTA probe + spare).
+- Capture image inlines only the ceremony entities instead of the
+  upstream `irk-capture-base` package (which added SNTP, internal
+  temperature, wifi_info, uptime, disconnect counters, fallback AP
+  and DEBUG logging). Entity names are unchanged, so HA ids are too.
+- Heap Free / Heap Min Free / Boot Count / Reset Reason / Last Mode
+  Switch Reason stay in both images: cheap template sensors, and they
+  are how the next wedge gets diagnosed.
+- Verbose diagnosis is an overlay, not the default:
+  `atom-lite-dual-proxy-debug.yaml` and
+  `atom-lite-dual-capture-debug.yaml` include the lean config and add
+  DEBUG logging, the debug component, a 2048 B log buffer, and (proxy)
+  the API disconnect / watchdog nudge counters. Return to the lean
+  pair for normal duty; debug logging on a BLE proxy is itself a heap
+  load (per-advertisement formatting and queueing).
+
+Measured 2026-12-17, ESPHome 2026.10.2, partition 1,835,008 B,
+static RAM pool 124,580 B:
+
+| Image | Flash B | Static RAM B |
+|---|---:|---:|
+| Proxy lean | 1,160,567 | 68,540 |
+| Proxy debug overlay | 1,174,031 | 70,020 |
+| Proxy previous debug | 1,229,595 | ~70,500 |
+| Capture lean | 979,927 | 56,536 |
+| Capture debug overlay | 994,427 | 57,912 |
+| Capture previous debug | 1,062,231 | ~60,300 |
+
+Static RAM is only part of the win: the larger runtime savings are
+the log buffer (-1,280 B), no softAP buffers, fewer API connection
+buffers, and INFO instead of per-advertisement DEBUG formatting.
+Verify on device via Heap Free / Heap Min Free after install and
+again after 24 h; heap min free should stay in the tens of KB.
+
+Install note: OTA from the running pre-lean images closes before
+responding with its version, from both slots, even immediately after
+a restart. The lean pair therefore lands by USB first
+(`install-dual-mode.ps1` order: proxy, then capture OTA), after which
+OTA should work from the lean proxy.
 
 ## Ceremony integration
 
@@ -87,13 +153,14 @@ check `Firmware Mode` / `Capture Window Remaining` and fail fast with
 
 ## Install, rollback
 
-Operator script: `esphome/install-dual-mode.ps1`. It OTAs the capture
-image first, then the proxy image (boots to proxy).
+Operator script: `esphome/install-dual-mode.ps1`. It OTAs the proxy
+image first, then the capture image (whose flagless install boot
+returns to proxy at once).
 Manual equivalent, in this order:
 
 ```powershell
-esphome.exe run atom-lite-dual-capture.yaml --device irk-capture.local
 esphome.exe run atom-lite-dual-proxy.yaml --device irk-capture.local
+esphome.exe run atom-lite-dual-capture.yaml --device irk-capture.local
 ```
 
 USB recovery: same commands with `--device COMx`, same order.
@@ -102,7 +169,7 @@ or any single image; partition switching simply stops being used.
 
 ## Hardware test checklist (Pete)
 
-1. Install script completes; blinking green during boot, solid green when ready; Firmware Mode proxy.
+1. Install script completes; blinking yellow during boot, solid green when HA session live; Firmware Mode proxy.
 2. Bermuda sees office scanner; phone/watch distances populate.
 3. Button: blinking red, then solid red when ready; Firmware Mode capture, remaining counts down,
    scanner absent from Bermuda during window.

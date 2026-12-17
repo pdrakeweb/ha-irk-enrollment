@@ -1,9 +1,20 @@
 # Dual-mode capture image - M5Stack ATOM Lite (ESP32-PICO-D4)
-# Install FIRST (lands in the inactive OTA slot), then atom-lite-dual-proxy.yaml.
-# Button press in proxy image boots this image: red LED, advertising on,
-# 5-minute window. Button press, capture success, or expiry boots back
-# to the proxy image. See docs/dual-mode-custom-proxy.md.
+# Install SECOND, after atom-lite-dual-proxy.yaml. Its OTA boot
+# has no capture flag, so it returns to the new proxy image at once,
+# leaving this image in the inactive slot for button toggles.
+# Button press in proxy image boots this image: red LED, advertising
+# on, 5-minute window. Button press, capture success, or expiry
+# boots back to the proxy image. See docs/dual-mode-custom-proxy.md.
 # Secrets in secrets.yaml next to this file - see secrets.example.yaml.
+#
+# Lean build (2026-12-17): this image no longer includes the upstream
+# irk-capture-base package. That package pulled in SNTP, internal
+# temperature, wifi_info, uptime, disconnect counters, a fallback AP
+# and DEBUG logging - none of which a 5-minute capture window needs,
+# and the PICO-D4 heap cannot spare them. The entities below are the
+# subset the ceremony integration and the operator actually use, with
+# the same names as the package so HA entity ids are unchanged.
+# For verbose logs use atom-lite-dual-capture-debug.yaml.
 
 substitutions:
   irk_component_ref: v1.7.12
@@ -11,7 +22,7 @@ substitutions:
 
 esphome:
   name: irk-capture
-  friendly_name: IRK Capture
+  friendly_name: Office Proxy
   on_boot:
     - priority: 200
       then:
@@ -31,12 +42,15 @@ esp32:
 
 logger:
   level: INFO
-  task_log_buffer_size: 2048
+  task_log_buffer_size: 768
 
 api:
   encryption:
     key: !secret irk_capture_api_key
-  reboot_timeout: 0s
+  # Official ESPHome default. Capture window (5min) expires first;
+  # this is only a wedged-stack backstop.
+  reboot_timeout: 15min
+  max_connections: 4
 
 ota:
   - platform: esphome
@@ -56,9 +70,6 @@ wifi:
         green: 0%
         blue: 0%
         brightness: 40%
-  ap:
-    ssid: "IRK Capture Fallback"
-    password: !secret irk_capture_ap_password
 
 mdns:
 
@@ -67,6 +78,12 @@ external_components:
       type: local
       path: components
     components: [dual_mode]
+  - source:
+      type: git
+      url: https://github.com/DerekSeaman/irk-capture
+      ref: ${irk_component_ref}
+    components: [irk_capture]
+    refresh: never
 
 dual_mode:
   id: dual
@@ -74,24 +91,33 @@ dual_mode:
   capture_window: ${capture_window}
 
 # Advertising on for the window. One capture, then return to proxy.
+# on_capture does both jobs the old package+local pair did: fire the
+# HA event the ceremony integration listens for, then (after the 20s
+# bonded-reconnect guard) blink green and return to proxy.
 irk_capture:
   id: irk
+  ble_name: "IRK Capture"
   start_on_boot: true
   continuous_mode: false
   max_captures: 1
   on_capture:
-    - light.turn_on:
-        id: mode_led
-        effect: "Blink Green"
-    - delay: 15s
-    - lambda: 'id(dual)->return_to_proxy_and_reboot();'
-
-packages:
-  device:
-    url: https://github.com/DerekSeaman/irk-capture
-    ref: v1.7.12
-    file: ESPHome Devices/irk-capture-base.yaml
-    refresh: never
+    - homeassistant.event:
+        event: esphome.irk_captured
+        data:
+          irk: !lambda "return irk;"
+          mac: !lambda "return mac;"
+          verification: !lambda "return verification;"
+    - if:
+        condition:
+          lambda: 'return !id(dual)->capture_success_return_allowed();'
+        then:
+          - logger.log: "Ignoring capture event in first 20s of window"
+        else:
+          - light.turn_on:
+              id: mode_led
+              effect: "Blink Green"
+          - delay: 15s
+          - lambda: 'id(dual)->return_to_proxy_and_reboot();'
 
 binary_sensor:
   - platform: gpio
@@ -104,7 +130,11 @@ binary_sensor:
       - delayed_on: 50ms
     on_press:
       then:
-        - script.execute: switch_mode
+        - if:
+            condition:
+              lambda: 'return id(dual)->button_toggle_allowed();'
+            then:
+              - script.execute: switch_mode
   - platform: template
     name: "Capture Window Active"
     id: capture_window_active
@@ -149,7 +179,37 @@ text_sensor:
     name: "Firmware Mode"
     id: firmware_mode
     lambda: 'return {"capture"};'
-    update_interval: 10s
+    update_interval: 60s
+  - platform: template
+    name: "Last Mode Switch Reason"
+    id: last_mode_switch_reason
+    lambda: 'return id(dual)->last_switch_reason();'
+    update_interval: 60s
+  - platform: template
+    name: "Reset Reason"
+    lambda: 'return id(dual)->reset_reason();'
+    update_interval: 60s
+    entity_category: diagnostic
+  # Ceremony entities, same names as the upstream base package.
+  - platform: irk_capture
+    irk_capture_id: irk
+    last_irk:
+      name: "IRK"
+      id: last_irk
+    last_address:
+      name: "Device BLE MAC"
+      id: last_addr
+    irk_check:
+      name: "IRK Check"
+      id: irk_check
+      icon: mdi:shield-check
+    effective_mac:
+      name: "ESP32 BLE MAC"
+      id: effective_mac
+    status:
+      name: "Status"
+      id: capture_status
+      icon: mdi:bluetooth-connect
 
 sensor:
   - platform: template
@@ -157,8 +217,48 @@ sensor:
     id: capture_window_remaining
     unit_of_measurement: "s"
     accuracy_decimals: 0
-    update_interval: 1s
+    update_interval: 5s
     lambda: 'return id(dual)->capture_remaining_s();'
+  - platform: template
+    name: "Boot Count"
+    lambda: 'return id(dual)->boot_count();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Free"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_free();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Heap Min Free"
+    unit_of_measurement: "B"
+    lambda: 'return id(dual)->heap_min_free();'
+    update_interval: 60s
+    entity_category: diagnostic
+
+switch:
+  - platform: irk_capture
+    irk_capture_id: irk
+    advertising:
+      id: ble_advertising
+      name: "BLE Advertising"
+      restore_mode: DISABLED
+
+text:
+  - platform: irk_capture
+    irk_capture_id: irk
+    ble_name:
+      id: ble_name_input
+      name: "BLE Device Name"
+      mode: text
+
+select:
+  - platform: irk_capture
+    irk_capture_id: irk
+    ble_profile:
+      id: ble_profile_select
+      name: "BLE Profile"
 
 button:
   - platform: template
@@ -167,6 +267,12 @@ button:
     icon: mdi:bluetooth-connect
     on_press:
       - script.execute: switch_mode
+  - platform: irk_capture
+    irk_capture_id: irk
+    refresh_identity:
+      id: refresh_identity_btn
+      name: "Refresh BLE Identity"
+      icon: mdi:bluetooth-settings
 
 script:
   - id: switch_mode
@@ -177,4 +283,3 @@ script:
           effect: "Blink Green"
       - delay: 1200ms
       - lambda: 'id(dual)->toggle_mode_and_reboot();'
-

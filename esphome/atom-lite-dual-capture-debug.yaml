@@ -1,0 +1,20 @@
+# Debug overlay for the dual-mode capture image.
+# Same firmware as atom-lite-dual-capture.yaml plus DEBUG logging and
+# the debug component. Costs heap; use for diagnosis, then return to
+# the lean image. Install order unchanged: proxy first, capture second.
+
+packages:
+  base: !include atom-lite-dual-capture.yaml
+
+logger:
+  level: DEBUG
+  logs:
+    api: DEBUG
+    wifi: DEBUG
+    ota: DEBUG
+    bluetooth_proxy: DEBUG
+    dual_mode: DEBUG
+  task_log_buffer_size: 2048
+
+debug:
+  update_interval: 30s

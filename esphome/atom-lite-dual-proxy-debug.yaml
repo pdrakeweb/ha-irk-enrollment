@@ -1,0 +1,34 @@
+# Debug overlay for the dual-mode proxy image.
+# Same firmware as atom-lite-dual-proxy.yaml plus DEBUG logging, the
+# debug component, and the API/watchdog counters. Costs heap; use for
+# diagnosis, then return to the lean image for normal duty.
+# Install order is unchanged: proxy first, capture second.
+
+packages:
+  base: !include atom-lite-dual-proxy.yaml
+
+logger:
+  level: DEBUG
+  logs:
+    api: DEBUG
+    wifi: DEBUG
+    ota: DEBUG
+    bluetooth_proxy: DEBUG
+    esp32_ble_tracker: DEBUG
+    dual_mode: DEBUG
+  task_log_buffer_size: 2048
+
+debug:
+  update_interval: 30s
+
+sensor:
+  - platform: template
+    name: "API Disconnect Count"
+    lambda: 'return id(dual)->api_disconnect_count();'
+    update_interval: 30s
+    entity_category: diagnostic
+  - platform: template
+    name: "Watchdog Nudge Count"
+    lambda: 'return id(dual)->watchdog_nudge_count();'
+    update_interval: 30s
+    entity_category: diagnostic
