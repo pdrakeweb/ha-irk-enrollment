@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.22.2 — 2026-12-17
+
+- Station sibling discovery fallback: when device lookup finds
+  no Firmware Mode / Toggle entity, fall back to a unique
+  registry-wide domain+suffix match. Live v0.22.1 still reported
+  firmware_mode null with the entities registered on the same
+  device as the advertising switch.
+
 ## 0.22.1 — 2026-12-17
 
 - Fix station sibling discovery live: HA's entity registry

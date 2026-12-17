@@ -183,3 +183,14 @@ class MappingRegistryTest(unittest.TestCase):
         self.assertEqual(manager.firmware_mode_sensor, MODE)
         self.assertEqual(manager.capture_toggle_button, TOGGLE)
         self.assertEqual(manager._firmware_mode(), "proxy")
+
+
+class RegistryFallbackTest(unittest.TestCase):
+    def test_unique_suffix_fallback_without_device_match(self):
+        hass, manager = make_manager()
+        reg = hass._entity_registry
+        # Advertising switch on a different/unknown device.
+        reg.entries[ADV] = SimpleNamespace(
+            entity_id=ADV, device_id="other-device", disabled=False)
+        self.assertEqual(manager.firmware_mode_sensor, MODE)
+        self.assertEqual(manager.capture_toggle_button, TOGGLE)

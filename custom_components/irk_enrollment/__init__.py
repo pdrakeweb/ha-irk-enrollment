@@ -203,38 +203,64 @@ class EnrollmentManager:
         Dual-mode stations expose Firmware Mode / Toggle Capture
         Window next to the advertising switch; discovering them by
         device keeps existing config entries working with no new
-        options to fill in.
+        options to fill in. Falls back to a unique registry-wide
+        domain+suffix match when device lookup finds nothing
+        (observed live: device lookup returned no match while the
+        entities were registered on the same device).
         """
         registry = er.async_get(self.hass)
         switch_entry = registry.async_get(self.advertising_switch)
         device_id = getattr(switch_entry, "device_id", None)
-        if not device_id:
-            return None
-        # HA's registry.entities is a mapping-like container, not a
-        # dict: iterating it yields entity_id keys, not entries.
-        # async_entries_for_device is the supported lookup.
-        entries_for_device = getattr(er, "async_entries_for_device", None)
-        if callable(entries_for_device):
-            values = entries_for_device(
-                registry, device_id, include_disabled_entities=True
-            )
-        else:
-            entries = getattr(registry, "entities", None) or getattr(
-                registry, "entries", {}
-            )
-            values = (
-                entries.values()
-                if hasattr(entries, "values")
-                else entries
-            )
-        for entry in values:
-            entity_id = getattr(entry, "entity_id", "")
-            if (
-                getattr(entry, "device_id", None) == device_id
-                and entity_id.startswith(f"{domain}.")
+
+        def _matches(entries):
+            return [
+                entity_id
+                for entry in entries
+                for entity_id in [getattr(entry, "entity_id", "")]
+                if entity_id.startswith(f"{domain}.")
                 and entity_id.endswith(suffix)
-            ):
-                return entity_id
+            ]
+
+        if device_id:
+            entries_for_device = getattr(
+                er, "async_entries_for_device", None
+            )
+            if callable(entries_for_device):
+                found = _matches(
+                    entries_for_device(
+                        registry,
+                        device_id,
+                        include_disabled_entities=True,
+                    )
+                )
+                if found:
+                    return found[0]
+        entries = getattr(registry, "entities", None) or getattr(
+            registry, "entries", {}
+        )
+        values = (
+            entries.values() if hasattr(entries, "values") else entries
+        )
+        # Registry values may be entity_id keys in some containers;
+        # resolve those through async_get.
+        resolved = []
+        for entry in values:
+            if isinstance(entry, str):
+                got = registry.async_get(entry)
+                if got is not None:
+                    resolved.append(got)
+            else:
+                resolved.append(entry)
+        found = _matches(resolved)
+        if len(found) == 1:
+            return found[0]
+        if found:
+            _LOGGER.warning(
+                "Station sibling %s*%s ambiguous: %s",
+                domain,
+                suffix,
+                found,
+            )
         return None
 
     @property
