@@ -59,22 +59,64 @@ three phases, JSON `OTA_EVENT` lines for the orchestrator:
    the new proxy. Its flagless install boot returns to proxy at
    once, leaving the pair intact with roles swapped between slots.
 
-## Orchestrator gates (Muse now, HA extension later)
+## Preflight sanity checks (shared Stage 1 / Stage 2 protocol)
 
-Before Proxy: ceremony idle, Firmware Mode proxy, advertising off,
-Wi-Fi BSSID is the expected Office AP, heap largest block healthy
-(tens of KB, not near the 10 KB guard), Bermuda 6/6, no HA restart or
-enrollment in progress, Pete go-ahead for the update window.
+This check list, the HA-state document schema, and the result schema
+are the single shared definition. Stage 1 enforces them in
+`esphome/ota_preflight.py`, invoked by `update-dual-mode-ota.ps1`
+before every upload; the Stage 2 HA extension must reuse the exact
+same gates and schemas, not a divergent copy. Any failed check stops
+the update before upload. Degraded Bermuda and missing rollback pair
+are the only waivable checks, and only by explicit decision recorded
+in the run (`-AllowDegradedBermuda`, `-AllowNoRollback`).
 
-Between phases: new proxy attached, Firmware Build equals the
-manifest build id, Running Partition changed to the former capture
-slot, BSSID still the Office AP, heap values sane, Bermuda back to
-6/6. Only then run Capture.
+The orchestrator (Muse in Stage 1, the extension in Stage 2)
+collects HA state into a protocol-1 JSON document no older than
+600 s: `checked_utc`, `ha_reachable`, `ha_restart_in_progress`,
+`ceremony_state`, `firmware_mode`, `firmware_build` (null on images
+without the entity), `advertising`, `capture_window_active`,
+`bermuda_active`, `bermuda_total`, `wifi_bssid`, `wifi_signal_dbm`,
+`heap_free`, `heap_min_free`, `heap_largest_block`, `boot_count`,
+`reset_reason`. Full schema in `esphome/ota_preflight.py`.
 
-After Capture: device back in proxy mode on the new build, Bermuda
-6/6, advertising off, ceremony idle. Capture itself is proven only
-by an authorized wizard Start/Stop test; that remains a separate
-Pete go-ahead because it opens the advertising window.
+Enforced checks before Proxy and again before Capture:
+
+- HA reachable, state fresh, no HA restart in progress, ceremony
+  idle, Firmware Mode proxy, advertising off, capture window off.
+- Bermuda all-active (6/6) unless degraded operation was explicitly
+  accepted for this run.
+- Wi-Fi BSSID is an expected Office AP radio and signal at least
+  -75 dBm (wrong-AP association is a known drop cause).
+- Heap largest block at least 32,768 B, heap free at least
+  60,000 B, heap min free at least 20,000 B; boot count and reset
+  reason sane.
+- Staged manifest: protocol 1, sequence proxy then capture, build
+  id and git head present, both role images present with role size
+  guards, SHA-256 matching the manifest, role hashes different.
+- Rollback manifest present and passing the same manifest checks,
+  unless no-rollback was explicitly accepted for this run.
+- Target device: OTA port 3232 reachable, API Noise handshake with
+  the staged secrets succeeds, device identity matches (name, and
+  MAC when expected). The handshake check exists because OTA
+  encryption derives from the API key: on 2026-12-18 the first proof
+  run compiled with a stale Prometheus `secrets.yaml` whose key did
+  not match the laptop-compiled running image, and the device closed
+  the OTA handshake 3/3 with heap and BSSID healthy. That failure is
+  now caught in preflight, before upload.
+- Capture phase additionally: running Firmware Build already equals
+  the manifest build id, proving the proxy phase landed.
+
+Results are emitted as `OTA_PREFLIGHT` JSON lines, one per check
+(`preflight_check` with name/ok/detail) plus a `preflight_summary`
+with the failed check names. Secret values are never printed.
+
+Between phases the orchestrator also verifies: new proxy attached,
+Running Partition changed to the former capture slot, BSSID still
+the Office AP, Bermuda back to 6/6. After Capture: device back in
+proxy mode on the new build, Bermuda 6/6, advertising off, ceremony
+idle. Capture itself is proven only by an authorized wizard
+Start/Stop test; that remains a separate Pete go-ahead because it
+opens the advertising window.
 
 ## Failure and rollback
 
@@ -96,8 +138,10 @@ Pete go-ahead because it opens the advertising window.
 ## HA extension later
 
 The extension needs no firmware change beyond what Stage 1 ships:
-read the diagnostic entities for preflight, fetch or build the pair
-manifest, run Proxy then Capture with the same gates, and surface
+read the diagnostic entities into the same protocol-1 HA-state
+document, run the identical preflight check list and result schema
+defined above (one shared definition, not a divergent copy), fetch
+or build the pair manifest, run Proxy then Capture, and surface
 phase state in the panel. Signed manifests and release hosting are
 extension concerns; Stage 1 trusts the Prometheus checkout and the
 hash-pinned manifest.

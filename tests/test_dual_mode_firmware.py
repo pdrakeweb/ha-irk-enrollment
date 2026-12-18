@@ -104,3 +104,38 @@ def test_stage1_doc_protocol():
     assert "Roles swap slots" in STAGE1_DOC
     assert "Prometheus" in STAGE1_DOC
     assert "USB recovery" in STAGE1_DOC
+
+
+PREFLIGHT_PY = (ESPHOME / "ota_preflight.py").read_text()
+
+
+def test_stage1_preflight_enforced_before_upload():
+    # Upload phases refuse without fresh HA state and a passing
+    # preflight run; preflight invocation precedes the OTA upload.
+    assert "HaStateJson is required" in OTA_PS1
+    assert "ota_preflight.py" in OTA_PS1
+    assert OTA_PS1.index("preflight_start") < OTA_PS1.index("ota_start")
+    assert "Preflight sanity checks failed" in OTA_PS1
+    for flag in ("AllowDegradedBermuda", "AllowNoRollback", "RollbackManifest",
+                 "ExpectedBssid", "ExpectedMac"):
+        assert flag in OTA_PS1
+
+
+def test_preflight_shared_check_list_and_schemas():
+    # One shared Stage 1 / Stage 2 definition: HA-state schema,
+    # result schema, and every named gate.
+    assert "shared Stage 1 / Stage 2" in PREFLIGHT_PY
+    assert "shared Stage 1 / Stage 2" in STAGE1_DOC
+    for check_name in (
+        "ha_reachable", "ha_state_fresh", "no_ha_restart", "ceremony_idle",
+        "proxy_mode", "advertising_off", "capture_window_off",
+        "bermuda_all_active", "wifi_bssid_expected", "wifi_signal_sane",
+        "heap_largest_block_healthy", "heap_free_healthy",
+        "heap_min_free_healthy", "boot_count_sane", "reset_reason_sane",
+        "rollback_manifest_available", "ota_port_reachable",
+        "api_key_matches_device", "device_identity",
+        "running_build_is_manifest",
+    ):
+        assert check_name in PREFLIGHT_PY, check_name
+    assert "preflight_summary" in PREFLIGHT_PY
+    assert "MIN_HEAP_LARGEST_BLOCK = 32768" in PREFLIGHT_PY

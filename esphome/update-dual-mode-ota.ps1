@@ -28,7 +28,18 @@ param(
     [string]$BuildId = '',
     [string]$SecretsPath = '',
     [string]$EspHomeExe = 'esphome.exe',
-    [int]$WaitTimeoutSeconds = 240
+    [int]$WaitTimeoutSeconds = 240,
+    # Preflight sanity gates (shared Stage 1 / Stage 2 protocol, see
+    # docs/stage1-ota.md). Proxy/Capture refuse to upload without a
+    # fresh HA state document the orchestrator collected, and without
+    # ota_preflight.py passing every check, including the API Noise
+    # handshake proving the staged secrets match the running image.
+    [string]$HaStateJson = '',
+    [string[]]$ExpectedBssid = @(),
+    [string]$ExpectedMac = '',
+    [string]$RollbackManifest = '',
+    [switch]$AllowDegradedBermuda,
+    [switch]$AllowNoRollback
 )
 $ErrorActionPreference = 'Stop'
 
@@ -131,6 +142,30 @@ Require-File $image.file "$role staged image"
 $actualHash = (Get-FileHash -LiteralPath $image.file -Algorithm SHA256).Hash
 if ($actualHash -ne $image.sha256) { throw "$role staged image hash mismatch - stop, rerun Prepare." }
 if (-not (Test-TcpPort $DeviceHost 6053 3000)) { throw "Device $DeviceHost API port 6053 unreachable before $role OTA - stop, Muse verifies HA." }
+
+# Enforced preflight sanity checks before any upload. The check list
+# and HA-state/result schemas are the shared Stage 1 / Stage 2
+# protocol (docs/stage1-ota.md); the HA extension must reuse them
+# exactly, not a divergent copy.
+if (-not $HaStateJson) { throw "HaStateJson is required for $Phase - orchestrator must collect fresh HA state first. Nothing uploaded." }
+Require-File $HaStateJson 'HA state document'
+$preflight = Join-Path $espDir 'ota_preflight.py'
+Require-File $preflight 'Preflight helper'
+$pythonExe = Join-Path (Split-Path $EspHomeExe -Parent) 'python.exe'
+if (-not (Test-Path -LiteralPath $pythonExe)) { $pythonExe = 'python.exe' }
+$preflightArgs = @($preflight, '--phase', $role, '--ha-state', $HaStateJson,
+    '--manifest', $manifestPath, '--secrets', (Join-Path $espDir 'secrets.yaml'),
+    '--device', $DeviceHost)
+foreach ($b in $ExpectedBssid) { $preflightArgs += @('--expected-bssid', $b) }
+if ($ExpectedMac) { $preflightArgs += @('--expected-mac', $ExpectedMac) }
+if ($RollbackManifest) { $preflightArgs += @('--rollback-manifest', $RollbackManifest) }
+if ($AllowDegradedBermuda) { $preflightArgs += '--allow-degraded-bermuda' }
+if ($AllowNoRollback) { $preflightArgs += '--allow-no-rollback' }
+Emit 'preflight_start' @{ role = $role }
+& $pythonExe @preflightArgs
+if ($LASTEXITCODE -ne 0) { throw "Preflight sanity checks failed for $role - nothing uploaded. Fix the failed checks; do not bypass." }
+Emit 'preflight_passed' @{ role = $role }
+
 Emit 'ota_start' @{ role = $role; build_id = $manifest.build_id; size = $image.size; sha256 = $image.sha256; device = $DeviceHost }
 Set-Location $espDir
 & $EspHomeExe -s firmware_build_id $manifest.build_id upload $image.yaml --device $DeviceHost --file $image.file
