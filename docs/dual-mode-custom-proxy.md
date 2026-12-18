@@ -99,8 +99,16 @@ therefore lean by default:
 - INFO logging, 768 B task log buffer, no `debug:` component.
 - No fallback AP (without a captive portal it cannot configure
   anything; USB reflash is the recovery path).
-- API `max_connections: 6` (HA + log + OTA + probe + spare; 4 starved
-  HA when probe clients held slots, 8 wastes static RAM and buffers).
+- API `max_connections: 8`. 4 starved HA when probe clients held
+  slots; 6 exhausted during capture attach on 2026-12-18 when HA
+  reconnect retries over a roaming link left half-open slots.
+- Wi-Fi `fast_connect: false` in both images. With fast_connect the
+  fresh heap-guard boot joined the distant Sunroom AP at -91 to
+  -86 dBm instead of the Office AP at -53 to -58 dBm, roamed, and
+  HA dropped the encrypted hello one second later (2026-12-18).
+  Full scan joins the strongest AP; boot is a few seconds slower.
+  A diagnostic Wi-Fi BSSID text sensor makes association visible
+  in HA.
 - Capture image inlines only the ceremony entities instead of the
   upstream `irk-capture-base` package (which added SNTP, internal
   temperature, wifi_info, uptime, disconnect counters, fallback AP

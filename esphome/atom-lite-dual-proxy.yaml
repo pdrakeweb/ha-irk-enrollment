@@ -49,12 +49,12 @@ api:
   # Official ESPHome recovery stage (default 15min): reboot if no
   # authenticated API client for 5min. Watchdog nudges come first.
   reboot_timeout: 5min
-  # 6, not 4: at 4 the slots filled with log/OTA/probe clients and
+  # 8, not 6: at 4 the slots filled with log/OTA/probe clients and
   # stale half-open sessions, and HA itself was rejected after the
   # lean flash (2026-12-17). 6 covers HA + log + OTA + probe + spare
-  # without paying static RAM and per-connection buffers for 8 slots
-  # on a heap that fragments (see heap guard in dual_mode).
-  max_connections: 6
+  # reconnect retries over a roaming link leave half-open slots;
+  # 6 exhausted during capture attach (2026-12-18), so 8 is restored.
+  max_connections: 8
 
 ota:
   - platform: esphome
@@ -64,7 +64,7 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   power_save_mode: NONE
-  fast_connect: true
+  fast_connect: false  # full scan: strongest AP; fast_connect joined distant Sunroom AP at -91 dBm (2026-12-18)
 
 mdns:
 
@@ -174,6 +174,10 @@ light:
               duration: 250ms
 
 text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: "Wi-Fi BSSID"
+      entity_category: diagnostic
   - platform: template
     name: "Firmware Mode"
     id: firmware_mode

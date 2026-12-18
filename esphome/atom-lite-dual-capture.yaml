@@ -50,9 +50,9 @@ api:
   # Official ESPHome default. Capture window (5min) expires first;
   # this is only a wedged-stack backstop.
   reboot_timeout: 15min
-  # 6 to match proxy: 4 filled with log/probe clients and rejected
-  # HA on the proxy image (2026-12-17); same client mix applies here.
-  max_connections: 6
+  # 8 to match proxy: reconnect retries leave half-open slots and
+  # 6 exhausted during capture attach (2026-12-18).
+  max_connections: 8
 
 ota:
   - platform: esphome
@@ -62,7 +62,7 @@ wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
   power_save_mode: NONE
-  fast_connect: true
+  fast_connect: false  # full scan: strongest AP; fast_connect joined distant Sunroom AP at -91 dBm (2026-12-18)
   on_connect:
     - delay: 3s
     - light.turn_on:
@@ -177,6 +177,10 @@ light:
               duration: 250ms
 
 text_sensor:
+  - platform: wifi_info
+    bssid:
+      name: "Wi-Fi BSSID"
+      entity_category: diagnostic
   - platform: template
     name: "Firmware Mode"
     id: firmware_mode
