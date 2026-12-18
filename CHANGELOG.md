@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.23.1 — 2026-12-18
+
+- Fix Noise OTA handshake frame: payload is a status byte plus
+  the Noise message (espota2 wire format). Live same-build proof
+  on v0.23.0 failed at the proxy upload with the device closing
+  the connection; station unchanged. Also send the end
+  acknowledgement after update-end, as espota2 does.
+
 ## 0.23.0 — 2026-12-18
 
 - Stage 2 slot-aware station OTA in Home Assistant: Setup →

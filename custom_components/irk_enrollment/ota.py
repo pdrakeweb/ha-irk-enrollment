@@ -647,8 +647,11 @@ class _Transport:
         proto.set_psks(psk)
         proto.set_prologue(prologue)
         proto.start_handshake()
-        # NNpsk0: initiator writes, responder writes, done.
-        await self._write_frame(proto.write_message())
+        # NNpsk0: initiator writes, responder writes, done. The
+        # frame payload is a handshake status byte (0 = ok) plus
+        # the Noise message, matching espota2; the device rejects
+        # a frame whose first payload byte is not the status.
+        await self._write_frame(b"\x00" + proto.write_message())
         payload = await self._read_frame()
         if not payload or payload[0] != 0:
             reason = payload[1:].decode("utf-8", "replace") \
@@ -823,6 +826,10 @@ async def upload_image(
                                      _RESP_RECEIVE_OK)
         await transport.read_exactly(1, "update end",
                                      _RESP_UPDATE_END_OK)
+        try:
+            await transport.write(bytes([_RESP_OK]))
+        except OtaError:
+            pass  # device already rebooting; espota2 treats as ok
         return {"bytes": len(image), "uploaded_bytes": len(payload),
                 "compressed": compressed, "encrypted": encrypted,
                 "ota_version": version}
