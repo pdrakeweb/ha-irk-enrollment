@@ -19,6 +19,9 @@
 # wedge gets diagnosed. For verbose logs use the debug overlay:
 # atom-lite-dual-proxy-debug.yaml.
 
+substitutions:
+  firmware_build_id: dev
+
 esphome:
   name: irk-capture
   friendly_name: Office Proxy
@@ -77,6 +80,7 @@ external_components:
 dual_mode:
   id: dual
   role: proxy
+  build_id: ${firmware_build_id}
 
 globals:
   - id: led_shows_connected
@@ -183,6 +187,26 @@ text_sensor:
     id: firmware_mode
     lambda: 'return {"proxy"};'
     update_interval: 60s
+  - platform: template
+    name: "Firmware Build"
+    lambda: 'return id(dual)->build_id();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Running Partition"
+    lambda: 'return id(dual)->running_partition();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Other Partition"
+    lambda: 'return id(dual)->other_partition();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "OTA Target Role"
+    lambda: 'return id(dual)->ota_target_role();'
+    update_interval: 60s
+    entity_category: diagnostic
   - platform: template
     name: "Last Mode Switch Reason"
     id: last_mode_switch_reason

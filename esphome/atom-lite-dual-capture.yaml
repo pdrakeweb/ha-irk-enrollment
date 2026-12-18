@@ -19,6 +19,7 @@
 substitutions:
   irk_component_ref: v1.7.12
   capture_window: 300s
+  firmware_build_id: dev
 
 esphome:
   name: irk-capture
@@ -90,6 +91,7 @@ external_components:
 dual_mode:
   id: dual
   role: capture
+  build_id: ${firmware_build_id}
   capture_window: ${capture_window}
 
 # Advertising on for the window. One capture, then return to proxy.
@@ -186,6 +188,26 @@ text_sensor:
     id: firmware_mode
     lambda: 'return {"capture"};'
     update_interval: 60s
+  - platform: template
+    name: "Firmware Build"
+    lambda: 'return id(dual)->build_id();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Running Partition"
+    lambda: 'return id(dual)->running_partition();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "Other Partition"
+    lambda: 'return id(dual)->other_partition();'
+    update_interval: 60s
+    entity_category: diagnostic
+  - platform: template
+    name: "OTA Target Role"
+    lambda: 'return id(dual)->ota_target_role();'
+    update_interval: 60s
+    entity_category: diagnostic
   - platform: template
     name: "Last Mode Switch Reason"
     id: last_mode_switch_reason

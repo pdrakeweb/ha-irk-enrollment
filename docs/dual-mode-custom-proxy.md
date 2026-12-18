@@ -175,9 +175,13 @@ check `Firmware Mode` / `Capture Window Remaining` and fail fast with
 
 ## Install, rollback
 
-Operator script: `esphome/install-dual-mode.ps1`. It OTAs the proxy
-image first, then the capture image (whose flagless install boot
-returns to proxy at once).
+Routine updates are Stage 1 Muse-driven OTA from Prometheus over
+SSH: `esphome/update-dual-mode-ota.ps1` in Prepare/Proxy/Capture
+phases with HA verification between phases. Protocol, gates, and
+rollback: `docs/stage1-ota.md`. The older operator script
+`esphome/install-dual-mode.ps1` OTAs the proxy image first, then the
+capture image (whose flagless install boot returns to proxy at
+once); keep it only as a manual fallback.
 Manual equivalent, in this order:
 
 ```powershell

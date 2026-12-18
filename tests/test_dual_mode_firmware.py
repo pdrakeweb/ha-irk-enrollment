@@ -70,3 +70,37 @@ def test_mode_contract_consistent():
     assert '"irk_dual"' in PROXY_CPP
     assert '"irk_dual"' in (ESPHOME / "components/dual_mode/dual_mode.h").read_text()
     assert "MODE_CAPTURE = 1" in (ESPHOME / "components/dual_mode/dual_mode.h").read_text()
+
+
+PROXY_YAML = (ESPHOME / "atom-lite-dual-proxy.yaml").read_text()
+CAPTURE_YAML = (ESPHOME / "atom-lite-dual-capture.yaml").read_text()
+OTA_PS1 = (ESPHOME / "update-dual-mode-ota.ps1").read_text()
+STAGE1_DOC = (ROOT / "docs" / "stage1-ota.md").read_text()
+
+
+def test_ota_protocol_identity_entities_both_images():
+    for text in (PROXY_YAML, CAPTURE_YAML):
+        assert "firmware_build_id: dev" in text
+        assert "build_id: ${firmware_build_id}" in text
+        for name in ("Firmware Build", "Running Partition", "Other Partition", "OTA Target Role"):
+            assert f'name: "{name}"' in text
+        assert "fast_connect: false" in text
+        assert "max_connections: 8" in text
+
+
+def test_stage1_ota_script_sequence_and_guards():
+    # Prepare compiles/stages both before any upload; proxy uploads
+    # before capture in the documented sequence; hashes gate uploads.
+    assert "ValidateSet('Prepare', 'Proxy', 'Capture')" in OTA_PS1
+    assert "foreach ($role in @('capture', 'proxy'))" in OTA_PS1
+    assert "sequence = @('proxy', 'capture')" in OTA_PS1
+    assert "hash mismatch" in OTA_PS1
+    assert "--file $image.file" in OTA_PS1
+    assert "Do not retry unchanged" in OTA_PS1
+
+
+def test_stage1_doc_protocol():
+    assert "proxy first, then capture" in STAGE1_DOC
+    assert "Roles swap slots" in STAGE1_DOC
+    assert "Prometheus" in STAGE1_DOC
+    assert "USB recovery" in STAGE1_DOC

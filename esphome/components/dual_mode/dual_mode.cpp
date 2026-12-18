@@ -415,6 +415,8 @@ void DualModeComponent::dump_config() {
                 other_partition_label_.c_str(),
                 static_cast<unsigned>(other_subtype_),
                 static_cast<unsigned>(other_address_));
+  ESP_LOGCONFIG(TAG, "  Build ID: %s", build_id_.c_str());
+  ESP_LOGCONFIG(TAG, "  OTA target role (inactive slot): %s", ota_target_role().c_str());
   ESP_LOGCONFIG(TAG, "  Capture window: %u s",
                 static_cast<unsigned>(capture_window_s_));
 }

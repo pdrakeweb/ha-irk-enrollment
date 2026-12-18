@@ -33,11 +33,21 @@ class DualModeComponent : public Component {
   // partition is found by subtype/address. Kept so old configs validate.
   void set_other_partition(const std::string &label) { (void) label; }
   void set_capture_window_s(uint32_t seconds) { capture_window_s_ = seconds; }
+  void set_build_id(const std::string &build_id) { build_id_ = build_id; }
 
   bool is_proxy_mode() const { return !capture_role_; }
   bool is_capture_mode() const { return capture_role_; }
   std::string mode_name() const { return capture_role_ ? "capture" : "proxy"; }
   std::string running_partition() const { return running_partition_; }
+  std::string other_partition() const { return other_partition_label_; }
+  std::string build_id() const { return build_id_; }
+  // Stock ESPHome OTA always writes the inactive app partition. On this
+  // device that means an OTA received by proxy installs capture, and an
+  // OTA received by capture installs proxy. The orchestrator protocol
+  // (docs/stage1-ota.md) therefore updates the pair proxy-first from
+  // proxy mode, then capture from the new proxy; roles swap slots.
+  std::string ota_target_role() const { return capture_role_ ? "proxy" : "capture"; }
+  static constexpr uint32_t ota_protocol_version() { return 1; }
 
   // Seconds left in the capture window; 0 in proxy mode.
   uint32_t capture_remaining_s() const;
@@ -102,6 +112,7 @@ class DualModeComponent : public Component {
   uint32_t running_address_{0};
   uint32_t other_address_{0};
   uint32_t capture_window_s_{300};
+  std::string build_id_{"dev"};
   uint32_t capture_started_ms_{0};
   bool window_expired_{false};
   bool wifi_connected_{false};
