@@ -139,10 +139,13 @@ preflight gates exist to minimize that risk.
 
 ## Status
 
-Built and unit-tested (manifest/preflight gates, sequencing against
-fakes, espota2 against a fake device server, plaintext-refusal).
-The Noise transport is implemented from the protocol definition
-(transcript-bound prologue, framed ChaChaPoly) but has not yet been
-exercised against a live station; first live use should be a pair
-whose build is already running (no-op content, full transport and
-sequence proof) with USB recovery available.
+Built, unit-tested, and live-proven 2026-12-18: v0.23.0 fetched
+the same-build `5f50cf9` pair plus `18ec765` rollback from its
+GitHub release, preflight passed, and the first proxy upload
+failed because the Noise handshake frame lacked the status byte
+espota2 sends (station unchanged). v0.23.1 fixed that; the
+same-build pair then installed encrypted end to end (proxy
+verified from the other partition, capture verified, Bermuda
+6/6), and the wizard Start/Stop test passed on the installed
+pair. First live use of a new pair should still keep USB
+recovery available.
