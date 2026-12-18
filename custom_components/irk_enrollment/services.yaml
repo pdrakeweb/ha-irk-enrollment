@@ -159,3 +159,37 @@ ground_truth_label:
         text:
 
 ground_truth_report:
+ota_preflight:
+  fields:
+    allow_degraded_bermuda:
+      default: false
+      selector:
+        boolean:
+    allow_no_rollback:
+      default: false
+      selector:
+        boolean:
+
+ota_update:
+  fields:
+    allow_degraded_bermuda:
+      default: false
+      selector:
+        boolean:
+    allow_no_rollback:
+      default: false
+      selector:
+        boolean:
+    allow_plaintext:
+      default: false
+      selector:
+        boolean:
+
+ota_fetch_release:
+  fields:
+    repo:
+      selector:
+        text:
+    tag:
+      selector:
+        text:

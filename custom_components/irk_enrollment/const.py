@@ -15,6 +15,11 @@ CONF_AUTO_CREATE_PRIVATE_BLE = "auto_create_private_ble"
 CONF_AUTO_DISABLE_KEY_ENTITIES = "auto_disable_key_entities"
 CONF_PURGE_AFTER_CAPTURE = "purge_after_capture"
 CONF_ADVERTISING_TIMEOUT_MINUTES = "advertising_timeout_minutes"
+CONF_OTA_PAIR_DIR = "ota_pair_dir"
+CONF_OTA_HOST = "ota_host"
+CONF_OTA_EXPECTED_BSSIDS = "ota_expected_bssids"
+CONF_OTA_GITHUB_REPO = "ota_github_repo"
+CONF_OTA_GITHUB_TOKEN = "ota_github_token"
 
 DEFAULT_ADVERTISING_SWITCH = "switch.irk_capture_ble_advertising"
 DEFAULT_PROFILE_SELECT = "select.irk_capture_ble_profile"
@@ -40,6 +45,9 @@ SERVICE_GET_ROOM_STATE = "get_room_state"
 SERVICE_EXPORT_OBSERVATIONS = "export_observations"
 SERVICE_GROUND_TRUTH_LABEL = "ground_truth_label"
 SERVICE_GROUND_TRUTH_REPORT = "ground_truth_report"
+SERVICE_OTA_PREFLIGHT = "ota_preflight"
+SERVICE_OTA_UPDATE = "ota_update"
+SERVICE_OTA_FETCH_RELEASE = "ota_fetch_release"
 
 STORAGE_KEY = "irk_enrollment.records"
 STORAGE_VERSION = 1
@@ -127,6 +135,10 @@ WS_GROUND_TRUTH_REPORT = "irk_enrollment/ground_truth_report"
 WS_GROUND_TRUTH_APPLY = "irk_enrollment/ground_truth_apply"
 WS_CONFIRMATION = "irk_enrollment/calibration_confirmation"
 WS_CONFIRMATION_SAVE = "irk_enrollment/calibration_confirmation_save"
+WS_OTA_STATUS = "irk_enrollment/ota_status"
+WS_OTA_PREFLIGHT = "irk_enrollment/ota_preflight"
+WS_OTA_START = "irk_enrollment/ota_start"
+WS_OTA_FETCH_RELEASE = "irk_enrollment/ota_fetch_release"
 
 # Wizard station switch: toggle proxy->capture, wait for HA attach,
 # set profile (may reboot), turn advertising on. Bounded poll.

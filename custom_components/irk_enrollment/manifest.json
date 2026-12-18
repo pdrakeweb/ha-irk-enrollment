@@ -7,7 +7,8 @@
     "bluetooth_adapters",
     "frontend",
     "panel_custom",
-    "websocket_api"
+    "websocket_api",
+    "esphome"
   ],
   "documentation": "https://github.com/pdrakeweb/ha-irk-enrollment",
   "domain": "irk_enrollment",
@@ -16,5 +17,5 @@
   "issue_tracker": "https://github.com/pdrakeweb/ha-irk-enrollment/issues",
   "name": "IRK Enrollment",
   "requirements": [],
-  "version": "0.22.2"
+  "version": "0.23.0"
 }

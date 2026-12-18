@@ -709,7 +709,8 @@ class MapViewPanelTest(unittest.TestCase):
             "self_calibration", "self_calibration_save",
             "self_calibration_batch", "self_calibration_promote",
             "self_calibration_clear", "calibration_confirmation",
-            "calibration_confirmation_save",
+            "calibration_confirmation_save", "ota_status", "ota_preflight",
+            "ota_start", "ota_fetch_release",
         }
         used = set(re.findall(r"irk_enrollment/([a-z_]+)", js))
         self.assertLessEqual(used, backend)

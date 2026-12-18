@@ -74,6 +74,7 @@ from .core import (
 )
 from .calibration_confirmation import ConfirmationManager
 from .notifications import NotificationManager
+from .ota_manager import OtaManager
 from .panel import async_register_panel, async_remove_panel
 from .room_tracking import (
     RoomTracker,
@@ -124,6 +125,7 @@ class EnrollmentManager:
         self.room_tracker = RoomTracker(hass, self)
         self.notifications = NotificationManager(hass, lambda: self)
         self.confirmation = ConfirmationManager(hass, lambda: self)
+        self.ota = OtaManager(hass, self)
         self.waiting_for_station = False
         self._station_wait_task: asyncio.Task | None = None
         self._wizard_switched_station = False
@@ -296,6 +298,10 @@ class EnrollmentManager:
     ) -> None:
         if self.pending is not None:
             raise ValueError("a ceremony is already pending")
+        if self.ota.running:
+            raise ValueError(
+                "a station firmware update is running; wait for it "
+                "to finish before starting a ceremony")
         mode = self._firmware_mode()
         action = station_switch_action(
             mode,
@@ -996,6 +1002,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     manager = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if manager is not None:
+        manager.ota.async_stop()
         manager.confirmation.async_stop()
         manager.notifications.async_stop()
         manager.room_tracker.async_stop()

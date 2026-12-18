@@ -71,6 +71,10 @@ class IrkEnrollmentPanel extends HTMLElement {
       payload: null, loaded: false, loading: false, error: null,
       signature: "",
     };
+    this._ota = {
+      payload: null, loaded: false, loading: false, error: null,
+      busy: false, message: null,
+    };
     this._find = {
       devices: [], shadow: true, loaded: false, loading: false,
       error: null, query: "", signature: "", pendingRender: false,
@@ -203,6 +207,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     if (this._tab === "proxy-health") this._loadProxyHealth();
     if (this._tab === "notifications") this._loadNotifications();
     if (this._tab === "guided") this._loadGuided();
+    if (this._tab === "firmware") this._loadOta();
   }
 
   // Mirror of core.wizard_stage: auto-advance only on transitions.
@@ -246,7 +251,7 @@ class IrkEnrollmentPanel extends HTMLElement {
         tabs: ["wizard", "enrollments"] },
       { id: "calibration", label: "Calibration",
         tabs: ["guided", "calibration"] },
-      { id: "setup", label: "Setup", tabs: ["setup"] },
+      { id: "setup", label: "Setup", tabs: ["setup", "firmware"] },
       { id: "notifications", label: "Notifications",
         tabs: ["notifications"] },
     ];
@@ -1223,6 +1228,8 @@ class IrkEnrollmentPanel extends HTMLElement {
             aria-controls="tab-calibration" aria-selected="false" tabindex="-1" hidden>Manual</button>
           <button role="tab" id="tab-btn-setup" data-tab="setup" data-section="setup"
             aria-controls="tab-setup" aria-selected="false" tabindex="-1" hidden>Locating Setup</button>
+          <button role="tab" id="tab-btn-firmware" data-tab="firmware" data-section="setup"
+            aria-controls="tab-firmware" aria-selected="false" tabindex="-1" hidden>Station Firmware</button>
           <button role="tab" id="tab-btn-notifications" data-tab="notifications" data-section="notifications"
             aria-controls="tab-notifications" aria-selected="false" tabindex="-1" hidden>Room Notifications</button>
         </div>
@@ -1377,6 +1384,21 @@ class IrkEnrollmentPanel extends HTMLElement {
           aria-label="Setup step" aria-valuemin="1" aria-valuemax="4"
           aria-valuenow="1"><div id="setup-progress-fill"></div></div>
         <div id="setup-body"><p class="hint">Loading locating config.</p></div>
+      </div>
+      <div class="card wide" role="tabpanel" id="tab-firmware"
+        aria-labelledby="tab-btn-firmware" hidden>
+        <h2>Station Firmware</h2>
+        <p class="status-line" id="ota-status" role="status"></p>
+        <div id="ota-body"><p class="hint">Loading firmware status.</p></div>
+        <details><summary>How pair updates work</summary>
+          <p>The station carries a proxy image and a capture image in
+          two partitions. An update installs the proxy image first,
+          verifies the station returns, then installs the capture
+          image and verifies again. Preflight checks run before each
+          upload; any failed check stops the update. Stage the pair
+          (manifest.json plus both images, optional rollback folder)
+          in the pair directory shown above.</p>
+        </details>
       </div>
       <div class="card wide" role="tabpanel" id="tab-notifications"
         aria-labelledby="tab-btn-notifications" hidden>
@@ -1568,6 +1590,7 @@ class IrkEnrollmentPanel extends HTMLElement {
       if (tab === "proxy-health") this._loadProxyHealth();
       if (tab === "notifications") this._loadNotifications();
       if (tab === "guided") this._loadGuided();
+      if (tab === "firmware") this._loadOta();
       this._update();
       if (focus) {
         const btn = root.getElementById(`tab-btn-${tab}`);
@@ -1960,6 +1983,14 @@ class IrkEnrollmentPanel extends HTMLElement {
         this._clearRuleFormError(event)
       );
     }
+    root.getElementById("ota-body").addEventListener("click", (event) => {
+      const btn = event.target.closest
+        ? event.target.closest("[data-ota-action]") : null;
+      if (!btn || btn.disabled) return;
+      if (btn.dataset.otaAction === "preflight") this._otaPreflight();
+      if (btn.dataset.otaAction === "install") this._otaInstall();
+      if (btn.dataset.otaAction === "fetch") this._otaFetch();
+    });
     root.getElementById("done").addEventListener("click", () => {
       this._step = 1;
       this._ceremonyKind = null;
@@ -2062,6 +2093,203 @@ class IrkEnrollmentPanel extends HTMLElement {
         `<td>${r.raw == null ? "-" : `${Number(r.raw).toFixed(1)} ft`}</td>` +
         `<td>${age(r.age)}</td></tr>`).join("") +
       `</tbody></table></div>` + quietHtml;
+  }
+
+
+  async _loadOta() {
+    const ota = this._ota;
+    if (!this._hass || ota.loading) return;
+    ota.loading = true;
+    try {
+      ota.payload = await this._hass.callWS({
+        type: "irk_enrollment/ota_status",
+      });
+      ota.error = null;
+    } catch (err) {
+      ota.error = (err && err.message) || "Firmware status unavailable";
+    }
+    ota.loaded = true;
+    ota.loading = false;
+    this._renderOta();
+  }
+
+  _otaWaivers(root) {
+    const read = (id) => {
+      const el = root.getElementById(id);
+      return !!(el && el.checked);
+    };
+    return {
+      allow_degraded_bermuda: read("ota-waive-bermuda"),
+      allow_no_rollback: read("ota-waive-rollback"),
+    };
+  }
+
+  async _otaFetch() {
+    const ota = this._ota;
+    if (!this._hass || ota.busy) return;
+    const root = this.shadowRoot;
+    const repoEl = root.getElementById("ota-github-repo");
+    const tagEl = root.getElementById("ota-github-tag");
+    ota.repo = repoEl ? repoEl.value.trim() : "";
+    ota.tag = tagEl ? tagEl.value.trim() : "";
+    ota.busy = true;
+    ota.message = "Fetching firmware pair from GitHub release.";
+    this._renderOta();
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/ota_fetch_release",
+        ...(ota.repo ? { repo: ota.repo } : {}),
+        ...(ota.tag ? { tag: ota.tag } : {}),
+      });
+      ota.message = `Staged build ${result.build_id} from ` +
+        `${result.repo} release ${result.tag}. ` +
+        "Run preflight before installing.";
+    } catch (err) {
+      ota.message = (err && err.message) || "Release fetch failed";
+    }
+    ota.busy = false;
+    this._loadOta();
+  }
+
+  async _otaPreflight() {
+    const ota = this._ota;
+    if (!this._hass || ota.busy) return;
+    ota.busy = true;
+    ota.message = "Running preflight checks.";
+    this._renderOta();
+    try {
+      const result = await this._hass.callWS({
+        type: "irk_enrollment/ota_preflight",
+        ...this._otaWaivers(this.shadowRoot),
+      });
+      if (ota.payload) ota.payload.last_preflight = result;
+      ota.message = result.ok
+        ? "Preflight passed. The staged pair can be installed."
+        : `Preflight failed: ${(result.failed || []).join(", ")}`;
+    } catch (err) {
+      ota.message = (err && err.message) || "Preflight failed";
+    }
+    ota.busy = false;
+    this._renderOta();
+  }
+
+  async _otaInstall() {
+    const ota = this._ota;
+    if (!this._hass || ota.busy) return;
+    const staged = (ota.payload || {}).staged || {};
+    if (!window.confirm(
+      `Install firmware pair ${staged.build_id || ""} on the capture ` +
+      "station? Proxy image first, then capture, with verification " +
+      "between. The station reboots twice.")) return;
+    ota.busy = true;
+    ota.message = "Starting update.";
+    this._renderOta();
+    try {
+      await this._hass.callWS({
+        type: "irk_enrollment/ota_start",
+        ...this._otaWaivers(this.shadowRoot),
+      });
+      ota.message = "Update running.";
+    } catch (err) {
+      ota.message = (err && err.message) || "Update could not start";
+    }
+    ota.busy = false;
+    this._loadOta();
+  }
+
+  _renderOta() {
+    const root = this.shadowRoot;
+    if (!root) return;
+    const body = root.getElementById("ota-body");
+    const statusEl = root.getElementById("ota-status");
+    if (!body) return;
+    const ota = this._ota;
+    if (!ota.loaded) {
+      body.innerHTML = '<p class="hint">Loading firmware status.</p>';
+      return;
+    }
+    if (ota.error && !ota.payload) {
+      body.innerHTML =
+        `<p class="hint">Firmware status unavailable: ${this._esc(ota.error)}</p>`;
+      return;
+    }
+    const payload = ota.payload || {};
+    const station = payload.station || {};
+    const staged = payload.staged || {};
+    const rollback = payload.rollback || {};
+    const esc = (v) => this._esc(v == null ? "-" : String(v));
+    const kb = (v) => (v == null ? "-" : `${Math.round(v / 1024)} KB`);
+    const rows = [
+      ["Running build", station.firmware_build],
+      ["Mode / partition",
+        `${station.firmware_mode || "-"} / ${station.running_partition || "-"}`],
+      ["OTA target role", station.ota_target_role],
+      ["Bermuda proxies",
+        `${station.bermuda_active ?? "-"}/${station.bermuda_total ?? "-"}`],
+      ["Wi-Fi", `${station.wifi_bssid || "-"} ${station.wifi_signal_dbm ?? "-"} dBm`],
+      ["Heap free / min / largest",
+        `${kb(station.heap_free)} / ${kb(station.heap_min_free)} / ${kb(station.heap_largest_block)}`],
+      ["Boot count", station.boot_count],
+      ["Staged pair", staged.staged
+        ? `${staged.build_id} (proxy ${kb((staged.images || {}).proxy?.size)}, capture ${kb((staged.images || {}).capture?.size)})`
+        : `none valid (${(staged.failed || []).join(", ")})`],
+      ["Rollback pair", rollback.staged ? rollback.build_id : "none staged"],
+      ["Firmware source", payload.last_fetch
+        ? `${payload.last_fetch.repo} release ${payload.last_fetch.tag}`
+        : "staged manually"],
+      ["Pair directory", payload.pair_dir],
+    ];
+    let html = '<table class="ota-table"><tbody>' + rows.map(
+      ([label, value]) =>
+        `<tr><th scope="row">${esc(label)}</th><td>${esc(value)}</td></tr>`
+    ).join("") + "</tbody></table>";
+    if (payload.running) {
+      const pct = payload.progress_percent;
+      html += `<p class="status-line">Updating: ${esc(payload.phase)}` +
+        (pct == null ? "" : ` ${pct}%`) + "</p>" +
+        (pct == null ? "" :
+          `<div class="bar" role="progressbar" aria-valuenow="${pct}" ` +
+          `aria-valuemin="0" aria-valuemax="100"><span style="width:${pct}%"></span></div>`);
+    }
+    const result = payload.last_result;
+    if (result && !payload.running) {
+      html += `<p class="status-line">Last update: ` +
+        (result.ok ? `build ${esc(result.build_id)} installed and verified.`
+          : esc(result.error || "failed")) + "</p>";
+    }
+    const preflight = payload.last_preflight;
+    if (preflight && Array.isArray(preflight.checks)) {
+      html += "<h3>Preflight checks</h3>" +
+        '<table class="ota-table"><tbody>' +
+        preflight.checks.map((c) =>
+          `<tr><td>${c.ok ? "Pass" : "Fail"}</td>` +
+          `<td>${esc(c.check)}</td><td>${esc(c.detail)}</td></tr>`
+        ).join("") + "</tbody></table>";
+    }
+    const disabled = ota.busy || payload.running ? " disabled" : "";
+    html += `<div class="rowflex">
+      <label>GitHub repo
+        <input type="text" id="ota-github-repo"
+          placeholder="owner/repo"
+          value="${esc(ota.repo ?? payload.github_repo ?? "")}"></label>
+      <label>Release tag
+        <input type="text" id="ota-github-tag"
+          placeholder="latest"
+          value="${esc(ota.tag ?? "")}"></label>
+      <button type="button" class="secondary" data-ota-action="fetch"${disabled}>Fetch from GitHub release</button>
+    </div>
+    <div class="rowflex">
+      <label><input type="checkbox" id="ota-waive-bermuda">
+        Allow degraded Bermuda</label>
+      <label><input type="checkbox" id="ota-waive-rollback">
+        Allow no rollback pair</label>
+    </div>
+    <div class="rowflex">
+      <button type="button" class="secondary" data-ota-action="preflight"${disabled}>Run preflight</button>
+      <button type="button" class="primary" data-ota-action="install"${disabled}>Install staged pair</button>
+    </div>`;
+    body.innerHTML = html;
+    if (statusEl) statusEl.textContent = ota.message || "";
   }
 
   async _loadProxyHealth() {

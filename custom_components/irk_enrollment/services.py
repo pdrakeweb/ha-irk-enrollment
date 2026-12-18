@@ -28,6 +28,9 @@ from .const import (
     SERVICE_GET_ROOM_STATE,
     SERVICE_GROUND_TRUTH_LABEL,
     SERVICE_GROUND_TRUTH_REPORT,
+    SERVICE_OTA_FETCH_RELEASE,
+    SERVICE_OTA_PREFLIGHT,
+    SERVICE_OTA_UPDATE,
     SERVICE_IMPORT_MAP,
     SERVICE_REFIT_CLASSIFIER,
     SERVICE_SET_ADJACENCY,
@@ -363,5 +366,74 @@ async def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_GROUND_TRUTH_REPORT,
         _ground_truth_report,
         schema=vol.Schema({}),
+        supports_response=SupportsResponse.ONLY,
+    )
+    async def _ota_preflight(call: ServiceCall) -> dict:
+        return await _manager(hass).ota.async_preflight(
+            allow_degraded_bermuda=bool(
+                call.data.get("allow_degraded_bermuda")),
+            allow_no_rollback=bool(call.data.get("allow_no_rollback")),
+        )
+
+    admin(
+        SERVICE_OTA_PREFLIGHT,
+        _ota_preflight,
+        schema=vol.Schema(
+            {
+                vol.Optional(
+                    "allow_degraded_bermuda", default=False): cv.boolean,
+                vol.Optional(
+                    "allow_no_rollback", default=False): cv.boolean,
+            }
+        ),
+        supports_response=SupportsResponse.ONLY,
+    )
+
+    async def _ota_update(call: ServiceCall) -> dict:
+        try:
+            return await _manager(hass).ota.async_start(
+                allow_degraded_bermuda=bool(
+                    call.data.get("allow_degraded_bermuda")),
+                allow_no_rollback=bool(
+                    call.data.get("allow_no_rollback")),
+                allow_plaintext=bool(call.data.get("allow_plaintext")),
+            )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from None
+
+    admin(
+        SERVICE_OTA_UPDATE,
+        _ota_update,
+        schema=vol.Schema(
+            {
+                vol.Optional(
+                    "allow_degraded_bermuda", default=False): cv.boolean,
+                vol.Optional(
+                    "allow_no_rollback", default=False): cv.boolean,
+                vol.Optional(
+                    "allow_plaintext", default=False): cv.boolean,
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+
+    async def _ota_fetch_release(call: ServiceCall) -> dict:
+        try:
+            return await _manager(hass).ota.async_fetch_release(
+                repo=call.data.get("repo") or None,
+                tag=call.data.get("tag") or None,
+            )
+        except ValueError as err:
+            raise ServiceValidationError(str(err)) from None
+
+    admin(
+        SERVICE_OTA_FETCH_RELEASE,
+        _ota_fetch_release,
+        schema=vol.Schema(
+            {
+                vol.Optional("repo"): cv.string,
+                vol.Optional("tag"): cv.string,
+            }
+        ),
         supports_response=SupportsResponse.ONLY,
     )

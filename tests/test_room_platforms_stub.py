@@ -165,6 +165,10 @@ def _install_stubs():
         async_get=lambda hass: hass._entity_registry,
     )
     _module(
+        "homeassistant.helpers.aiohttp_client",
+        async_get_clientsession=lambda hass: hass._http_session,
+    )
+    _module(
         "homeassistant.helpers.area_registry",
         async_get=lambda hass: hass._area_registry,
     )

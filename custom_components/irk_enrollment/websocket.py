@@ -41,6 +41,10 @@ from .const import (
     WS_MAP_IMPORT,
     WS_NOTIFICATIONS,
     WS_NOTIFICATIONS_SAVE,
+    WS_OTA_FETCH_RELEASE,
+    WS_OTA_PREFLIGHT,
+    WS_OTA_START,
+    WS_OTA_STATUS,
     WS_PROXY_HEALTH,
     WS_ROOM_STATE,
     WS_SELF_CALIBRATION,
@@ -109,6 +113,10 @@ def async_register_websocket(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_ground_truth_apply)
     websocket_api.async_register_command(hass, ws_confirmation)
     websocket_api.async_register_command(hass, ws_confirmation_save)
+    websocket_api.async_register_command(hass, ws_ota_status)
+    websocket_api.async_register_command(hass, ws_ota_preflight)
+    websocket_api.async_register_command(hass, ws_ota_start)
+    websocket_api.async_register_command(hass, ws_ota_fetch_release)
     hass.data[_REGISTERED_KEY] = True
 
 
@@ -757,3 +765,90 @@ async def ws_confirmation_save(hass, connection, msg) -> None:
     payload["notify_services"] = manager.notifications.payload()[
         "notify_services"]
     connection.send_result(msg["id"], payload)
+
+
+# -- Stage 2 slot-aware station OTA (admin only) -------------------------
+# Status/preflight payloads carry build ids, hashes, sizes and check
+# results only. The station API key never reaches the browser.
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command({vol.Required("type"): WS_OTA_STATUS})
+@websocket_api.async_response
+async def ws_ota_status(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(msg["id"], await manager.ota.async_status())
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_OTA_PREFLIGHT,
+        vol.Optional("allow_degraded_bermuda", default=False): bool,
+        vol.Optional("allow_no_rollback", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_ota_preflight(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is not None:
+        connection.send_result(
+            msg["id"],
+            await manager.ota.async_preflight(
+                allow_degraded_bermuda=bool(
+                    msg.get("allow_degraded_bermuda")),
+                allow_no_rollback=bool(msg.get("allow_no_rollback")),
+            ),
+        )
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_OTA_START,
+        vol.Optional("allow_degraded_bermuda", default=False): bool,
+        vol.Optional("allow_no_rollback", default=False): bool,
+        vol.Optional("allow_plaintext", default=False): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_ota_start(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        result = await manager.ota.async_start(
+            allow_degraded_bermuda=bool(
+                msg.get("allow_degraded_bermuda")),
+            allow_no_rollback=bool(msg.get("allow_no_rollback")),
+            allow_plaintext=bool(msg.get("allow_plaintext")),
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], result)
+
+
+@websocket_api.require_admin
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): WS_OTA_FETCH_RELEASE,
+        vol.Optional("repo"): str,
+        vol.Optional("tag"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_ota_fetch_release(hass, connection, msg) -> None:
+    manager = _manager_or_error(hass, connection, msg)
+    if manager is None:
+        return
+    try:
+        result = await manager.ota.async_fetch_release(
+            repo=msg.get("repo") or None,
+            tag=msg.get("tag") or None,
+        )
+    except ValueError as err:
+        connection.send_error(msg["id"], "invalid_request", str(err))
+        return
+    connection.send_result(msg["id"], result)

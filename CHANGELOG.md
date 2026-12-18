@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.23.0 — 2026-12-18
+
+- Stage 2 slot-aware station OTA in Home Assistant: Setup →
+  Station Firmware panel tab plus admin services
+  `ota_preflight` / `ota_update`. Same shared protocol as the
+  Stage 1 build-host tool: staged protocol-1 pair manifest
+  (default `<config>/irk_ota`, optional `rollback/` pair),
+  identical preflight gates before each upload (ceremony idle,
+  proxy mode, Bermuda all-active, expected BSSID/signal, heap
+  thresholds, manifest hashes, rollback present), proxy image
+  first with live verification, capture image second, stop on
+  first failure. Upload is ESPHome OTA v2 with gzip and chunk
+  acks; Noise NNpsk0 encryption with the station API key read
+  from its ESPHome config entry (never logged or sent to the
+  panel), plaintext refused when a key is configured unless
+  explicitly allowed for that run. Ceremony and update exclude
+  each other. See docs/stage2-ota.md. Not yet exercised against
+  a live station; first live use should be a same-build pair.
+- GitHub release firmware pull: panel Fetch button and admin
+  service `ota_fetch_release` download a release's
+  `manifest.json`, the role images it names, and an optional
+  `rollback-manifest.json` pair; sizes and SHA-256 hashes are
+  verified before staging into the pair directory, and a failed
+  pull leaves the previously staged pair untouched. Options
+  `ota_github_repo` / `ota_github_token` (private repos).
+  Fetching never installs; preflight and install are unchanged.
+
 ## 0.22.2 — 2026-12-17
 
 - Station sibling discovery fallback: when device lookup finds

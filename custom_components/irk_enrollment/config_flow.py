@@ -15,6 +15,11 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_FIRMWARE_MODE_SENSOR,
     CONF_KEY_ENTITIES,
+    CONF_OTA_EXPECTED_BSSIDS,
+    CONF_OTA_GITHUB_REPO,
+    CONF_OTA_GITHUB_TOKEN,
+    CONF_OTA_HOST,
+    CONF_OTA_PAIR_DIR,
     CONF_PROFILE_SELECT,
     CONF_PURGE_AFTER_CAPTURE,
     DEFAULT_ADVERTISING_SWITCH,
@@ -78,6 +83,28 @@ def _schema(defaults: dict) -> vol.Schema:
                 CONF_PURGE_AFTER_CAPTURE,
                 default=defaults.get(CONF_PURGE_AFTER_CAPTURE, True),
             ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_OTA_PAIR_DIR,
+                default=defaults.get(CONF_OTA_PAIR_DIR),
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_OTA_HOST,
+                default=defaults.get(CONF_OTA_HOST),
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_OTA_EXPECTED_BSSIDS,
+                default=defaults.get(CONF_OTA_EXPECTED_BSSIDS),
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_OTA_GITHUB_REPO,
+                default=defaults.get(CONF_OTA_GITHUB_REPO),
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_OTA_GITHUB_TOKEN,
+                default=defaults.get(CONF_OTA_GITHUB_TOKEN),
+            ): selector.TextSelector(
+                selector.TextSelectorConfig(type="password")
+            ),
             vol.Required(
                 CONF_ADVERTISING_TIMEOUT_MINUTES,
     CONF_CAPTURE_TOGGLE_BUTTON,
