@@ -28,7 +28,7 @@ linear filtering lets upward spikes dominate and biases output up.
    ``step_confirm_samples`` further samples agreeing with the pending
    level (all within ``step_agree_ratio`` x1.4 of the pending median)
    confirm a real move: the window re-seeds from the pending samples
-   and output moves ``step_move_fraction`` (65%) of the log gap at
+   and output moves ``step_move_fraction`` (80%) of the log gap at
    once. A pending sample that disagrees with the pending level and
    with output (the 67 -> 131 pattern), or a normal in-gate sample,
    clears the pending run as noise.
@@ -38,9 +38,9 @@ linear filtering lets upward spikes dominate and biases output up.
    distance, so a below-median quantile estimates the least-faded
    level; its small downward bias is absorbed by calibration
    fingerprints, which are fitted on this same output). An EMA with
-   ``ema_alpha`` 0.50 polishes the statistic.
+   ``ema_alpha`` 0.65 polishes the statistic.
 5. Log-rate cap: outside confirmed steps, output moves at most
-   ``max_log_rate_dex_per_s`` (0.035 dex/s, x2.24 per 10 s sample).
+   ``max_log_rate_dex_per_s`` (0.06 dex/s, x2.0 per 5 s sample).
 6. Stale / absent: confidence decays after ``stale_decay_after_s``
    (60 s) without an accepted sample; output is absent (``None``)
    after ``stale_after_s`` (180 s). Sparse advertisers (watches)
@@ -76,9 +76,9 @@ def _quantile(sorted_values: list[float], q: float) -> float:
 
 @dataclass
 class DebounceConfig:
-    window_s: float = 70.0  # trailing robust-window span
+    window_s: float = 35.0  # trailing robust-window span
     max_samples: int = 5  # accepted samples kept in the window
-    ema_alpha: float = 0.50  # EMA on the q35 window statistic (log)
+    ema_alpha: float = 0.65  # EMA on the q35 window statistic (log)
     max_distance_ft: float = 90.0  # censor above this (house diagonal)
     min_distance_ft: float = 1.5  # clamp accepted values at this floor
     outlier_ratio: float = 2.2  # vs current output; beyond = pending
@@ -86,8 +86,8 @@ class DebounceConfig:
     # Further agreeing samples needed to confirm a step, i.e. a step
     # confirms on 1 + step_confirm_samples = 3 pending samples total.
     step_confirm_samples: int = 2
-    step_move_fraction: float = 0.65  # log gap moved on confirmed step
-    max_log_rate_dex_per_s: float = 0.035
+    step_move_fraction: float = 0.80  # log gap moved on confirmed step
+    max_log_rate_dex_per_s: float = 0.06
     max_rate_ft_per_s: float = 6.0  # legacy field; log cap binds now
     stale_after_s: float = 180.0  # absent after this without accepted
     stale_decay_after_s: float = 60.0  # confidence decays after this
@@ -460,6 +460,25 @@ class DebounceBank:
         be gated on that, never on this set.
         """
         return set(self.snapshot(now))
+
+    def ages(self, now: float) -> dict[str, float]:
+        """Seconds since each proxy's last accepted sample.
+
+        A debounced value stays in the snapshot for up to
+        ``stale_after_s`` (180 s), so without ages a close reading
+        from the room just left votes at full strength for minutes.
+        Callers age-decay evidence with this (recency weighting,
+        Dec 19 2026) instead of treating snapshot membership as
+        fresh.
+        """
+        out: dict[str, float] = {}
+        for proxy, debouncer in self._by_proxy.items():
+            if debouncer.value(now) is None:
+                continue
+            stamp = debouncer.last_accepted_ts
+            if stamp is not None:
+                out[proxy] = max(0.0, now - stamp)
+        return out
 
     def last_seen_ts(self) -> float | None:
         stamps = [

@@ -67,12 +67,12 @@ GROUND_TRUTH_STORAGE_KEY = "irk_enrollment.ground_truth"
 GROUND_TRUTH_STORAGE_VERSION = 1
 COLLECTOR_STORAGE_KEY = "irk_enrollment.collector"
 COLLECTOR_STORAGE_VERSION = 1
-COLLECTOR_SAVE_EVERY_TICKS = 60  # 5 s tick -> save every 5 min
+COLLECTOR_SAVE_EVERY_TICKS = 150  # 2 s tick -> save every 5 min
 
 # Room triangulation shadow mode: Bermuda per-proxy debounced
 # distances -> spot Bayes -> HMM belief/event layer. Bermuda stays
 # authoritative; sensors/events are experimental shadow output.
-ROOM_TICK_SECONDS = 5
+ROOM_TICK_SECONDS = 2
 CALIBRATION_SAMPLE_SECONDS = 5
 CALIBRATION_DEFAULT_SECONDS = 60
 # A proxy is "online" (absent evidence allowed) only while some
@@ -83,8 +83,8 @@ PROXY_ONLINE_SECONDS = 90
 # tell model generations apart (0.21.0: outlier weight 0.10,
 # symmetric proxy-location log-odds, offline-proxy retention).
 PARAMS_VERSION = (
-    "0.21.0/hmm-1/debounce-log-1/spot-bayes-2/geometry-prior-1"
-    "/proxy-location-1/retention-1"
+    "0.21.0/hmm-2/debounce-log-2/spot-bayes-2/geometry-prior-1"
+    "/proxy-location-2/retention-1/recency-1"
 )
 BUS_EVENT = "irk_enrollment_event"
 PLATFORMS = ["sensor", "event"]

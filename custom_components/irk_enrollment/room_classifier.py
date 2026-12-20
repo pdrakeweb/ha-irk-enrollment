@@ -408,6 +408,8 @@ def proxy_location_adjustments(
     locations: dict[str, list[str]],
     room_ids: list[str],
     cap: float = 1.6,
+    ages_s: dict[str, float] | None = None,
+    age_tau_s: float = 30.0,
 ) -> dict[str, float]:
     """Symmetric proxy-location log-odds per room.
 
@@ -423,6 +425,17 @@ def proxy_location_adjustments(
     a close same-room proxy from being outvoted. Totals are
     clamped to +/- ``cap`` so several proxies cannot stack
     unbounded log-odds in one tick.
+
+    Recency weighting (Pete, Dec 19 2026): each proxy's weight is
+    multiplied by ``exp(-age_s / age_tau_s)`` when ``ages_s`` is
+    supplied. A debounced distance remains in the snapshot for up
+    to 180 s after its last accepted sample, so an unweighted
+    close reading from the room just left (tablet 2.6 ft, basement
+    3.8 ft while sitting in the Office, Dec 19 2026) voted at full
+    strength against the fresh 1.5 ft Office reading and saturated
+    every room at the -cap. Fresh evidence now dominates; a sparse
+    watch sighting 30 s old still carries 37% weight rather than
+    being dropped.
     """
     adjustments: dict[str, float] = {}
     for proxy_id, feet in distances.items():
@@ -430,6 +443,10 @@ def proxy_location_adjustments(
         if not room_list:
             continue
         weight = uncalibrated_proxy_bonus(feet)
+        if ages_s is not None and age_tau_s > 0:
+            weight *= math.exp(
+                -max(ages_s.get(proxy_id, 0.0), 0.0) / age_tau_s
+            )
         if weight <= 0:
             continue
         containing = set(room_list)

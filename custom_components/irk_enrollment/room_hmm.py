@@ -97,7 +97,11 @@ Likelihood tempering: consecutive 5 s ticks share almost all their
 debounced samples, so the full likelihood each tick would count one
 minute of evidence ~12 times and saturate the belief. The update
 applies ``L ** w`` with ``w = min(1, dt / tau_corr_seconds)``
-(default tau 30 s, so w ~= 0.167 at dt = 5 s): one full-strength
+(default tau 12 s, so w ~= 0.167 at dt = 2 s; Pete
+Dec 19 2026 asked for recency weighting and faster updates, and
+the 30 s tau was the largest single designed latency: a walk to a
+new room needed ~30 s of evidence accumulation before belief
+could cross, on top of debouncing and the confirm sustain): one full-strength
 observation per correlation time. Do not stack EMA posterior
 smoothing on top of this; the HMM is the temporal filter.
 
@@ -119,7 +123,7 @@ Event layer (confirmed room)
 ----------------------------
 A state machine over belief, separate from it. A candidate state
 (including outside) must hold belief >= ``entry_threshold``
-(default 0.75) continuously for ``confirm_seconds`` (default 15 s),
+(default 0.75) continuously for ``confirm_seconds`` (default 10 s),
 and at least ``min_dwell_seconds`` (default 45 s) must have passed
 since the last confirmed entry, before it confirms. Boundary
 flapping (belief oscillating ~0.45/0.55) therefore emits nothing.
@@ -233,9 +237,9 @@ class RoomHMM:
         outside_mean_dwell_minutes: float = 60.0,
         epsilon_teleport_per_minute: float = 5e-4,
         outside_rate_per_minute: float = 0.002,
-        tau_corr_seconds: float = 30.0,
+        tau_corr_seconds: float = 12.0,
         entry_threshold: float = 0.75,
-        confirm_seconds: float = 15.0,
+        confirm_seconds: float = 10.0,
         min_dwell_seconds: float = 45.0,
         emit_initial_event: bool = True,
         shadow: bool = True,

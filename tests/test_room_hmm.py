@@ -330,8 +330,10 @@ class TestRoomHMM(unittest.TestCase):
 
     def test_tempering_prevents_saturation(self):
         strong = loglik("Kitchen", "Living Room", gap=10.0)
-        tempered = make_hmm()  # tau 30 s, dt 5 s -> w = 1/6
-        snapshot = tempered.update(DT, log_likelihoods=strong)
+        # Default tau_corr is 12 s (recency tuning, Dec 19 2026);
+        # at the 2 s room tick w = 1/6, as the old 30 s / 5 s pair.
+        tempered = make_hmm()
+        snapshot = tempered.update(2.0, log_likelihoods=strong)
         assert snapshot.confidence < 0.90
 
         untempered = make_hmm(tau_corr_seconds=DT)  # w = 1 every tick
@@ -341,7 +343,7 @@ class TestRoomHMM(unittest.TestCase):
         # Repeated tempered ticks still accumulate evidence, just slowly:
         # one full-strength observation per tau_corr.
         for _ in range(5):
-            snapshot = tempered.update(DT, log_likelihoods=strong)
+            snapshot = tempered.update(2.0, log_likelihoods=strong)
         assert snapshot.best_room == "Kitchen"
         assert snapshot.confidence > 0.95
 
@@ -393,6 +395,13 @@ class TestRoomHMM(unittest.TestCase):
         # the whole step confirms inside the research 15-75 s event
         # latency band at 5 s ticks for this synthetic 6-nat step.
         assert result["belief_crossing_window"] < result["windows"]
+        # Recency tuning (Pete, Dec 19 2026): tau_corr 12 s and a
+        # 10 s confirm sustain bring the synthetic step to ~24 s at
+        # 2 s ticks (45 s under the old 30 s / 15 s constants),
+        # while entry threshold and min dwell stay put.
+        fast = step_response_latency(dt_seconds=2.0)
+        assert fast["seconds"] <= 30.0
+        assert fast["belief_crossing_window"] * 2.0 <= 15.0
         assert 15.0 <= result["seconds"] <= 75.0
         assert result["adjacency"] is True
         assert result["shadow"] is True

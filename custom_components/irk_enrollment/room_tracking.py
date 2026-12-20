@@ -273,6 +273,7 @@ class RoomTracker:
         self._last_seen_epoch: dict[str, float] = {}
         self._last_known_room: dict[str, dict] = {}
         self._last_tick_mono: dict[str, float] = {}
+        self._last_observation_mono: dict[str, float] = {}
         self._subscribed: set[str] = set()
         self._unsubs: list = []
         self._tick_unsub = None
@@ -1260,6 +1261,7 @@ class RoomTracker:
         distances: dict[str, float],
         active: set[str],
         config: dict,
+        ages_s: dict[str, float] | None = None,
     ) -> tuple[dict[str, float], str]:
         """Per-area log-likelihoods + outside, for the HMM."""
         areas = self._areas()
@@ -1294,7 +1296,7 @@ class RoomTracker:
             if room_ids:
                 locations[proxy_id] = room_ids
         adjustments = proxy_location_adjustments(
-            distances, locations, [*selected, OUTSIDE]
+            distances, locations, [*selected, OUTSIDE], ages_s=ages_s
         )
         loglik: dict[str, float] = {}
         for area_id in selected:
@@ -1341,7 +1343,7 @@ class RoomTracker:
 
     async def _async_tick(self, _now) -> None:
         self._rediscover_counter += 1
-        if self._rediscover_counter % 12 == 0:  # about once a minute
+        if self._rediscover_counter % 30 == 0:  # 2 s tick: about once a minute
             self._rediscover()
         now_mono = time.monotonic()
         now_epoch = time.time()
@@ -1399,6 +1401,20 @@ class RoomTracker:
             retained_used = {
                 pid_map.get(pid, pid) for pid in retained_used
             }
+            # Recency weighting: age of each debounced reading.
+            # Retained offline readings age from their last fresh
+            # tick; aliases keep the freshest age.
+            ages_s: dict[str, float] = {}
+            for pid, age in bank.ages(now_mono).items():
+                canonical = pid_map.get(pid, pid)
+                if canonical not in ages_s or age < ages_s[canonical]:
+                    ages_s[canonical] = age
+            for pid, (stamp, _feet) in retained_store.items():
+                canonical = pid_map.get(pid, pid)
+                if canonical in retained_used:
+                    ages_s[canonical] = max(
+                        ages_s.get(canonical, 0.0), now_mono - stamp
+                    )
             online = {pid_map.get(pid, pid) for pid in online}
             client_offset = float(
                 (transform or {}).get("tx_offset_db") or 0.0)
@@ -1437,7 +1453,8 @@ class RoomTracker:
                 )
                 if (active or distances) and not absent_grace:
                     loglik, model_used = self._log_likelihoods(
-                        device_key, selected, distances, active, config
+                        device_key, selected, distances, active, config,
+                        ages_s=ages_s,
                     )
                     snapshot = hmm.update(
                         dt, log_likelihoods=loglik, timestamp=now_mono
@@ -1467,10 +1484,17 @@ class RoomTracker:
                 device, device_key, shadow, fresh_distances,
                 event_payload, config, now_mono, now_epoch,
             )
-            self._append_observation(
-                device_key, shadow, fresh_distances,
-                active - retained_used, online, now_mono, now_epoch,
-            )
+            # Belief ticks run every 2 s; observation log and
+            # collector keep their ~5 s snapshot cadence so their
+            # retention windows do not shrink.
+            if now_mono - self._last_observation_mono.get(
+                device_key, 0.0
+            ) >= 5.0:
+                self._last_observation_mono[device_key] = now_mono
+                self._append_observation(
+                    device_key, shadow, fresh_distances,
+                    active - retained_used, online, now_mono, now_epoch,
+                )
             for listener in list(self._listeners):
                 try:
                     listener(device_key, shadow, event_payload)

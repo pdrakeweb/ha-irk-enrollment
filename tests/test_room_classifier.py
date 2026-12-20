@@ -335,3 +335,33 @@ def test_calibrated_office_beats_broad_at_desk():
         ["office", "barn"],
     )
     assert ll + adj["office"] > broad + adj["barn"]
+
+
+def test_proxy_location_adjustments_age_decay():
+    # Dec 19 2026: fresh Office 1.5 ft vs stale close readings from
+    # the room just left. Unweighted, the stale proxies saturate
+    # Office at the -cap; age-decayed, fresh evidence dominates.
+    distances = {"office": 1.5, "tablet": 2.6, "basement": 3.8}
+    locations = {
+        "office": ["office"],
+        "tablet": ["living_room"],
+        "basement": ["network_rack"],
+    }
+    rooms = ["office", "living_room", "network_rack"]
+    unweighted = _rc.proxy_location_adjustments(distances, locations, rooms)
+    weighted = _rc.proxy_location_adjustments(
+        distances, locations, rooms,
+        ages_s={"office": 2.0, "tablet": 65.0, "basement": 65.0},
+    )
+    assert unweighted["office"] < -0.5
+    assert weighted["office"] > 0.5
+    assert weighted["office"] > weighted["living_room"]
+    assert weighted["office"] > weighted["network_rack"]
+    # A sparse sighting 30 s old still carries weight (exp(-1)).
+    sparse = _rc.proxy_location_adjustments(
+        {"office": 1.5}, locations, rooms, ages_s={"office": 30.0}
+    )
+    fresh = _rc.proxy_location_adjustments(
+        {"office": 1.5}, locations, rooms, ages_s={"office": 0.0}
+    )
+    assert 0.3 < sparse["office"] / fresh["office"] < 0.45

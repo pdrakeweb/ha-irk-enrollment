@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.23.2 — 2026-12-19
+
+- Recency-weighted, faster room location: classifier tick and
+  panel poll 2 s, HMM evidence time constant 30 s -> 12 s,
+  confirmation sustain 15 s -> 10 s, debounce window 70 s ->
+  35 s with faster EMA/step/rate response, and proxy-location
+  evidence age-decayed as exp(-age/30 s) so fresh close-proxy
+  readings outweigh stale readings from rooms just left.
+  Collector/observation-log cadence stays about 5 s. Panel
+  percentage now names the top belief room. Entry threshold,
+  minimum dwell, outlier gate, and step confirmation are
+  unchanged. PARAMS_VERSION bumped for replay separation.
+
 ## 0.23.1 — 2026-12-18
 
 - Fix Noise OTA handshake frame: payload is a status byte plus

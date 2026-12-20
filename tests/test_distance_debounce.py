@@ -169,3 +169,35 @@ def test_retained_not_used_when_every_proxy_offline():
         {"attic": 36.0}, store, {"attic"}, 360.0)
     assert merged["office"] == 1.5
     assert used == {"office"}
+
+
+def test_bank_ages_report_last_accepted():
+    bank = _dd.DebounceBank()
+    for t in range(0, 30, 5):
+        bank.add("office", float(t), 2.0)
+    ages = bank.ages(55.0)
+    assert ages["office"] == 30.0
+    # Past the stale horizon the value leaves the snapshot and ages.
+    assert bank.ages(25.0 + 181.0) == {}
+
+
+def test_recency_defaults_step_response():
+    # Pete Dec 19 2026 recency tuning: a confirmed step to a close
+    # proxy lands near the new level within two further samples,
+    # while the 3-sample step confirm still gates single spikes.
+    d = _dd.DistanceDebouncer()
+    t = 0.0
+    for _ in range(6):
+        d.add(t, 20.0)
+        t += 5.0
+    assert d.value(t) == 20.0
+    d.add(t, 2.0)
+    assert d.value(t) == 20.0  # pending, not yet confirmed
+    t += 5.0
+    d.add(t, 2.0)
+    t += 5.0
+    d.add(t, 2.0)  # third agreeing sample confirms the step
+    assert d.value(t) < 3.5
+    t += 5.0
+    d.add(t, 2.0)
+    assert d.value(t) < 2.6

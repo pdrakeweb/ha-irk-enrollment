@@ -167,7 +167,7 @@ class IrkEnrollmentPanel extends HTMLElement {
   }
 
   connectedCallback() {
-    this._pollTimer = setInterval(() => this._refresh(), 3000);
+    this._pollTimer = setInterval(() => this._refresh(), 2000);
   }
 
   disconnectedCallback() {
@@ -2426,7 +2426,7 @@ class IrkEnrollmentPanel extends HTMLElement {
     const signature = JSON.stringify([ph.payload, ph.error, ph.loaded]);
     if (signature === ph.signature) return;
     ph.signature = signature;
-    // The 3 s poll re-renders ages; keep keyboard focus and
+    // The 2 s poll re-renders ages; keep keyboard focus and
     // horizontal scroll on the table region across the swap.
     const oldWrap = body.querySelector
       ? body.querySelector(".proxy-table-wrap") : null;
@@ -2812,11 +2812,22 @@ class IrkEnrollmentPanel extends HTMLElement {
     const nearest = device.nearest_proxy || device.nearest_scanner;
     const seen = this._relativeAge(device);
     const conf = device.classifier_confidence == null ? null : this._pct(device.classifier_confidence);
+    // The percent is the top belief room's probability, which is
+    // not necessarily the grouped (last confirmed) room; label it
+    // with its room so the grouped room cannot be read as holding
+    // that confidence when the belief leader is elsewhere.
+    const beliefTop = device.belief_by_room &&
+        Object.keys(device.belief_by_room).length
+      ? Object.entries(device.belief_by_room)
+          .sort((a, b) => b[1] - a[1])[0][0]
+      : null;
+    const confText = conf == null ? ""
+      : ` \u00b7 ${beliefTop ? `${this._esc(beliefTop)} ` : ""}${conf}%`;
     const barPct = Number.isFinite(distance) ? Math.max(2, Math.min(100, Math.round(100 * (Math.log10(100) - Math.log10(Math.max(1, Math.min(100, distance)))) / 2))) : 0;
     const signal = nearest
       ? `${Number.isFinite(distance) ? `${distance.toFixed(1)} ft` : "heard"}` +
         `<div class="loc-signal-bar" role="img" aria-label="Distance ${Number.isFinite(distance) ? distance.toFixed(1) : "?"} ft, bar ${barPct} percent on 1 to 100 ft log scale"><div style="width:${barPct}%"></div></div>` +
-        `<span class="sub">${this._esc(nearest)} · ${this._esc(seen.text)}${conf == null ? "" : ` · ${conf}%`}</span>`
+        `<span class="sub">${this._esc(nearest)} · ${this._esc(seen.text)}${confText}</span>`
       : `Not heard<span class="sub">${this._esc(seen.text)}</span>`;
     // Detail-row id is unique per container (Locations vs Find
     // Devices both live in the DOM) so aria-controls resolves to
