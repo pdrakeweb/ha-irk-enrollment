@@ -534,20 +534,29 @@ class EnrollmentManager:
             # Bermuda registers its own device entry for the same
             # physical device, linked by a shared identifier rather
             # than a shared device id. Join on identifiers.
+            # HA 2026.12: a device belongs to a single config entry.
+            # DeviceEntry.config_entries is deprecated and its
+            # report_usage frame inspection per access wedged the
+            # event loop on this 2-second tick; compare
+            # config_entry_id instead. device_reg.devices is
+            # iterated directly: mapping access (.values()) is
+            # deprecated too.
+            all_devices = list(device_reg.devices)
             own_devices = [
                 device
-                for device in device_reg.devices.values()
-                if entry.entry_id in device.config_entries
+                for device in all_devices
+                if device.config_entry_id == entry.entry_id
             ]
             identifiers = {
                 identifier
                 for device in own_devices
                 for identifier in device.identifiers
             }
+            own_ids = {d.id for d in own_devices}
             device_ids = {
                 device.id
-                for device in device_reg.devices.values()
-                if device.id in {d.id for d in own_devices}
+                for device in all_devices
+                if device.id in own_ids
                 or identifiers.intersection(device.identifiers)
             }
             found: dict[str, object] = {}

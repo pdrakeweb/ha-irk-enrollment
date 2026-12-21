@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.23.3 — 2026-12-20
+
+- Home Assistant 2026.12 device-registry deprecation fix. A
+  device now belongs to a single config entry, and reading the
+  deprecated `DeviceEntry.config_entries` compatibility property
+  runs deprecation frame inspection on every access. The room
+  tracker read it for every registry device on its 2-second
+  tick, which pinned the HA event loop at 98-100% CPU after
+  upgrading to 2026.12.3. The Private BLE device join now
+  compares `config_entry_id` and iterates
+  `device_registry.devices` directly instead of using it as a
+  mapping (also deprecated); the station OTA ESPHome-entry
+  lookup makes the same change. No behavior change: the same
+  devices join the same entries. Requires Home Assistant
+  2026.12 or later.
+
 ## 0.23.2 — 2026-12-19
 
 - Recency-weighted, faster room location: classifier tick and

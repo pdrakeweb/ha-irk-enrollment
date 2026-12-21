@@ -101,12 +101,13 @@ class OtaManager:
         entries = []
         if device_id:
             device = dr.async_get(self.hass).async_get(device_id)
-            if device is not None:
-                for entry_id in device.config_entries:
-                    entry = self.hass.config_entries.async_get_entry(
-                        entry_id)
-                    if entry is not None and entry.domain == "esphome":
-                        entries.append(entry)
+            if device is not None and device.config_entry_id:
+                # HA 2026.12: single config entry per device;
+                # DeviceEntry.config_entries is deprecated.
+                entry = self.hass.config_entries.async_get_entry(
+                    device.config_entry_id)
+                if entry is not None and entry.domain == "esphome":
+                    entries.append(entry)
         if not entries:
             entries = [
                 entry for entry in
