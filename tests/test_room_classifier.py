@@ -365,3 +365,54 @@ def test_proxy_location_adjustments_age_decay():
         {"office": 1.5}, locations, rooms, ages_s={"office": 0.0}
     )
     assert 0.3 < sparse["office"] / fresh["office"] < 0.45
+
+
+def test_proxy_location_boundary_discriminator():
+    # Dec 24 2026: phone and watch together on Pete's lap in the
+    # living room. Tablet proxy (intersection kitchen/living_room)
+    # ~2.3 ft, Kitchen gateway (kitchen only) ~8.7 ft, ratio ~3.8.
+    # The symmetric term alone favors kitchen (tablet bonus plus
+    # gateway bonus); the boundary discriminator must shift
+    # evidence to the living-room side.
+    locations = {
+        "tablet": ["kitchen", "living_room"],
+        "kitchen_gw": ["kitchen"],
+        "attic": ["upstairs"],
+    }
+    rooms = ["kitchen", "living_room", "upstairs", "barn"]
+    lap = _rc.proxy_location_adjustments(
+        {"tablet": 2.3, "kitchen_gw": 8.7, "attic": 46.0},
+        locations,
+        rooms,
+    )
+    assert lap["living_room"] > lap["kitchen"]
+    # Kitchen eat-in-border calibration geometry (tablet 2.5 ft,
+    # gateway 5.5 ft, ratio 2.2) is on the kitchen side and must
+    # not trip the discriminator: kitchen keeps its advantage.
+    eat_in = _rc.proxy_location_adjustments(
+        {"tablet": 2.5, "kitchen_gw": 5.5, "attic": 57.0},
+        locations,
+        rooms,
+    )
+    assert eat_in["kitchen"] > eat_in["living_room"]
+    # Shift grows with the ratio and age-decays with the
+    # intersection proxy reading.
+    closer = _rc.proxy_location_adjustments(
+        {"tablet": 1.5, "kitchen_gw": 12.0, "attic": 46.0},
+        locations,
+        rooms,
+    )
+    assert (
+        closer["living_room"] - closer["kitchen"]
+        > lap["living_room"] - lap["kitchen"]
+    )
+    stale = _rc.proxy_location_adjustments(
+        {"tablet": 2.3, "kitchen_gw": 8.7, "attic": 46.0},
+        locations,
+        rooms,
+        ages_s={"tablet": 90.0, "kitchen_gw": 0.0, "attic": 0.0},
+    )
+    assert (
+        stale["living_room"] - stale["kitchen"]
+        < lap["living_room"] - lap["kitchen"]
+    )

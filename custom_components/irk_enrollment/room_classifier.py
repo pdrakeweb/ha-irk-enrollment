@@ -138,6 +138,20 @@ COMMON_MODE_SIGMA = 0.15
 OUTLIER_WEIGHT = 0.10
 # Uniform outlier density over log10[1, 150] ft.
 _LOG_UNIFORM = -math.log(distance_feature(150.0) - distance_feature(1.0))
+# Boundary discriminator (Dec 24 2026, see
+# proxy_location_adjustments): an intersection proxy heard at
+# least this many times closer than a sole-room proxy in one of
+# its rooms puts the device on the far side of the intersection
+# from that room. 2.5 sits above the kitchen eat-in-border
+# calibration ratio (~2.2) and below the living-room lap ratio
+# (~2.7-3.8).
+BOUNDARY_RATIO = 2.5
+# Largest log-odds shift the boundary discriminator can apply
+# (approached as the ratio grows; ~0.54 at the Dec 24 lap ratio,
+# enough to overcome the symmetric term's kitchen advantage of
+# ~0.8 log-odds between the two sides; the +/-cap clamp on the
+# total still applies).
+BOUNDARY_MAX_SHIFT = 1.6
 # Per-proxy absent log-likelihood floor: one sick proxy cannot veto
 # a room with more than ~3 nats in a single tick.
 ABSENT_LOG_FLOOR = -3.0
@@ -436,8 +450,31 @@ def proxy_location_adjustments(
     every room at the -cap. Fresh evidence now dominates; a sparse
     watch sighting 30 s old still carries 37% weight rather than
     being dropped.
+
+    Boundary discriminator (Pete, Dec 24 2026): an intersection
+    proxy sits between its rooms (the tablet proxy between the
+    kitchen and the living room), so hearing it close is, by
+    itself, evidence for both sides equally. But when it is heard
+    significantly closer than a proxy placed solely in one of
+    those rooms (tablet ~2.3 ft vs Kitchen gateway ~8.7 ft, ratio
+    ~3.8, phone and watch together on Pete's lap in the living
+    room), the device is probably on the far side of the
+    intersection from that sole-room proxy, with the intersection
+    proxy between it and that room. The symmetric term above
+    cannot express that: it gave the kitchen the tablet bonus
+    plus the gateway bonus, outvoting the living room. So for
+    each intersection room whose closest sole-room proxy is at
+    least ``BOUNDARY_RATIO`` times farther than the intersection
+    proxy, shift log-odds away from that room toward the other
+    intersection room(s), scaled smoothly with the ratio and
+    age-decayed with the intersection proxy. The 2.5 threshold
+    sits above the kitchen eat-in-border calibration median
+    ratio (~2.2, tablet 2.5 ft vs gateway 5.5 ft), so a device
+    actually on the kitchen side of the boundary does not trip
+    it, and below the living-room lap ratio (~2.7-3.8).
     """
     adjustments: dict[str, float] = {}
+    weights: dict[str, float] = {}
     for proxy_id, feet in distances.items():
         room_list = locations.get(proxy_id)
         if not room_list:
@@ -449,10 +486,49 @@ def proxy_location_adjustments(
             )
         if weight <= 0:
             continue
+        weights[proxy_id] = weight
         containing = set(room_list)
         for room_id in room_ids:
             delta = weight if room_id in containing else -weight
             adjustments[room_id] = adjustments.get(room_id, 0.0) + delta
+    # Boundary discriminator: intersection proxy much closer than
+    # a sole-room proxy in one of its rooms => far side of the
+    # intersection from that room.
+    for proxy_id, feet in distances.items():
+        room_list = locations.get(proxy_id) or []
+        if len(room_list) < 2 or feet <= 0 or proxy_id not in weights:
+            continue
+        age_factor = weights[proxy_id] / max(
+            uncalibrated_proxy_bonus(feet), 1e-9
+        )
+        for room_id in room_list:
+            sole_distances = [
+                other_feet
+                for other_id, other_feet in distances.items()
+                if other_id != proxy_id
+                and locations.get(other_id) == [room_id]
+                and other_feet > 0
+            ]
+            if not sole_distances:
+                continue
+            ratio = min(sole_distances) / feet
+            if ratio < BOUNDARY_RATIO:
+                continue
+            shift = (
+                BOUNDARY_MAX_SHIFT
+                * (1.0 - BOUNDARY_RATIO / ratio)
+                * age_factor
+            )
+            if shift <= 0:
+                continue
+            others = [r for r in room_list if r != room_id]
+            adjustments[room_id] = (
+                adjustments.get(room_id, 0.0) - shift
+            )
+            for other in others:
+                adjustments[other] = (
+                    adjustments.get(other, 0.0) + shift / len(others)
+                )
     return {
         room_id: min(max(value, -cap), cap)
         for room_id, value in adjustments.items()

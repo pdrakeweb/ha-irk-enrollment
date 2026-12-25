@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.23.4 — 2026-12-24
+
+- Boundary discriminator for intersection proxies. When an
+  intersection proxy (the tablet proxy between the kitchen and
+  the living room) is heard at least 2.5x closer than a proxy
+  placed solely in one of its rooms, the device is probably on
+  the far side of the intersection from that room, so log-odds
+  shift toward the other intersection room(s), scaled with the
+  ratio and age-decayed with the intersection reading. Dec 24
+  2026 evidence: phone and watch together on Pete's lap in the
+  living room, tablet ~2.3 ft vs Kitchen gateway ~8.7 ft; the
+  symmetric proxy-location term alone favored the kitchen. The
+  2.5 threshold sits above the kitchen eat-in-border
+  calibration ratio (~2.2), so kitchen-side geometry does not
+  trip it. In-sample replay over all calibration windows:
+  phone unchanged (Kitchen 12/16, Living Room 52/60), watch
+  Kitchen 22/24 (was 23/24), Living Room 46/47 unchanged.
+
 ## 0.23.3 — 2026-12-20
 
 - Home Assistant 2026.12 device-registry deprecation fix. A
